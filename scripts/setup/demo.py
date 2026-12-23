@@ -231,7 +231,10 @@ class Demo:
             [sys.executable, str(self.app / "scripts/ledger/generate_ledger.py")],
             "journal.log",
         )
-        self.run(["npm", "--prefix", str(self.dashboard), "run", "data"], "data.log")
+        self.run(
+            [sys.executable, str(self.app / "scripts/ledger/build_dashboard_data.py")],
+            "data.log",
+        )
         self.run(["npm", "--prefix", str(self.dashboard), "run", "build"], "build.log")
         # The static views read the readable files, so the ledger moves into SQLite last.
         self.run(

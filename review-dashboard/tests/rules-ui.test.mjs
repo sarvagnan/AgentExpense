@@ -4,14 +4,17 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createTestServer } from "./test-isolation.mjs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createTestServer, sourceApplication } from "./test-isolation.mjs";
 import { loadPublishedData } from "./load-data.mjs";
-import { buildPatterns } from "../scripts/add-patterns.mjs";
-import { posting, rule as storeRule } from "./store-fixtures.mjs";
+import { buildData, buildLedger } from "./build-data.mjs";
+import { entry as storeEntry, posting, rule as storeRule } from "./store-fixtures.mjs";
 import {
   changedPaymentDay,
   complexRule,
   nextDueForPayment,
+  occurrenceDate,
   matchRules,
   paymentInPeriod,
   periodFor,
@@ -271,20 +274,17 @@ test("calendar quantities, anchored periods, paid choices and statuses stay per 
     true,
   );
 });
-test("host Add snapshot retains inactive rules, native full costs, aliases and paid history without changing merchant defaults", () => {
+test("Add patterns retain inactive rules, stored postings, aliases and paid history", async () => {
   const raw = [rule(), rule({ id: "f000000000000002", lifecycle: "paused" })];
-  const normalized = raw.map((r) => ({
-    ...r,
-    postings: r.postings.map((p) => ({
-      account: p.account,
-      amount: Number(p.amount),
-      currency: p.commodity,
-    })),
-  }));
-  const entry = { ...normalized[0], id: "0000000000000001", date: "2026-10-15" };
-  const prior = buildPatterns([entry], accounts, {}, normalized),
-    built = buildPatterns([entry], accounts, {}, normalized, raw);
-  assert.deepEqual(built.merchants, prior.merchants);
+  const entry = storeEntry({
+    description: "Willow club",
+    date: "2026-10-15",
+    postings: raw[0].postings,
+  });
+  const patternsOf = async (row, audit) =>
+    (await buildLedger({ defaultCurrency: "EUR", accounts, entries: [row], rules: raw, audit }))
+      .patterns;
+  const built = await patternsOf(entry);
   assert.deepEqual(built.payments["Assets:Purse"].aliases, ["purse"]);
   assert.equal(built.rules.length, 2);
   assert.equal(built.rules[0].last_payment.id, entry.id);
@@ -292,11 +292,11 @@ test("host Add snapshot retains inactive rules, native full costs, aliases and p
   assert.deepEqual(built.rules[0].postings, raw[0].postings);
   const linked = { ...entry, rule: { id: raw[0].id, occurrence: "2026-10-15" } };
   const audit = [
-    { id: "a", kind: "draft", entry_id: linked.id },
+    { id: "a".repeat(32), kind: "draft", entry_id: linked.id },
     {
       kind: "rule",
       rule_action: "undone",
-      undoes: "a",
+      undoes: "a".repeat(32),
       reversal_id: "0000000000000002",
       rule_changes: [],
     },
@@ -308,11 +308,30 @@ test("host Add snapshot retains inactive rules, native full costs, aliases and p
     },
     { kind: "rule", rule_action: "kept", rule_id: raw[0].id, rule_changes: [] },
   ];
-  const undone = buildPatterns([linked], accounts, {}, normalized, raw, audit);
+  const undone = await patternsOf(linked, audit);
   assert.equal(undone.rules[0].last_payment, null);
   assert.deepEqual(undone.rules[0].payments, []);
   assert.equal(undone.rules[0].review, null);
   assert.equal(undone.rules[0].review_state, "owner-kept");
+});
+test("the browser and the forecast agree on every occurrence of a schedule", async () => {
+  const root = join(sourceApplication, "fixtures/page-data/ledger");
+  const rules = JSON.parse(await readFile(join(root, "data/forecast.json"), "utf8"));
+  const { forecasts } = (await buildData(root, { today: "2026-11-04" })).dashboard;
+  const items = forecasts.flatMap((forecast) => forecast.items);
+  for (const r of rules.filter((row) => row.lifecycle === "active" && !row.bill)) {
+    const { every, interval, "anchor-day": anchor } = r.schedule;
+    const dates = items.filter((row) => row.description === r.description).map((row) => row.date);
+    const step = interval * (every === "year" ? 12 : 1);
+    const skipped = r.date < forecasts[0].start ? 1 : 0;
+    assert.ok(dates.length, r.description);
+    assert.deepEqual(
+      dates.map((_, index) => occurrenceDate(r.date, step * (index + skipped), anchor)),
+      dates,
+      r.description,
+    );
+    for (const date of dates) assert.equal(periodFor(r, date), date);
+  }
 });
 test("guess card renders payment choices, duplicate entry link, missing payer and read-only planned conversions", async () => {
   const server = await createTestServer({

@@ -14,7 +14,12 @@ SEMVER = re.compile(
     r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
 )
 SERVER_PACKAGE = "expense-dashboard-server"
-CORE_PACKAGES = ("agentexpense-core", "agentexpense-py", "agentexpense-store")
+CORE_PACKAGES = (
+    "agentexpense-core",
+    "agentexpense-dashboard",
+    "agentexpense-py",
+    "agentexpense-store",
+)
 
 
 def read_version(application=APPLICATION):

@@ -13,6 +13,7 @@ test = false
 [dependencies]
 agentexpense-core = { path = "../agentexpense-core" }
 agentexpense-store = { path = "../agentexpense-store" }
+agentexpense-dashboard = { path = "../agentexpense-dashboard" }
 serde.workspace = true
 serde_json.workspace = true
 pyo3 = { version = "=0.29.0", features = ["abi3-py314"] }

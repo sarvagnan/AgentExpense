@@ -1,0 +1,1616 @@
+{
+  "patterns": {
+    "dining": {
+      "count": 7,
+      "last": [
+        {
+          "date": "2026-07-04",
+          "description": "Two banks, two currencies",
+          "currency": "USD",
+          "amount": "1.1"
+        },
+        {
+          "date": "2026-07-02",
+          "description": "Hotel deposit returned",
+          "currency": "USD",
+          "amount": "3.335"
+        },
+        {
+          "date": "2026-07-01",
+          "description": "Hotel in two parts",
+          "currency": "USD",
+          "amount": "22.23"
+        }
+      ],
+      "usualPay": "Liabilities:Credit Cards:Lumen",
+      "usualShare": 5,
+      "usualExpense": "Expenses:Food:Dining",
+      "usualCategory": "Groceries",
+      "known": [
+        "Coffee and points",
+        "Dinner with points",
+        "Hotel deposit returned",
+        "Hotel in two parts",
+        "Two banks, two currencies",
+        "東京 lunch",
+        "東京 lunch refunded"
+      ]
+    },
+    "fuel": {
+      "count": 2,
+      "last": [
+        {
+          "date": "2026-06-10",
+          "description": "Fern Station",
+          "currency": "USD",
+          "amount": "31",
+          "litres": "9"
+        },
+        {
+          "date": "2026-06-09",
+          "description": "Pump at Fern Station",
+          "currency": "USD",
+          "amount": "30",
+          "litres": "8.50"
+        }
+      ],
+      "usualPay": "Assets:Bank:Alder",
+      "usualShare": 1,
+      "usualExpense": "Expenses:Transport:Fuel",
+      "usualCategory": "Transport",
+      "known": [
+        "Fern Station",
+        "Pump at Fern Station"
+      ]
+    },
+    "ride": {
+      "count": 2,
+      "last": [
+        {
+          "date": "2026-07-06",
+          "description": "Tickets for two",
+          "currency": "USD",
+          "amount": "80"
+        },
+        {
+          "date": "2026-06-11",
+          "description": "Cab to the station",
+          "currency": "USD",
+          "amount": "12"
+        }
+      ],
+      "usualPay": "Assets:Wallets:Transit",
+      "usualShare": 1,
+      "usualExpense": "Expenses:Transport:Cab",
+      "usualCategory": "Transport",
+      "known": [
+        "Cab to the station",
+        "Tickets for two"
+      ]
+    },
+    "cardbill": {
+      "count": 1,
+      "last": [
+        {
+          "date": "2026-06-12",
+          "description": "Lumen bill",
+          "currency": "USD",
+          "amount": "60"
+        }
+      ],
+      "usualPay": "Assets:Bank:Alder",
+      "usualShare": 1,
+      "usualExpense": null,
+      "usualCategory": null,
+      "known": [
+        "Lumen bill"
+      ]
+    },
+    "rewards": {
+      "count": 1,
+      "last": [
+        {
+          "date": "2026-06-14",
+          "description": "Cash back",
+          "currency": "USD",
+          "amount": "5"
+        }
+      ],
+      "usualPay": "Liabilities:Credit Cards:Lumen",
+      "usualShare": 1,
+      "usualExpense": null,
+      "usualCategory": null,
+      "known": [
+        "Cash back"
+      ]
+    },
+    "payback": {
+      "count": 1,
+      "last": [
+        {
+          "date": "2026-07-07",
+          "description": "Robin repays",
+          "currency": "USD",
+          "amount": "15"
+        }
+      ],
+      "usualPay": "Assets:Bank:Alder",
+      "usualShare": 1,
+      "usualExpense": null,
+      "usualCategory": null,
+      "known": [
+        "Robin repays"
+      ]
+    },
+    "sub": {
+      "count": 3,
+      "last": [
+        {
+          "date": "2026-11-02",
+          "description": "Paper Lantern",
+          "currency": "USD",
+          "amount": "10.99"
+        },
+        {
+          "date": "2026-09-06",
+          "description": "Paper Lantern",
+          "currency": "USD",
+          "amount": "9.99"
+        },
+        {
+          "date": "2026-09-05",
+          "description": "Paper Lantern",
+          "currency": "USD",
+          "amount": "9.99"
+        }
+      ],
+      "usualPay": "Liabilities:Credit Cards:Lumen",
+      "usualShare": 3,
+      "usualExpense": "Expenses:Subscriptions:Äther",
+      "usualCategory": "Subscriptions",
+      "known": [
+        "Paper Lantern"
+      ]
+    }
+  },
+  "people": [
+    "Robin",
+    "Flat"
+  ],
+  "accounts": [
+    "Assets:Bank:Écluse",
+    "Assets:Bank:Alder",
+    "Liabilities:Credit Cards:Lumen",
+    "Assets:Wallets:Transit",
+    "Assets:Cash",
+    "Assets:People:Robin",
+    "Casey:Accounts Payable:Flat",
+    "Assets:Investments:Index",
+    "Assets:Investments:Reserve",
+    "Assets:Points:Fern",
+    "Liabilities:Loan:Oak",
+    "Expenses:Food",
+    "Expenses:Food:Dining",
+    "Expenses:Food:apple",
+    "Expenses:Food:Äpfel",
+    "Expenses:Food:Zebra",
+    "Expenses:Food:10",
+    "Expenses:Food:9",
+    "Expenses:Transport:Fuel",
+    "Expenses:Transport:Cab",
+    "Expenses:Subscriptions:Äther",
+    "Expenses:Bills & Utilities",
+    "Expenses:Clubs",
+    "Expenses:Fees",
+    "Income:Salary",
+    "Income:Rewards",
+    "Income:Cashback",
+    "Equity:Opening Balances"
+  ],
+  "payments": {
+    "Assets:Bank:Écluse": {
+      "kind": "bank",
+      "currency": "EUR",
+      "label": null,
+      "aliases": [],
+      "statement": null
+    },
+    "Assets:Bank:Alder": {
+      "kind": "bank",
+      "currency": "USD",
+      "label": "Alder",
+      "aliases": [
+        "alder"
+      ],
+      "statement": {
+        "reader": "example-bank",
+        "identifier": null,
+        "options": null
+      }
+    },
+    "Liabilities:Credit Cards:Lumen": {
+      "kind": "card",
+      "currency": "USD",
+      "label": "Lumen card",
+      "aliases": [
+        "lumen",
+        "card"
+      ],
+      "statement": {
+        "reader": "example-card-pdf",
+        "identifier": null,
+        "options": null
+      }
+    },
+    "Assets:Wallets:Transit": {
+      "kind": "wallet",
+      "currency": "USD",
+      "label": "Transit",
+      "aliases": [],
+      "statement": null
+    },
+    "Assets:Cash": {
+      "kind": "cash",
+      "currency": "USD",
+      "label": "Cash",
+      "aliases": [
+        "cash"
+      ],
+      "statement": null
+    },
+    "Assets:People:Robin": {
+      "kind": "person",
+      "currency": "USD",
+      "label": "Robin",
+      "aliases": [],
+      "statement": null
+    },
+    "Casey:Accounts Payable:Flat": {
+      "kind": "person",
+      "currency": "USD",
+      "label": null,
+      "aliases": [],
+      "statement": null
+    },
+    "Liabilities:Loan:Oak": {
+      "kind": "loan",
+      "currency": "USD",
+      "label": "Oak",
+      "aliases": [],
+      "statement": null
+    }
+  },
+  "merchants": {
+    "10": {
+      "name": "10",
+      "source": "history",
+      "date": "2026-06-08",
+      "expense": "Expenses:Food:10",
+      "category": "10",
+      "pay": "Assets:Cash",
+      "amount": "6",
+      "currency": "USD",
+      "pattern": null
+    },
+    "booked ahead": {
+      "name": "Booked ahead",
+      "source": "history",
+      "date": "2026-11-20",
+      "expense": "Expenses:Food",
+      "category": "Groceries",
+      "pay": "Assets:Bank:Alder",
+      "amount": "5",
+      "currency": "USD",
+      "pattern": null
+    },
+    "pending groceries": {
+      "name": "Pending groceries",
+      "source": "history",
+      "date": "2026-11-03",
+      "expense": "Expenses:Food",
+      "category": "Groceries",
+      "pay": "Assets:Bank:Alder",
+      "amount": "18.6",
+      "currency": "USD",
+      "pattern": null
+    },
+    "paper lantern": {
+      "name": "Paper Lantern",
+      "source": "history",
+      "date": "2026-11-02",
+      "expense": "Expenses:Subscriptions:Äther",
+      "category": "Subscriptions",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "10.99",
+      "currency": "USD",
+      "pattern": "sub"
+    },
+    "äther": {
+      "name": "Äther",
+      "source": "history",
+      "date": "2026-11-02",
+      "expense": "Expenses:Subscriptions:Äther",
+      "category": "Subscriptions",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "10.99",
+      "currency": "USD",
+      "pattern": "sub"
+    },
+    "large order": {
+      "name": "Large order",
+      "source": "history",
+      "date": "2026-10-05",
+      "expense": "Expenses:Food",
+      "category": "Groceries",
+      "pay": "Assets:Bank:Alder",
+      "amount": "1234567.895",
+      "currency": "USD",
+      "pattern": null
+    },
+    "fern club": {
+      "name": "Fern Club",
+      "source": "history",
+      "date": "2026-10-04",
+      "expense": "Expenses:Clubs",
+      "category": "Clubs",
+      "pay": "Assets:Bank:Alder",
+      "amount": "20",
+      "currency": "USD",
+      "pattern": null
+    },
+    "clubs": {
+      "name": "Clubs",
+      "source": "history",
+      "date": "2026-10-04",
+      "expense": "Expenses:Clubs",
+      "category": "Clubs",
+      "pay": "Assets:Bank:Alder",
+      "amount": "20",
+      "currency": "USD",
+      "pattern": null
+    },
+    "constructor": {
+      "name": "constructor",
+      "source": "history",
+      "date": "2026-10-03",
+      "expense": "Expenses:Food",
+      "category": "Groceries",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "7",
+      "currency": "USD",
+      "pattern": null
+    },
+    "split over two accounts": {
+      "name": "Split over two accounts",
+      "source": "history",
+      "date": "2026-08-04",
+      "expense": "Expenses:Food",
+      "category": "Groceries",
+      "pay": "Assets:Bank:Alder",
+      "amount": "10",
+      "currency": "USD",
+      "pattern": null
+    },
+    "index units": {
+      "name": "Index units",
+      "source": "history",
+      "date": "2026-08-01",
+      "expense": "Expenses:Fees",
+      "category": "Fees",
+      "pay": "Assets:Bank:Alder",
+      "amount": "101.02187",
+      "currency": "USD",
+      "pattern": null
+    },
+    "fees": {
+      "name": "Fees",
+      "source": "history",
+      "date": "2026-08-01",
+      "expense": "Expenses:Fees",
+      "category": "Fees",
+      "pay": "Assets:Bank:Alder",
+      "amount": "101.02187",
+      "currency": "USD",
+      "pattern": null
+    },
+    "tickets for two": {
+      "name": "Tickets for two",
+      "source": "history",
+      "date": "2026-07-06",
+      "expense": "Expenses:Transport:Cab",
+      "category": "Transport",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "80",
+      "currency": "USD",
+      "pattern": "ride"
+    },
+    "two banks, two currencies": {
+      "name": "Two banks, two currencies",
+      "source": "history",
+      "date": "2026-07-04",
+      "expense": "Expenses:Food",
+      "category": "Groceries",
+      "pay": "Assets:Bank:Alder",
+      "amount": "1.1",
+      "currency": "USD",
+      "pattern": "dining"
+    },
+    "market in euros": {
+      "name": "Market in euros",
+      "source": "history",
+      "date": "2026-07-03",
+      "expense": "Expenses:Food",
+      "category": "Groceries",
+      "pay": "Assets:Bank:Écluse",
+      "amount": "14.2",
+      "currency": "EUR",
+      "pattern": null
+    },
+    "hotel in two parts": {
+      "name": "Hotel in two parts",
+      "source": "history",
+      "date": "2026-07-01",
+      "expense": "Expenses:Food:Dining",
+      "category": "Groceries",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "22.23",
+      "currency": "USD",
+      "pattern": "dining"
+    },
+    "coffee and points": {
+      "name": "Coffee and points",
+      "source": "history",
+      "date": "2026-06-17",
+      "expense": "Expenses:Food:Dining",
+      "category": "Groceries",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "4",
+      "currency": "USD",
+      "pattern": "dining"
+    },
+    "cab to the station": {
+      "name": "Cab to the station",
+      "source": "history",
+      "date": "2026-06-11",
+      "expense": "Expenses:Transport:Cab",
+      "category": "Transport",
+      "pay": "Assets:Wallets:Transit",
+      "amount": "12",
+      "currency": "USD",
+      "pattern": "ride"
+    },
+    "fern station": {
+      "name": "Fern Station",
+      "source": "history",
+      "date": "2026-06-10",
+      "expense": "Expenses:Transport:Fuel",
+      "category": "Transport",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "31",
+      "currency": "USD",
+      "pattern": "fuel"
+    },
+    "pump at fern station": {
+      "name": "Pump at Fern Station",
+      "source": "history",
+      "date": "2026-06-09",
+      "expense": "Expenses:Transport:Fuel",
+      "category": "Transport",
+      "pay": "Assets:Bank:Alder",
+      "amount": "30",
+      "currency": "USD",
+      "pattern": "fuel"
+    },
+    "ten and nine": {
+      "name": "Ten and nine",
+      "source": "history",
+      "date": "2026-06-08",
+      "expense": "Expenses:Food:10",
+      "category": "10",
+      "pay": "Assets:Cash",
+      "amount": "6",
+      "currency": "USD",
+      "pattern": null
+    },
+    "東京 lunch": {
+      "name": "東京 lunch",
+      "source": "history",
+      "date": "2026-06-06",
+      "expense": "Expenses:Food:Dining",
+      "category": "Groceries",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "8.345",
+      "currency": "USD",
+      "pattern": "dining"
+    },
+    "etoile": {
+      "name": "etoile",
+      "source": "history",
+      "date": "2026-06-05",
+      "expense": "Expenses:Food:Zebra",
+      "category": "Zebra",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "2.675",
+      "currency": "USD",
+      "pattern": null
+    },
+    "zebra": {
+      "name": "Zebra",
+      "source": "history",
+      "date": "2026-06-05",
+      "expense": "Expenses:Food:Zebra",
+      "category": "Zebra",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "2.675",
+      "currency": "USD",
+      "pattern": null
+    },
+    "étoile": {
+      "name": "Étoile",
+      "source": "history",
+      "date": "2026-06-05",
+      "expense": "Expenses:Food:Äpfel",
+      "category": "Äpfel",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "1.005",
+      "currency": "USD",
+      "pattern": null
+    },
+    "äpfel": {
+      "name": "Äpfel",
+      "source": "history",
+      "date": "2026-06-05",
+      "expense": "Expenses:Food:Äpfel",
+      "category": "Äpfel",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "1.005",
+      "currency": "USD",
+      "pattern": null
+    },
+    "corner store": {
+      "name": "corner store",
+      "source": "history",
+      "date": "2026-06-05",
+      "expense": "Expenses:Food:apple",
+      "category": "apple",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "0.2",
+      "currency": "USD",
+      "pattern": null
+    },
+    "apple": {
+      "name": "apple",
+      "source": "history",
+      "date": "2026-06-05",
+      "expense": "Expenses:Food:apple",
+      "category": "apple",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "0.2",
+      "currency": "USD",
+      "pattern": null
+    },
+    "willow energy": {
+      "name": "Willow Energy",
+      "source": "history",
+      "date": "2026-04-28",
+      "expense": "Expenses:Bills & Utilities",
+      "category": "Bills & Utilities",
+      "pay": "Assets:Bank:Alder",
+      "amount": "48",
+      "currency": "USD",
+      "pattern": null
+    },
+    "bills & utilities": {
+      "name": "Bills & Utilities",
+      "source": "history",
+      "date": "2026-04-28",
+      "expense": "Expenses:Bills & Utilities",
+      "category": "Bills & Utilities",
+      "pay": "Assets:Bank:Alder",
+      "amount": "48",
+      "currency": "USD",
+      "pattern": null
+    },
+    "quarterly insurance": {
+      "name": "Quarterly insurance",
+      "source": "forecast",
+      "date": "2026-12-31",
+      "expense": "Expenses:Bills & Utilities",
+      "category": "Bills & Utilities",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "75",
+      "currency": "USD",
+      "pattern": null
+    },
+    "euro hosting": {
+      "name": "Euro hosting",
+      "source": "forecast",
+      "date": "2026-10-29",
+      "expense": "Expenses:Subscriptions:Äther",
+      "category": "Subscriptions",
+      "pay": "Assets:Bank:Écluse",
+      "amount": "5",
+      "currency": "EUR",
+      "pattern": "sub"
+    },
+    "leap-day licence": {
+      "name": "Leap-day licence",
+      "source": "forecast",
+      "date": "2027-02-28",
+      "expense": "Expenses:Fees",
+      "category": "Fees",
+      "pay": "Assets:Bank:Alder",
+      "amount": "11",
+      "currency": "USD",
+      "pattern": null
+    },
+    "foreign pass": {
+      "name": "Foreign pass",
+      "source": "forecast",
+      "date": "2026-11-10",
+      "expense": "Expenses:Transport:Cab",
+      "category": "Transport",
+      "pay": "Liabilities:Credit Cards:Lumen",
+      "amount": "53.335",
+      "currency": "USD",
+      "pattern": "ride"
+    },
+    "every other month": {
+      "name": "Every other month",
+      "source": "forecast",
+      "date": "2026-11-04",
+      "expense": "Expenses:Food:Dining",
+      "category": "Groceries",
+      "pay": "Assets:Cash",
+      "amount": "6",
+      "currency": "USD",
+      "pattern": "dining"
+    }
+  },
+  "rules": [
+    {
+      "id": "f000000000000001",
+      "date": "2026-11-30",
+      "status": "confirmed",
+      "description": "Fern Club",
+      "schedule": {
+        "every": "month",
+        "from": "2026-11-30",
+        "interval": 1,
+        "anchor-day": 31
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Clubs",
+          "amount": "20.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": "-20.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-11-30",
+      "last_payment": {
+        "id": "0000000000000028",
+        "date": "2026-10-04",
+        "status": "confirmed",
+        "description": "Fern Club",
+        "evidence": [],
+        "statement": null,
+        "references": null,
+        "classification": null,
+        "original-amount": null,
+        "reimbursement": null,
+        "excluded-from-estimate": null,
+        "extensions": {
+          "fuel": null
+        },
+        "rule": {
+          "id": "f000000000000001",
+          "occurrence": "2026-10-31"
+        },
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [
+          {
+            "account": "Expenses:Clubs",
+            "amount": 20,
+            "currency": "USD"
+          },
+          {
+            "account": "Assets:Bank:Alder",
+            "amount": -20,
+            "currency": "USD"
+          }
+        ],
+        "sources": []
+      },
+      "review": null,
+      "review_state": "waiting",
+      "payments": [
+        {
+          "id": "0000000000000028",
+          "date": "2026-10-04",
+          "rule": {
+            "id": "f000000000000001",
+            "occurrence": "2026-10-31"
+          }
+        }
+      ]
+    },
+    {
+      "id": "f000000000000002",
+      "date": "2026-12-31",
+      "status": "confirmed",
+      "description": "Quarterly insurance",
+      "schedule": {
+        "every": "month",
+        "from": "2026-12-31",
+        "interval": 3,
+        "anchor-day": null
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Bills & Utilities",
+          "amount": "75.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": "-75.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-12-31",
+      "last_payment": null,
+      "review": null,
+      "review_state": "waiting",
+      "payments": []
+    },
+    {
+      "id": "f000000000000003",
+      "date": "2026-12-05",
+      "status": "confirmed",
+      "description": "Paper Lantern",
+      "schedule": {
+        "every": "month",
+        "from": "2026-12-05",
+        "interval": 1,
+        "anchor-day": null
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": {
+        "kind": "subscription-words",
+        "words": "Lantern",
+        "entry-ids": [
+          "0000000000000025",
+          "0000000000000026"
+        ],
+        "came-back": true
+      },
+      "created": "2026-09-06",
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": "9.99",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": "-9.99",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-12-05",
+      "last_payment": {
+        "id": "000000000000002b",
+        "date": "2026-11-02",
+        "status": "confirmed",
+        "description": "Paper Lantern",
+        "evidence": [],
+        "statement": null,
+        "references": null,
+        "classification": null,
+        "original-amount": null,
+        "reimbursement": null,
+        "excluded-from-estimate": null,
+        "extensions": {
+          "fuel": null
+        },
+        "rule": {
+          "id": "f000000000000003",
+          "occurrence": "2026-11-05"
+        },
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [
+          {
+            "account": "Expenses:Subscriptions:Äther",
+            "amount": 10.99,
+            "currency": "USD"
+          },
+          {
+            "account": "Liabilities:Credit Cards:Lumen",
+            "amount": -10.99,
+            "currency": "USD"
+          }
+        ],
+        "sources": []
+      },
+      "review": null,
+      "review_state": "waiting",
+      "payments": [
+        {
+          "id": "0000000000000025",
+          "date": "2026-09-05"
+        },
+        {
+          "id": "0000000000000026",
+          "date": "2026-09-06"
+        },
+        {
+          "id": "000000000000002b",
+          "date": "2026-11-02",
+          "rule": {
+            "id": "f000000000000003",
+            "occurrence": "2026-11-05"
+          }
+        }
+      ]
+    },
+    {
+      "id": "f000000000000004",
+      "date": "2026-11-12",
+      "status": "confirmed",
+      "description": "Willow Energy",
+      "schedule": {
+        "every": "month",
+        "from": "2026-11-12",
+        "interval": 1,
+        "anchor-day": null
+      },
+      "amount": "varies",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": {
+        "amount": "77.25",
+        "received": "2026-11-01",
+        "pay-by": "2026-12-20",
+        "occurrence": "2026-11-12",
+        "evidence": [
+          "Bills/2026-11-01/bill.pdf"
+        ]
+      },
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Bills & Utilities",
+          "amount": "48.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": "-48.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-12-20",
+      "last_payment": {
+        "id": "0000000000000005",
+        "date": "2026-04-28",
+        "status": "pending",
+        "description": "Willow Energy",
+        "evidence": [],
+        "statement": null,
+        "references": null,
+        "classification": null,
+        "original-amount": null,
+        "reimbursement": null,
+        "excluded-from-estimate": null,
+        "extensions": {
+          "fuel": null
+        },
+        "rule": {
+          "id": "f000000000000004",
+          "occurrence": "2026-04-28"
+        },
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [
+          {
+            "account": "Expenses:Bills & Utilities",
+            "amount": 48,
+            "currency": "USD"
+          },
+          {
+            "account": "Assets:Bank:Alder",
+            "amount": -48,
+            "currency": "USD"
+          }
+        ],
+        "sources": []
+      },
+      "review": null,
+      "review_state": "waiting",
+      "payments": [
+        {
+          "id": "0000000000000005",
+          "date": "2026-04-28",
+          "rule": {
+            "id": "f000000000000004",
+            "occurrence": "2026-04-28"
+          }
+        },
+        {
+          "id": "0000000000000004",
+          "date": "2026-03-28"
+        },
+        {
+          "id": "0000000000000003",
+          "date": "2026-02-28"
+        }
+      ],
+      "varying": {
+        "history": [
+          {
+            "id": "0000000000000005",
+            "date": "2026-04-28",
+            "amount": "48"
+          },
+          {
+            "id": "0000000000000004",
+            "date": "2026-03-28",
+            "amount": "180"
+          },
+          {
+            "id": "0000000000000003",
+            "date": "2026-02-28",
+            "amount": "40"
+          }
+        ],
+        "min": "40",
+        "max": "180"
+      }
+    },
+    {
+      "id": "f000000000000005",
+      "date": "2026-10-29",
+      "status": "confirmed",
+      "description": "Euro hosting",
+      "schedule": {
+        "every": "month",
+        "from": "2026-10-29",
+        "interval": 1,
+        "anchor-day": 29
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": "5.00",
+          "commodity": "EUR",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Écluse",
+          "amount": "-5.00",
+          "commodity": "EUR",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-10-29",
+      "last_payment": null,
+      "review": {
+        "version": 1,
+        "id": "00000000000000000000000000000004",
+        "kind": "rule-review",
+        "time": "2026-10-20T12:00:00+00:00",
+        "rule_id": "f000000000000005",
+        "rule_verdict": "propose-removal",
+        "reason": "Not used since June"
+      },
+      "review_state": "propose-removal",
+      "payments": []
+    },
+    {
+      "id": "f000000000000006",
+      "date": "2027-02-28",
+      "status": "confirmed",
+      "description": "Leap-day licence",
+      "schedule": {
+        "every": "year",
+        "from": "2027-02-28",
+        "interval": 1,
+        "anchor-day": 29
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": {
+        "reason": "yearly"
+      },
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Fees",
+          "amount": "11.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": "-11.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2027-02-28",
+      "last_payment": null,
+      "review": null,
+      "review_state": "waiting",
+      "payments": []
+    },
+    {
+      "id": "f000000000000007",
+      "date": "2026-11-15",
+      "status": "confirmed",
+      "description": "Reserve",
+      "schedule": {
+        "every": "month",
+        "from": "2026-11-15",
+        "interval": 1,
+        "anchor-day": null
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Assets:Investments:Reserve",
+          "amount": "100.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": "-100.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-11-15",
+      "last_payment": {
+        "id": "0000000000000021",
+        "date": "2026-08-03",
+        "status": "confirmed",
+        "description": "Reserve",
+        "evidence": [],
+        "statement": null,
+        "references": null,
+        "classification": null,
+        "original-amount": null,
+        "reimbursement": null,
+        "excluded-from-estimate": null,
+        "extensions": {
+          "fuel": null
+        },
+        "rule": null,
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [
+          {
+            "account": "Assets:Investments:Reserve",
+            "amount": 100,
+            "currency": "USD"
+          },
+          {
+            "account": "Assets:Bank:Alder",
+            "amount": -100,
+            "currency": "USD"
+          }
+        ],
+        "sources": []
+      },
+      "review": null,
+      "review_state": "waiting",
+      "payments": [
+        {
+          "id": "0000000000000021",
+          "date": "2026-08-03"
+        }
+      ]
+    },
+    {
+      "id": "f000000000000008",
+      "date": "2026-11-30",
+      "status": "confirmed",
+      "description": "Salary",
+      "schedule": {
+        "every": "month",
+        "from": "2026-11-30",
+        "interval": 1,
+        "anchor-day": 30
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Income:Salary",
+          "amount": "-2500.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": "2400.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Investments:Reserve",
+          "amount": "100.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-11-30",
+      "last_payment": {
+        "id": "0000000000000021",
+        "date": "2026-08-03",
+        "status": "confirmed",
+        "description": "Reserve",
+        "evidence": [],
+        "statement": null,
+        "references": null,
+        "classification": null,
+        "original-amount": null,
+        "reimbursement": null,
+        "excluded-from-estimate": null,
+        "extensions": {
+          "fuel": null
+        },
+        "rule": null,
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [
+          {
+            "account": "Assets:Investments:Reserve",
+            "amount": 100,
+            "currency": "USD"
+          },
+          {
+            "account": "Assets:Bank:Alder",
+            "amount": -100,
+            "currency": "USD"
+          }
+        ],
+        "sources": []
+      },
+      "review": null,
+      "review_state": "waiting",
+      "payments": [
+        {
+          "id": "0000000000000021",
+          "date": "2026-08-03"
+        }
+      ]
+    },
+    {
+      "id": "f000000000000009",
+      "date": "2026-11-10",
+      "status": "confirmed",
+      "description": "Foreign pass",
+      "schedule": {
+        "every": "month",
+        "from": "2026-11-10",
+        "interval": 1,
+        "anchor-day": null
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [
+        "Bills/2026-10-01/pass.pdf"
+      ],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Transport:Cab",
+          "amount": "49.00",
+          "commodity": "EUR",
+          "cost": {
+            "amount": "53.335",
+            "commodity": "USD",
+            "per": "total"
+          },
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": "-53.335",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-11-10",
+      "last_payment": {
+        "id": "000000000000001c",
+        "date": "2026-07-06",
+        "status": "confirmed",
+        "description": "Tickets for two",
+        "evidence": [],
+        "statement": null,
+        "references": null,
+        "classification": null,
+        "original-amount": null,
+        "reimbursement": {
+          "group": "summer trip",
+          "label": "Summer trip"
+        },
+        "excluded-from-estimate": null,
+        "extensions": {
+          "fuel": null
+        },
+        "rule": null,
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [
+          {
+            "account": "Assets:People:Robin",
+            "amount": 40,
+            "currency": "USD"
+          },
+          {
+            "account": "Expenses:Transport:Cab",
+            "amount": 40,
+            "currency": "USD"
+          },
+          {
+            "account": "Liabilities:Credit Cards:Lumen",
+            "amount": -80,
+            "currency": "USD"
+          }
+        ],
+        "sources": []
+      },
+      "review": null,
+      "review_state": "owner-kept",
+      "payments": [
+        {
+          "id": "000000000000001c",
+          "date": "2026-07-06"
+        }
+      ]
+    },
+    {
+      "id": "f00000000000000a",
+      "date": "2026-11-09",
+      "status": "confirmed",
+      "description": "Old gym",
+      "schedule": {
+        "every": "month",
+        "from": "2026-11-09",
+        "interval": 1,
+        "anchor-day": null
+      },
+      "amount": "fixed",
+      "lifecycle": "paused",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Clubs",
+          "amount": "30.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": "-30.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-11-09",
+      "last_payment": {
+        "id": "0000000000000028",
+        "date": "2026-10-04",
+        "status": "confirmed",
+        "description": "Fern Club",
+        "evidence": [],
+        "statement": null,
+        "references": null,
+        "classification": null,
+        "original-amount": null,
+        "reimbursement": null,
+        "excluded-from-estimate": null,
+        "extensions": {
+          "fuel": null
+        },
+        "rule": {
+          "id": "f000000000000001",
+          "occurrence": "2026-10-31"
+        },
+        "possible-duplicate-of": [],
+        "notes": [],
+        "postings": [
+          {
+            "account": "Expenses:Clubs",
+            "amount": 20,
+            "currency": "USD"
+          },
+          {
+            "account": "Assets:Bank:Alder",
+            "amount": -20,
+            "currency": "USD"
+          }
+        ],
+        "sources": []
+      },
+      "review": null,
+      "review_state": "waiting",
+      "payments": [
+        {
+          "id": "0000000000000028",
+          "date": "2026-10-04",
+          "rule": {
+            "id": "f000000000000001",
+            "occurrence": "2026-10-31"
+          }
+        }
+      ]
+    },
+    {
+      "id": "f00000000000000b",
+      "date": "2026-10-09",
+      "status": "confirmed",
+      "description": "Cancelled paper",
+      "schedule": {
+        "every": "month",
+        "from": "2026-10-09",
+        "interval": 1,
+        "anchor-day": null
+      },
+      "amount": "fixed",
+      "lifecycle": "removed",
+      "origin": null,
+      "created": null,
+      "removal": {
+        "date": "2026-10-10",
+        "entry-ids": []
+      },
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": "3.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": "-3.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-10-09",
+      "last_payment": null,
+      "review": null,
+      "review_state": "waiting",
+      "payments": []
+    },
+    {
+      "id": "f00000000000000c",
+      "date": "2026-11-04",
+      "status": "confirmed",
+      "description": "Every other month",
+      "schedule": {
+        "every": "month",
+        "from": "2026-11-04",
+        "interval": 2,
+        "anchor-day": null
+      },
+      "amount": "fixed",
+      "lifecycle": "active",
+      "origin": null,
+      "created": null,
+      "removal": null,
+      "bill": null,
+      "evidence": [],
+      "references": null,
+      "classification": null,
+      "original-amount": null,
+      "reimbursement": null,
+      "excluded-from-estimate": null,
+      "notes": [],
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": "6.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        },
+        {
+          "account": "Assets:Cash",
+          "amount": "-6.00",
+          "commodity": "USD",
+          "cost": null,
+          "assert": null,
+          "notes": []
+        }
+      ],
+      "next_due": "2026-11-04",
+      "last_payment": null,
+      "review": null,
+      "review_state": "waiting",
+      "payments": []
+    }
+  ]
+}

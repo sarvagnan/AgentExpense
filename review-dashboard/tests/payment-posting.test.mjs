@@ -1,10 +1,6 @@
-import { disposableDashboard, temporaryDirectory } from "./test-isolation.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import test from "node:test";
-import { CURRENT_FORMAT } from "../scripts/ledger-manifest.mjs";
+import { buildLedger } from "./build-data.mjs";
 import * as store from "./store-fixtures.mjs";
 
 const savings = "Assets:Checking:Day",
@@ -88,28 +84,6 @@ const cases = [
 ];
 
 test("generated payment accounts follow the paying side with unchanged expense and transfer values", async (t) => {
-  const work = await temporaryDirectory("payment-posting-");
-  t.after(() => rm(work, { recursive: true, force: true }));
-  const copy = await disposableDashboard(join(work, "copy"));
-  const ledger = join(work, "ledger");
-  await mkdir(join(ledger, "data/expenses"), { recursive: true });
-  await mkdir(join(ledger, "data/prices"), { recursive: true });
-  await writeFile(join(ledger, "ledger.json"), JSON.stringify(store.manifest()));
-  await writeFile(
-    join(ledger, "data/accounts.json"),
-    JSON.stringify({
-      commodities: ["INR"],
-      accounts: store.accounts({
-        [savings]: { kind: "bank", currency: "INR", label: "Savings Account" },
-        [card]: { kind: "card", currency: "INR", label: "Rewards Card" },
-        "Casey:Accounts Payable:Morgan:Water Tax:Flat": { kind: "person", currency: "INR" },
-        "Stored:Lunch": { kind: "wallet", currency: "INR", label: "Shopping Wallet" },
-        "Stored:Software": { kind: "wallet", currency: "INR", label: "App Store Balance" },
-        "Assets:Investments:Test": { kind: "investment", currency: "INR" },
-      }),
-    }),
-  );
-  await writeFile(join(ledger, "data/prices/mutual-funds.prices"), "");
   // Both posting orders must choose the same payer; IDs remain explicit store IDs.
   const entries = cases.flatMap((item, index) =>
     [false, true].map((reverse, order) =>
@@ -122,13 +96,17 @@ test("generated payment accounts follow the paying side with unchanged expense a
       }),
     ),
   );
-  await writeFile(join(ledger, "data/expenses/2026.json"), JSON.stringify(entries));
-  await writeFile(join(ledger, "data/forecast.json"), "[]");
-  execFileSync(process.execPath, [join(copy.dash, "scripts/build-dashboard-data.mjs")], {
-    env: { ...copy.env, LEDGER_DIR: ledger },
-    stdio: "pipe",
+  const { dashboard } = await buildLedger({
+    accounts: {
+      [savings]: { kind: "bank", currency: "INR", label: "Savings Account" },
+      [card]: { kind: "card", currency: "INR", label: "Rewards Card" },
+      "Casey:Accounts Payable:Morgan:Water Tax:Flat": { kind: "person", currency: "INR" },
+      "Stored:Lunch": { kind: "wallet", currency: "INR", label: "Shopping Wallet" },
+      "Stored:Software": { kind: "wallet", currency: "INR", label: "App Store Balance" },
+      "Assets:Investments:Test": { kind: "investment", currency: "INR" },
+    },
+    entries,
   });
-  const dashboard = JSON.parse(await readFile(join(copy.dash, "app/data/dashboard.json"), "utf8"));
   for (const [index, item] of cases.entries())
     await t.test(item.name, () => {
       for (const order of [0, 1]) {

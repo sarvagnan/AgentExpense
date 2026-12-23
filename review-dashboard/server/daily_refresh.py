@@ -1,24 +1,14 @@
 """Idle-worker daily data refresh; never wait for a ledger writer."""
 
-from datetime import date
 import gzip
 import json
 import logging
-import os
 import time
 
 from ledger_lock import ledger_lock
-from dashboard_data import check_source, public_data
+from dashboard_data import check_source, local_today, public_data
 
 logger = logging.getLogger(__name__)
-
-
-def local_today():
-    # Same test pin as the Node/page calendar helper; production uses server local time.
-    pinned = os.environ.get("DASHBOARD_TODAY")
-    return (
-        date.fromisoformat(pinned).isoformat() if pinned else date.today().isoformat()
-    )
 
 
 class DailyRefresh:

@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -49,36 +48,6 @@ ENVELOPE = {
     "attachment-names",
     "explanation",
     "billing-period",
-}
-# Keywords the Node loader's validator (review-dashboard/scripts/ledger-manifest.mjs) understands,
-# plus annotations it ignores. A generated keyword outside this set would be silently skipped there.
-NODE_KEYWORDS = {
-    "$schema",
-    "$id",
-    "$defs",
-    "$ref",
-    "title",
-    "description",
-    "anyOf",
-    "oneOf",
-    "discriminator",
-    "type",
-    "const",
-    "enum",
-    "minimum",
-    "maximum",
-    "pattern",
-    "minLength",
-    "format",
-    "minItems",
-    "uniqueItems",
-    "items",
-    "required",
-    "properties",
-    "patternProperties",
-    "additionalProperties",
-    "propertyNames",
-    "minProperties",
 }
 # Strict structured output, from each provider's published rules (checked offline; never against a model):
 # - OpenAI Structured Outputs with "strict": true, which the direct adapter's response_format and Codex's
@@ -320,22 +289,6 @@ def examples(path=STORE_MD):
     )
 
 
-def schema_keywords(node, found=None):
-    found = set() if found is None else found
-    if isinstance(node, dict):
-        for key, value in node.items():
-            found.add(key)
-            if key in ("properties", "patternProperties", "$defs", "x-documents"):
-                for item in value.values():
-                    schema_keywords(item, found)
-            elif not key.startswith("x-") and key != "discriminator":
-                schema_keywords(value, found)
-    elif isinstance(node, list):
-        for item in node:
-            schema_keywords(item, found)
-    return found
-
-
 class GeneratedSchemaTests(unittest.TestCase):
     def test_points_account_schema_and_unit(self):
         account = "Assets:Points:Fern Rewards"
@@ -381,97 +334,11 @@ class GeneratedSchemaTests(unittest.TestCase):
                     "python ../../scripts/ledger/store_models.py --write",
                 )
 
-    def test_schemas_use_only_keywords_the_node_loader_validates(self):
-        composed = m.models_for(
-            listed(("fuel", True, FUEL), ("work", True, EVERY_TYPE))
-        ).store_schema()
-        for name, schema in (
-            ("store", json.loads(m.STORE_SCHEMA.read_text())),
-            ("extension", json.loads(m.EXTENSION_SCHEMA.read_text())),
-            ("composed", composed),
-        ):
-            with self.subTest(schema=name):
-                self.assertEqual(
-                    {key for key in schema_keywords(schema) if not key.startswith("x-")}
-                    - NODE_KEYWORDS,
-                    set(),
-                )
-
     def test_every_document_has_a_root_definition(self):
         schema = m.store_schema()
         for path, ref in schema["x-documents"].items():
             with self.subTest(path=path):
                 self.assertIn(ref.removeprefix("#/$defs/"), schema["$defs"])
-
-    def compositions(self):
-        return {
-            "none": (),
-            "fuel": listed(("fuel", True, FUEL)),
-            "fuel and every type": listed(
-                ("fuel", True, FUEL), ("work", False, EVERY_TYPE)
-            ),
-            "every type first": listed(
-                ("work", True, EVERY_TYPE), ("fuel", False, FUEL)
-            ),
-            "learning": listed(
-                ("learning", True, json.loads(JORDAN_EXTENSION.read_text()))
-            ),
-        }
-
-    @needs_sources
-    def test_a_composed_schema_equals_what_the_models_produce(self):
-        core, types = m.store_schema(), m.extension_types()
-        for name, extensions in self.compositions().items():
-            with self.subTest(extensions=name):
-                composed = m.compose_store_schema(
-                    core,
-                    [(item.name, json.loads(item.text)) for item in extensions],
-                    types,
-                )
-                self.assertEqual(composed, m.models_for(extensions).store_schema())
-
-    @needs_sources
-    def test_node_composes_the_same_schema(self):
-        module = (APPLICATION / "review-dashboard/scripts/ledger-manifest.mjs").as_uri()
-        core, types = m.store_schema(), m.extension_types()
-        for name, extensions in self.compositions().items():
-            with self.subTest(extensions=name):
-                given = [
-                    {
-                        "name": item.name,
-                        "ask": item.ask,
-                        "definition": json.loads(item.text),
-                    }
-                    for item in extensions
-                ]
-                code = (
-                    f"import {{composeStoreSchema}} from {json.dumps(module)};"
-                    "const [core, extensions, types] = JSON.parse(process.argv[1]);"
-                    "console.log(JSON.stringify(composeStoreSchema(core, extensions, types)));"
-                )
-                run = subprocess.run(
-                    [
-                        "node",
-                        "--input-type=module",
-                        "-e",
-                        code,
-                        json.dumps([core, given, types]),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                self.assertEqual(
-                    json.loads(run.stdout), m.models_for(extensions).store_schema()
-                )
-
-    def test_type_map_is_generated_from_the_python_types(self):
-        types = json.loads(m.EXTENSION_TYPES.read_text())
-        self.assertEqual(
-            set(types), {"decimal", "text", "whole-number", "date", "yes-no", "choice"}
-        )
-        self.assertEqual(types["yes-no"], {"type": "boolean"})
-        self.assertEqual(types["whole-number"], {"minimum": 0, "type": "integer"})
 
 
 class SetterTests(unittest.TestCase):

@@ -1,0 +1,18 @@
+[package]
+license = "MIT"
+publish = false
+name = "agentexpense-dashboard"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+agentexpense-core = { path = "../agentexpense-core" }
+agentexpense-store = { path = "../agentexpense-store" }
+brotli = "=9.1.6"
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+icu_collator = "=2.4.0"
+indexmap.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

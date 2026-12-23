@@ -1,12 +1,12 @@
 import "./test-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { execFileSync } from "node:child_process";
-import { cp, readFile, writeFile, rm } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { disposableDashboard, sourceApplication, createTestServer } from "./test-isolation.mjs";
+import { createTestServer, sourceApplication, temporaryDirectory } from "./test-isolation.mjs";
+import { buildData } from "./build-data.mjs";
 import * as store from "./store-fixtures.mjs";
 // New entries carry every listed extension of the persona, empty.
 const blankExtensions = (rows) =>
@@ -14,24 +14,16 @@ const blankExtensions = (rows) =>
     Object.keys(rows.find((row) => row.extensions)?.extensions ?? {}).map((name) => [name, null]),
   );
 
-async function fixture(t, persona = "jordan") {
-  const copy = await disposableDashboard();
-  t.after(() => rm(copy.application, { recursive: true, force: true }));
-  const root = join(copy.application, "ledger");
+async function fixture(persona = "jordan") {
+  const root = join(await temporaryDirectory("month-cutoff-"), "ledger");
   await cp(join(sourceApplication, "fixtures/ledgers", persona), root, { recursive: true });
   const file = join(root, "data/expenses/2026.json");
-  const build = async (today) => {
-    execFileSync(process.execPath, [join(copy.dash, "scripts/build-dashboard-data.mjs")], {
-      env: { ...copy.env, LEDGER_DIR: root, DASHBOARD_TODAY: today },
-      stdio: "pipe",
-    });
-    return JSON.parse(await readFile(join(copy.dash, "app/data/dashboard.json"), "utf8"));
-  };
-  return { ...copy, root, file, build };
+  const build = async (today) => (await buildData(root, { today })).dashboard;
+  return { root, file, build };
 }
 
-test("current comparisons use the same signed expenses through today, in each currency", async (t) => {
-  const f = await fixture(t, "sam");
+test("current comparisons use the same signed expenses through today, in each currency", async () => {
+  const f = await fixture("sam");
   const initial = await f.build("2026-07-17");
   const fileRows = JSON.parse(await readFile(f.file, "utf8"));
   const expense = (id, date, amount, currency, payer) =>
@@ -100,8 +92,8 @@ test("current comparisons use the same signed expenses through today, in each cu
   );
 });
 
-test("day 31 compares all 30 previous days, and absent currencies have no comparison", async (t) => {
-  const f = await fixture(t, "sam");
+test("day 31 compares all 30 previous days, and absent currencies have no comparison", async () => {
+  const f = await fixture("sam");
   const data = await f.build("2026-07-31");
   const july = data.months.find((row) => row.month === "2026-07" && row.currency === "GBP");
   assert.equal(
@@ -114,8 +106,8 @@ test("day 31 compares all 30 previous days, and absent currencies have no compar
   );
 });
 
-test("stale ledger keeps overdue commitments expected; today variable is consumed only by a today entry", async (t) => {
-  const f = await fixture(t);
+test("stale ledger keeps overdue commitments expected; today variable is consumed only by a today entry", async () => {
+  const f = await fixture();
   const first = await f.build("2026-11-15");
   const forecast = first.forecasts.find((row) => row.currency === "USD");
   assert.ok(forecast.asOf < "2026-11-01");
@@ -150,7 +142,7 @@ test("stale ledger keeps overdue commitments expected; today variable is consume
 });
 
 test("Explorer labels same-day comparisons and category keys; Forecast uses today even without new entries", async (t) => {
-  const f = await fixture(t, "sam");
+  const f = await fixture("sam");
   const data = await f.build("2026-07-17");
   const server = await createTestServer({
     server: { middlewareMode: true, hmr: false, ws: false },
@@ -181,7 +173,7 @@ test("Explorer labels same-day comparisons and category keys; Forecast uses toda
 });
 
 test("forecast line, list and total reconcile overdue payments and variable estimates per currency", async (t) => {
-  const f = await fixture(t, "sam");
+  const f = await fixture("sam");
   const server = await createTestServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: "custom",
@@ -239,8 +231,8 @@ test("forecast line, list and total reconcile overdue payments and variable esti
   }
 });
 
-test("a mid-month latest entry leaves later overdue rules expected at today", async (t) => {
-  const f = await fixture(t);
+test("a mid-month latest entry leaves later overdue rules expected at today", async () => {
+  const f = await fixture();
   const data = await f.build("2026-11-15");
   const sample = data.transactions.find((row) => row.currency === "USD" && row.kind === "Expense");
   const rows = JSON.parse(await readFile(f.file, "utf8"));
@@ -269,7 +261,7 @@ test("a mid-month latest entry leaves later overdue rules expected at today", as
 });
 
 test("a zero previous same-day total retains the comparison period without a percentage", async (t) => {
-  const f = await fixture(t);
+  const f = await fixture();
   const first = await f.build("2026-11-01");
   const sample = first.transactions.find((row) => row.currency === "USD" && row.kind === "Expense");
   const rows = JSON.parse(await readFile(f.file, "utf8"));
@@ -305,8 +297,8 @@ test("a zero previous same-day total retains the comparison period without a per
   assert.doesNotMatch(metric, /%/);
 });
 
-test("contributions change investment forecasts and balances without spending or variable categories", async (t) => {
-  const f = await fixture(t, "jordan"),
+test("contributions change investment forecasts and balances without spending or variable categories", async () => {
+  const f = await fixture("jordan"),
     before = await f.build("2026-11-02");
   const rows = JSON.parse(await readFile(f.file, "utf8")),
     accountsFile = join(f.root, "data/accounts.json"),

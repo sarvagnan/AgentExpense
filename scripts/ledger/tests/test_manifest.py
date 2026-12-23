@@ -5,11 +5,11 @@ from copy import deepcopy
 import io
 import json
 from pathlib import Path
-import subprocess
 import sys
 
 from test_ledger import Fixture, entry, rule, write
 from account_metadata import complete
+from build_dashboard_data import build_data
 from store import canonical_text, dump, load, read_json
 from ledger_manifest import CURRENT_FORMAT, read_manifest
 
@@ -155,32 +155,27 @@ class ManifestTests(Fixture):
         with self.assertRaisesRegex(ValueError, "missing extensions"):
             read_manifest(self.root)
 
-    def test_python_and_node_format_diagnostics(self):
-        from project_paths import APPLICATION_ROOT
-
+    def test_format_diagnostics(self):
         path = self.root / "ledger.json"
-        module = (
-            APPLICATION_ROOT / "review-dashboard/scripts/ledger-manifest.mjs"
-        ).as_uri()
-        for version in [0, CURRENT_FORMAT - 1, CURRENT_FORMAT + 1]:
+        older = "This ledger uses format {}. Convert it with AgentExpense 0.3.17 first (docs/VERSIONS.md)."
+        newer = f"This app reads format {CURRENT_FORMAT}; this ledger uses format {{}}; a newer AgentExpense is needed."
+        for version, message in [
+            (0, older),
+            (CURRENT_FORMAT - 1, older),
+            (CURRENT_FORMAT + 1, newer),
+        ]:
             if version == 0:
                 path.unlink()
             else:
                 dump(path, dict(format=version))
+            output = self.root / "output"
             with self.assertRaises(ValueError) as caught:
                 load(self.root)
-            node = subprocess.run(
-                [
-                    "node",
-                    "--input-type=module",
-                    "-e",
-                    f"import {{readManifest}} from {json.dumps(module)}; try {{await readManifest({json.dumps(str(self.root))})}} catch(e) {{console.log(e.message);process.exitCode=1}}",
-                ],
-                text=True,
-                capture_output=True,
-            )
-            self.assertEqual(node.returncode, 1)
-            self.assertEqual(node.stdout.strip(), str(caught.exception))
+            self.assertEqual(str(caught.exception), message.format(version))
+            with self.assertRaises(ValueError) as caught:
+                build_data(self.root, output, "2026-11-04")
+            self.assertIn(message.format(version), str(caught.exception))
+            self.assertFalse(output.exists())
 
     def test_account_metadata_and_order(self):
         path = self.root / "data/accounts.json"

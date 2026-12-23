@@ -1,4 +1,4 @@
-// Shared by builders and browser views. No optional-file inference.
+// Used by the browser views. The Rust core reads the same settings for its files. No optional-file inference.
 export function moduleSettings(manifest) {
   const value = manifest?.modules || {};
   return {
@@ -16,7 +16,4 @@ export function moduleSettings(manifest) {
 /** Whether ledger.json lists an extension; fuel's screens switch on with the fuel extension. */
 export function hasExtension(manifest, name) {
   return Object.hasOwn(manifest?.extensions || {}, name);
-}
-export function priceSource(manifest) {
-  return moduleSettings(manifest).investments?.prices || null;
 }

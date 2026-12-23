@@ -1,14 +1,12 @@
-import { disposableDashboard, sourceApplication, createTestServer } from "./test-isolation.mjs";
+import { sourceApplication, createTestServer, temporaryDirectory } from "./test-isolation.mjs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { moduleSettings } from "../scripts/ledger-manifest.mjs";
-import { hasExtension } from "../scripts/ledger-modules.mjs";
-import { packDashboard } from "../scripts/dashboard-wire.mjs";
+import { buildData } from "./build-data.mjs";
 import { buildSentence, draftPieces, availablePatterns } from "../app/live/builder.ts";
 import { fuelLedgerEntry } from "../app/fuel-links.ts";
 import { personaData } from "./persona-data.mjs";
@@ -20,100 +18,58 @@ const server = await createTestServer({
 });
 after(() => server.close());
 
-test("all off personas build without opening any module input and remove stale fuel outputs", async (t) => {
-  const copy = await disposableDashboard();
-  t.after(() => rm(copy.application, { recursive: true, force: true }));
-  const guard = join(copy.application, "guard.mjs");
-  await writeFile(
-    guard,
-    `import fs from 'node:fs/promises'; import {syncBuiltinESMExports} from 'node:module';
-const read = fs.readFile; fs.readFile = function(file,...args) {
-if (/data\\/(?:fuel-log\\.json|prices\\/(?:mutual-funds\\.prices|fund-sources\\.json))$/.test(String(file))) throw new Error('Disabled module input opened');
-return read.call(this,file,...args); }; syncBuiltinESMExports();`,
-  );
+const fixtureCopy = async (name) => {
+  const root = join(await temporaryDirectory(`modules-${name}-`), "ledger");
+  await cp(join(sourceApplication, "fixtures/ledgers", name), root, { recursive: true });
+  return root;
+};
+
+test("ledgers with every module off never read module inputs and lose stale fuel files", async () => {
   for (const name of ["jordan", "sam", "empty"]) {
-    const root = join(copy.application, name);
-    await cp(join(sourceApplication, "fixtures/ledgers", name), root, { recursive: true });
+    const root = await fixtureCopy(name);
     const manifest = JSON.parse(await readFile(join(root, "ledger.json"), "utf8"));
-    assert.deepEqual(moduleSettings(manifest), {
-      investments: false,
-      history: { oldLedger: null },
-      weeklyReview: false,
-    });
-    assert.equal(hasExtension(manifest, "fuel"), false);
+    assert.equal(manifest.modules.investments, false);
     // Present but invalid inputs must also be ignored, never used to infer a flag.
     await mkdir(join(root, "data/prices"), { recursive: true });
     for (const file of ["fuel-log.json", "prices/mutual-funds.prices", "prices/fund-sources.json"])
       await writeFile(join(root, "data", file), "invalid disabled input");
-    const output = join(copy.application, "output", name);
+    const output = await temporaryDirectory(`modules-output-${name}-`);
+    const stale = ["app/data/fuel-log.json"].concat(
+      ["gz", "br"].map((suffix) => `public/data/fuel-log.json.${suffix}`),
+    );
     for (const folder of ["app/data", "public/data"])
       await mkdir(join(output, folder), { recursive: true });
-    for (const file of [
-      "app/data/fuel-log.json",
-      "public/data/fuel-log.json.gz",
-      "public/data/fuel-log.json.br",
-    ])
-      await writeFile(join(output, file), "stale");
-    const env = { ...copy.env, LEDGER_DIR: root, DASHBOARD_DATA_DIR: output };
-    for (const script of [
-      "copy-fuel-log",
-      "build-dashboard-data",
-      "build-review-data",
-      "build-add-patterns",
-      "check-dashboard-data",
-      "compress-dashboard-data",
-    ]) {
-      execFileSync(
-        process.execPath,
-        ["--import", guard, join(copy.dash, "scripts", script + ".mjs")],
-        { env, stdio: "pipe" },
-      );
-    }
-    for (const file of [
-      "app/data/fuel-log.json",
-      "public/data/fuel-log.json.gz",
-      "public/data/fuel-log.json.br",
-    ])
+    for (const file of stale) await writeFile(join(output, file), "stale");
+    const { dashboard, patterns } = await buildData(root, { output });
+    for (const file of stale)
       await assert.rejects(readFile(join(output, file)), { code: "ENOENT" });
-    const data = JSON.parse(await readFile(join(output, "app/data/dashboard.json"), "utf8"));
-    assert.equal(data.prices.length, 0);
-    assert.ok(data.transactions.every((row) => row.fuelLog === null));
-    assert.equal(data.meta.ledger.modules.investments, false);
-    assert.ok(
-      !JSON.parse(await readFile(join(output, "app/data/add-patterns.json"), "utf8")).patterns.fuel,
-    );
+    assert.deepEqual(dashboard.prices, []);
+    assert.ok(dashboard.transactions.every((row) => row.fuelLog === null));
+    assert.deepEqual(dashboard.meta.ledger.modules, {
+      weeklyReview: false,
+      investments: false,
+      history: { oldLedger: null },
+    });
+    assert.ok(!patterns.patterns.fuel);
     manifest.modules.investments = { prices: null };
     await writeFile(join(root, "ledger.json"), JSON.stringify(manifest));
+    await assert.rejects(buildData(root), /price/i);
     await rm(join(root, "data/prices/mutual-funds.prices"));
-    execFileSync(process.execPath, [join(copy.dash, "scripts/build-dashboard-data.mjs")], {
-      env,
-      stdio: "pipe",
-    });
-    assert.deepEqual(
-      JSON.parse(await readFile(join(output, "app/data/dashboard.json"), "utf8")).prices,
-      [],
-    );
+    assert.deepEqual((await buildData(root)).dashboard.prices, []);
   }
 });
 
-test("manual prices produce the same dashboard data with or without an automatic source", async (t) => {
-  const copy = await disposableDashboard();
-  t.after(() => rm(copy.application, { recursive: true, force: true }));
-  const root = join(copy.application, "ledger");
-  await cp(join(sourceApplication, "fixtures/ledgers/asha"), root, { recursive: true });
+test("manual prices produce the same dashboard data with or without an automatic source", async () => {
+  const root = await fixtureCopy("asha");
   await rm(join(root, "data/prices/fund-sources.json"));
   const manifest = JSON.parse(await readFile(join(root, "ledger.json"), "utf8"));
   const build = async (source) => {
     manifest.modules.investments = { prices: source };
     await writeFile(join(root, "ledger.json"), JSON.stringify(manifest));
-    execFileSync(process.execPath, [join(copy.dash, "scripts/build-dashboard-data.mjs")], {
-      env: { ...copy.env, LEDGER_DIR: root },
-      stdio: "pipe",
-    });
-    const data = JSON.parse(await readFile(join(copy.dash, "app/data/dashboard.json"), "utf8"));
-    delete data.meta.generatedAt;
-    delete data.meta.ledger.modules.investments.prices;
-    return data;
+    const { dashboard } = await buildData(root);
+    delete dashboard.meta.generatedAt;
+    delete dashboard.meta.ledger.modules.investments.prices;
+    return dashboard;
   };
   const configured = await build("mutual-fund-nav");
   assert.ok(configured.prices.length);
@@ -122,52 +78,34 @@ test("manual prices produce the same dashboard data with or without an automatic
   assert.deepEqual((await build(null)).prices, []);
 });
 
-test("fuel on builds existing readings and refuses missing or invalid fuel data", async (t) => {
-  const copy = await disposableDashboard();
-  t.after(() => rm(copy.application, { recursive: true, force: true }));
-  const root = join(copy.application, "ledger");
-  await cp(join(sourceApplication, "fixtures/ledgers/asha"), root, { recursive: true });
-  const env = { ...copy.env, LEDGER_DIR: root },
-    script = join(copy.dash, "scripts/copy-fuel-log.mjs");
-  execFileSync(process.execPath, [script], { env, stdio: "pipe" });
+test("fuel on builds existing readings and refuses missing or invalid fuel data", async () => {
+  const root = await fixtureCopy("asha"),
+    log = join(root, "data/fuel-log.json"),
+    text = await readFile(log, "utf8");
+  const [unlinked, linked] = (await buildData(root)).fuel.entries;
   assert.deepEqual(
-    JSON.parse(await readFile(join(copy.dash, "app/data/fuel-log.json"), "utf8")),
-    asha.fuel,
+    [unlinked.currency, linked],
+    ["INR", { ...JSON.parse(text).entries[1], currency: "INR" }],
   );
-  const refuses = (pattern, absent) =>
-    assert.throws(
-      () => execFileSync(process.execPath, [script], { env, stdio: "pipe" }),
-      (error) => {
-        const stderr = String(error.stderr);
-        assert.match(stderr, pattern);
-        if (absent) assert.doesNotMatch(stderr, absent);
-        return true;
-      },
-    );
-  const log = await readFile(join(root, "data/fuel-log.json"), "utf8");
-  await rm(join(root, "data/fuel-log.json"));
-  refuses(
-    /The fuel extension is listed; supply a valid data\/fuel-log\.json: the file is missing\./,
-  );
-  await writeFile(join(root, "data/fuel-log.json"), "{}");
-  refuses(
-    /The fuel extension is listed; supply a valid data\/fuel-log\.json: entries must be a list of objects\./,
-  );
+  const refuses = (reason) =>
+    assert.rejects(buildData(root), (error) => {
+      const stderr = String(error.stderr);
+      assert.ok(
+        stderr.includes(
+          `The fuel extension is listed; supply a valid data/fuel-log.json: ${reason}`,
+        ),
+        stderr,
+      );
+      assert.doesNotMatch(stderr, /fictional private words/);
+      return true;
+    });
+  await rm(log);
+  await refuses("the file is missing.");
+  await writeFile(log, "{}");
+  await refuses("entries must be a list of objects.");
   // Parse errors name the problem without quoting the log's contents.
-  await writeFile(
-    join(root, "data/fuel-log.json"),
-    '{"entries": [{"note": "fictional private words"}',
-  );
-  refuses(
-    /The fuel extension is listed; supply a valid data\/fuel-log\.json: it is not valid JSON\./,
-    /fictional private words/,
-  );
-  // A store problem names itself rather than blaming a valid fuel log.
-  await writeFile(join(root, "data/fuel-log.json"), log);
-  const rules = JSON.parse(await readFile(join(root, "data/forecast.json"), "utf8"));
-  rules.find((rule) => rule.origin).origin.kind = "unknown-origin";
-  await writeFile(join(root, "data/forecast.json"), JSON.stringify(rules, null, 2) + "\n");
-  refuses(/Invalid data\/forecast\.json\.\d+\.origin\.kind\./, /supply a valid/);
+  await writeFile(log, '{"entries": [{"note": "fictional private words"}');
+  await refuses("it is not valid JSON.");
 });
 
 test("fuel switches gate composer pieces, recovered edits and confirmed links", () => {
@@ -383,8 +321,12 @@ test("runtime loader fetches only dashboard eagerly and lazy-loads fuel per gene
       assert.equal(requested.length, 0);
     }
 
-    // Compact v2 dashboard wire payloads hydrate losslessly through loadData().
-    const packed = packDashboard(asha.dashboard);
+    // The short form the browser fetches becomes the complete document again.
+    const output = await temporaryDirectory("modules-wire-");
+    const { dashboard } = await buildData(asha.root, { output });
+    const packed = JSON.parse(
+      gunzipSync(await readFile(join(output, "public/data/dashboard.json.gz"))),
+    );
     assert.equal(packed.v, 2);
     globalThis.fetch = async (url) => {
       if (String(url).endsWith("api/data-status")) {
@@ -399,7 +341,7 @@ test("runtime loader fetches only dashboard eagerly and lazy-loads fuel per gene
       return new Response(JSON.stringify(packed));
     };
     await dataModule.loadData();
-    assert.deepEqual(dataModule.dashboard, asha.dashboard);
+    assert.deepEqual(dataModule.dashboard, dashboard);
   } finally {
     globalThis.fetch = original;
   }

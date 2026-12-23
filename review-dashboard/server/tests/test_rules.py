@@ -24,6 +24,7 @@ from support import (
 )
 from store import dump, entries, load, read_json
 from audit import append, event, records
+from build_dashboard_data import build_data
 from drafts import Drafts
 from ledger_lock import ledger_lock
 from rules_service import digest, queue_usual, snapshot
@@ -369,26 +370,9 @@ class RuleTests(Fixture):
         result = self.save_add(drafts, draft, proposal)
         self.assertEqual(result["rule"]["occurrence"], "2026-11-02")
         self.assertEqual(result["next_due"], "2026-12-02")
-        subprocess.run(
-            [
-                "node",
-                str(
-                    self.application
-                    / "review-dashboard/scripts/build-dashboard-data.mjs"
-                ),
-            ],
-            env={
-                **os.environ,
-                "LEDGER_DIR": str(self.view),
-                "DASHBOARD_TODAY": "2026-11-01",
-            },
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        forecast = read_json(self.settings.dashboard_data / "app/data/dashboard.json")[
-            "forecast"
-        ]
+        output = self.base / "forecast"
+        build_data(self.view, output, "2026-11-01", self.application)
+        forecast = read_json(output / "app/data/dashboard.json")["forecast"]
         self.assertEqual(
             [
                 item["date"]

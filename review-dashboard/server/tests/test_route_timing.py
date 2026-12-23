@@ -1316,6 +1316,8 @@ class HttpCachingAndCompressionTests(Fixture):
         v2_br_bytes = b"FAKE_BROTLI_V2_DASHBOARD"
 
         with self.client(worker=False) as client:
+            # The build at startup writes the same static files.
+            self.assertTrue(client.app.state.data_refresh.wait_idle(30))
             gen_root = client.app.state.data_refresh.folder / generation
             (gen_root / "app/data").mkdir(parents=True)
             (gen_root / "public/data").mkdir(parents=True)

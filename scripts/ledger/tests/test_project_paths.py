@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,43 +73,27 @@ class SeparateLedgerTests(Fixture):
             override={**env, "LEDGER_DIR": str(self.root / "absent")},
         )
 
-    def test_dashboard_builders_read_separate_ledger(self):
-        # Isolate generated outputs from both the real dashboard and parallel Node tests.
+    def test_dashboard_data_reads_separate_ledger(self):
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
             prefix="expense-app-fixture-",
         ) as temp:
             application = Path(temp)
-            (application / "scripts").mkdir()
-            shutil.copytree(
-                APPLICATION_ROOT / "scripts",
-                application / "scripts",
-                dirs_exist_ok=True,
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(APPLICATION_ROOT / "scripts/ledger/build_dashboard_data.py"),
+                ],
+                cwd=self.root,
+                env={
+                    **os.environ,
+                    "LEDGER_DIR": str(self.root),
+                    "DASHBOARD_DATA_DIR": str(application / "review-dashboard"),
+                },
+                check=True,
+                capture_output=True,
+                text=True,
             )
-            shutil.copytree(APPLICATION_ROOT / "schema", application / "schema")
-            shutil.copytree(APPLICATION_ROOT / "extensions", application / "extensions")
-            scripts = application / "review-dashboard/scripts"
-            shutil.copytree(APPLICATION_ROOT / "review-dashboard/scripts", scripts)
-            env = {
-                **os.environ,
-                "LEDGER_DIR": str(self.root),
-                "DASHBOARD_DATA_DIR": str(application / "review-dashboard"),
-            }
-            for name in [
-                "copy-fuel-log",
-                "build-dashboard-data",
-                "build-review-data",
-                "build-add-patterns",
-                "compress-dashboard-data",
-            ]:
-                subprocess.run(
-                    ["node", str(scripts / (name + ".mjs"))],
-                    cwd=self.root,
-                    env=env,
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
             data = application / "review-dashboard/app/data"
             dashboard = json.loads((data / "dashboard.json").read_text())
             self.assertEqual(

@@ -1,27 +1,18 @@
 import "./test-isolation.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFile, mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createTestServer, temporaryDirectory } from "./test-isolation.mjs";
+import { createTestServer } from "./test-isolation.mjs";
 import { loadPublishedData } from "./load-data.mjs";
-import { expandForecast, toTransaction, loadExpenseStore } from "../scripts/expense-store.mjs";
+import { buildLedger } from "./build-data.mjs";
 import {
   varyingDetails,
   varyingAmountCheck,
   ruleStatus,
   matchRules,
 } from "../scripts/recurring-ui.mjs";
-import { buildPatterns } from "../scripts/add-patterns.mjs";
-import {
-  accounts as fullAccounts,
-  entry,
-  manifest,
-  posting,
-  rule as storeRule,
-} from "./store-fixtures.mjs";
+import { accounts as fullAccounts, entry, posting, rule as storeRule } from "./store-fixtures.mjs";
 const accounts = fullAccounts({
   "Assets:Purse": { kind: "cash", currency: "GBP", label: "Purse" },
   "Expenses:Utilities": {},
@@ -45,7 +36,7 @@ const history = () =>
       postings: rule().postings.map((p, index) => ({ ...p, amount: (index ? "-" : "") + amount })),
     }),
   );
-test("varying history includes outliers, honors links and excludes other payees and currencies", () => {
+test("varying history includes outliers, honors links and excludes other payees and currencies", async () => {
   const r = rule(),
     actual = history(),
     unrelated = { ...actual[0], id: "0000000000000004", description: "Other household" };
@@ -55,16 +46,16 @@ test("varying history includes outliers, honors links and excludes other payees 
     [48, 180, 40],
   );
   assert.deepEqual([Number(details.min), Number(details.max)], [40, 180]);
-  const normalized = actual.map((e) => toTransaction(e, accounts));
-  assert.deepEqual(varyingDetails(r, normalized, accounts), {
+  const { patterns } = await buildLedger({
+    defaultCurrency: "EUR",
+    accounts,
+    entries: [...actual, unrelated].sort((a, b) => (a.date < b.date ? -1 : 1)),
+    rules: [r],
+  });
+  assert.deepEqual(patterns.rules[0].varying, {
     ...details,
     history: details.history.map((e) => ({ ...e, amount: String(Number(e.amount)) })),
   });
-  const built = buildPatterns(normalized, accounts, { defaultCurrency: "EUR" }, [], [r]);
-  assert.deepEqual(
-    built.rules[0].varying.history.map((e) => Number(e.amount)),
-    [48, 180, 40],
-  );
   assert.equal(varyingAmountCheck({ ...r, varying: details }, 360), null);
   assert.ok(varyingAmountCheck({ ...r, varying: details }, 360.01));
   assert.equal(varyingAmountCheck({ ...r, varying: details }, 20), null);
@@ -75,95 +66,48 @@ test("varying history includes outliers, honors links and excludes other payees 
   };
   assert.equal(varyingDetails(r, [other], accounts).history.length, 0);
 });
-test("forecast bill is exact once at pay-by and all following occurrences keep the estimate", () => {
-  const r = toTransaction(rule(), accounts);
-  assert.deepEqual(
-    expandForecast([r], "2026-11-01", "2027-02-01").map((e) => [e.date, e.postings[0].amount]),
-    [
-      ["2026-11-12", 48],
-      ["2026-12-12", 48],
-      ["2027-01-12", 48],
-    ],
-  );
-  r.bill = {
+test("forecast bill is exact once at pay-by and all following occurrences keep the estimate", async () => {
+  const items = async (bill) =>
+    (
+      await buildLedger(
+        {
+          defaultCurrency: "GBP",
+          accounts,
+          entries: history(),
+          rules: [{ ...rule(), bill }],
+        },
+        { today: "2026-11-02" },
+      )
+    ).dashboard.forecast.items
+      .slice(0, 3)
+      .map((row) => [row.date, row.amount, row.varying.bill, row.sources]);
+  assert.deepEqual(await items(null), [
+    ["2026-11-12", 48, false, []],
+    ["2026-12-12", 48, false, []],
+    ["2027-01-12", 48, false, []],
+  ]);
+  const bill = {
     amount: "77.00",
     received: "2026-11-01",
     "pay-by": "2026-11-20",
-    occurrence: r.date,
+    occurrence: "2026-11-12",
     evidence: ["Bills/2026-11-01/bill.txt"],
   };
-  const rows = expandForecast([r], "2026-11-01", "2027-02-01");
+  assert.deepEqual(await items(bill), [
+    ["2026-11-20", 77, true, bill.evidence],
+    ["2026-12-12", 48, false, []],
+    ["2027-01-12", 48, false, []],
+  ]);
+  assert.equal(ruleStatus({ ...rule(), bill }, "2026-11-02"), "bill-received");
+  assert.equal((await items({ ...bill, "pay-by": null }))[0][0], "2026-11-12");
   assert.deepEqual(
-    rows.map((e) => [e.date, e.postings[0].amount, e.billOccurrence]),
-    [
-      ["2026-11-20", 77, true],
-      ["2026-12-12", 48, false],
-      ["2027-01-12", 48, false],
-    ],
-  );
-  assert.deepEqual(rows[0].sources, r.bill.evidence);
-  assert.equal(ruleStatus(r, "2026-11-02"), "bill-received");
-  r.bill["pay-by"] = null;
-  assert.equal(expandForecast([r], "2026-11-01", "2026-12-01")[0].date, r.date);
-  r.bill["pay-by"] = "2026-12-20";
-  assert.deepEqual(
-    expandForecast([r], "2026-11-01", "2027-01-01").map((e) => [e.date, e.postings[0].amount]),
+    (await items({ ...bill, "pay-by": "2026-12-20" })).map((row) => row.slice(0, 2)),
     [
       ["2026-12-12", 48],
       ["2026-12-20", 77],
+      ["2027-01-12", 48],
     ],
   );
-});
-test("Node reader checks varying shape and closed bill dates/occurrence/currency", async (t) => {
-  const root = await temporaryDirectory("varying-reader-");
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "data/expenses"), { recursive: true });
-  const write = (p, value) => writeFile(join(root, p), JSON.stringify(value));
-  await write(
-    "ledger.json",
-    manifest({ name: "Fictional bills", defaultCurrency: "GBP", modules: { investments: false } }),
-  );
-  await write("data/accounts.json", { commodities: ["GBP", "EUR"], accounts });
-  await write("data/expenses/2026.json", history());
-  const r = rule();
-  await write("data/forecast.json", [r]);
-  assert.equal((await loadExpenseStore(root)).rawRules[0].amount, "varies");
-  for (const change of [
-    { postings: [...r.postings, posting("Expenses:Fees", "1.00", "GBP")] },
-    { postings: r.postings.map((p, i) => (i ? { ...p, commodity: "EUR" } : p)) },
-    { amount: "sometimes" },
-    {
-      bill: {
-        amount: "1.00",
-        received: "2026-02-30",
-        "pay-by": null,
-        occurrence: r.date,
-        evidence: [],
-      },
-    },
-    {
-      bill: {
-        amount: "1.00",
-        received: "2026-11-01",
-        "pay-by": null,
-        occurrence: "2026-12-12",
-        evidence: [],
-      },
-    },
-    {
-      bill: {
-        amount: "1.00",
-        received: "2026-11-01",
-        "pay-by": null,
-        occurrence: r.date,
-        evidence: [],
-        extra: "invalid",
-      },
-    },
-  ]) {
-    await write("data/forecast.json", [{ ...r, ...change }]);
-    await assert.rejects(loadExpenseStore(root));
-  }
 });
 test("varying Add, Rules and editor render distinct estimate, unpaid choice, bill and chart states", async () => {
   const server = await createTestServer({

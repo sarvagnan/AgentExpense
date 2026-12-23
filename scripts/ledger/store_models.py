@@ -14,11 +14,7 @@ the entry model by selecting the fields the agent sets, so the two cannot drift.
 fuel readings. An extension definition (``extensions/<name>.json``, built in or in
 the ledger) adds a group of typed fields to every entry of a ledger that lists it
 in ``ledger.json``. ``ledger_models`` composes each ledger's entry, Trash and
-answer models from the core and those definitions. ``schema/extension-types.json``
-maps each extension type to its JSON Schema; Python and Node both compose a
-ledger's store schema from it (``compose_store_schema`` and
-``review-dashboard/scripts/ledger-manifest.mjs``), and a test checks the
-composition equals what the models produce.
+answer models from the core and those definitions.
 
 The model validators check one entry or rule on its own: exact balance per
 commodity, costs, the statement row and duplicate links. Checks across documents
@@ -56,7 +52,6 @@ from pydantic import (
     Field,
     RootModel,
     StringConstraints,
-    TypeAdapter,
     ValidationInfo,
     WrapValidator,
     create_model,
@@ -73,7 +68,6 @@ SCHEMA_DIR = APPLICATION_ROOT / "schema"
 STORE_SCHEMA = SCHEMA_DIR / "store.schema.json"
 ANSWER_SCHEMA = SCHEMA_DIR / "answer.schema.json"
 EXTENSION_SCHEMA = SCHEMA_DIR / "extension-definition.schema.json"
-EXTENSION_TYPES = SCHEMA_DIR / "extension-types.json"
 BUILT_IN_EXTENSIONS = APPLICATION_ROOT / "extensions"
 
 
@@ -237,7 +231,7 @@ class Strict(BaseModel):
 class Group(Strict):
     """A group of related optional facts: ``null`` when none is known, never all ``null`` or ``[]``.
 
-    Its schema carries ``x-group``, so a JSON Schema reader (Node) makes the same check."""
+    Its schema carries ``x-group``, so a JSON Schema reader can make the same check."""
 
     model_config = ConfigDict(json_schema_extra={"x-group": True})
 
@@ -801,7 +795,7 @@ class Accounts(Strict):
         "accounts",
         "Declared accounts in order, keyed by name.",
         schema={
-            # Each root's metadata, as the model validator below checks it, for JSON Schema readers (Node).
+            # Each root's metadata, as the model validator below checks it, for JSON Schema readers.
             "additionalProperties": False,
             "patternProperties": {
                 r"^(?:Income|Equity)(?::[^\r\n:]+)*$": {"$ref": "#/$defs/PlainAccount"},
@@ -1183,14 +1177,6 @@ def extension_type(definition: PlainField | ChoiceField) -> Any:
             str, AfterValidator(_choice_value(values)), JsonExtra(enum=list(values))
         ]
     return _TYPES[definition.type]
-
-
-def extension_types() -> dict[str, dict]:
-    """Each extension type's JSON Schema, generated from the Python types (schema/extension-types.json).
-
-    A choice field adds ``"enum": <values>`` to its type's schema.
-    """
-    return {kind: TypeAdapter(value).json_schema() for kind, value in _TYPES.items()}
 
 
 def pascal(name: str) -> str:
@@ -1710,8 +1696,7 @@ def _store_schema(models: tuple) -> dict:
         "title": "AgentExpense ledger store, format 2",
         "description": "Generated from scripts/ledger/store_models.py; do not edit. Validate each file with the "
         "$defs entry x-documents names for it. Every key is present: an empty value is null or []. "
-        "x-set-by lists who writes each ledger field. This is the core schema: a ledger that lists "
-        "extensions composes their groups into $defs.Extensions with schema/extension-types.json. "
+        "x-set-by lists who writes each ledger field. This is the core schema, without extensions. "
         "docs/STORE.md describes every field.",
         "x-format": FORMAT,
         "x-documents": documents,
@@ -1746,61 +1731,10 @@ def extension_schema() -> dict:
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://example.invalid/expense-ledger/extension-definition.schema.json",
-        # The journal tags an extension field may not use (ExtensionDefinition's check), for Node.
+        # The journal tags an extension field may not use (ExtensionDefinition's check).
         "x-reserved-journal-tags": sorted(CORE_JOURNAL_TAGS),
         **_tidy(schema),
     }
-
-
-def compose_store_schema(
-    core: dict, extensions: list[tuple[str, dict]], types_map: dict
-) -> dict:
-    """A ledger's store schema from the core schema, its extension definitions (as JSON) and the type map.
-
-    Node composes the same way (``composeStoreSchema`` in ledger-manifest.mjs);
-    tests check both against the models.
-    """
-    if not extensions:
-        return core
-    schema = json.loads(json.dumps(core))
-    defs = schema["$defs"]
-    properties, setters_of = {}, {}
-    for name, definition in extensions:
-        group = pascal(name) + "Extension"
-        fields = {}
-        for key, item in definition["fields"].items():
-            value = dict(types_map[item["type"]])
-            if item["type"] == "choice":
-                value["enum"] = list(item["values"])
-            set_by = ["agent", "person"] if item["filled-by"] == "agent" else ["person"]
-            fields[key] = {
-                "anyOf": [value, {"type": "null"}],
-                "description": item["description"],
-                "x-journal-tag": item["journal-tag"],
-                "x-set-by": set_by,
-            }
-        defs[group] = {
-            "additionalProperties": False,
-            "description": definition["description"],
-            "properties": fields,
-            "required": list(fields),
-            "type": "object",
-            "x-group": True,
-        }
-        setters_of[name] = list(
-            dict.fromkeys(s for value in fields.values() for s in value["x-set-by"])
-        )
-        properties[name] = {
-            "anyOf": [{"$ref": f"#/$defs/{group}"}, {"type": "null"}],
-            "description": definition["description"],
-            "x-set-by": setters_of[name],
-        }
-    defs["Extensions"] = {
-        **defs["Extensions"],
-        "properties": properties,
-        "required": list(properties),
-    }
-    return schema
 
 
 def generated() -> dict[Path, str]:
@@ -1809,7 +1743,6 @@ def generated() -> dict[Path, str]:
         STORE_SCHEMA: text(store_schema()),
         ANSWER_SCHEMA: text(answer_schema()),
         EXTENSION_SCHEMA: text(extension_schema()),
-        EXTENSION_TYPES: text(extension_types()),
     }
 
 

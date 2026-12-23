@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/expense-ledger/store.schema.json",
   "title": "AgentExpense ledger store, format 2",
-  "description": "Generated from scripts/ledger/store_models.py; do not edit. Validate each file with the $defs entry x-documents names for it. Every key is present: an empty value is null or []. x-set-by lists who writes each ledger field. This is the core schema: a ledger that lists extensions composes their groups into $defs.Extensions with schema/extension-types.json. docs/STORE.md describes every field.",
+  "description": "Generated from scripts/ledger/store_models.py; do not edit. Validate each file with the $defs entry x-documents names for it. Every key is present: an empty value is null or []. x-set-by lists who writes each ledger field. This is the core schema, without extensions. docs/STORE.md describes every field.",
   "x-format": 2,
   "x-documents": {
     "data/accounts.json": "#/$defs/Accounts",

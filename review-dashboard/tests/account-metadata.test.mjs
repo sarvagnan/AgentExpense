@@ -2,7 +2,8 @@ import "./test-isolation.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultAccount, expenseCategory, reviewKeys } from "../scripts/account-metadata.mjs";
-import { buildPatterns, patternOf } from "../scripts/add-patterns.mjs";
+import { buildLedger } from "./build-data.mjs";
+import * as store from "./store-fixtures.mjs";
 import { bank, card, person, metadata } from "./metadata-fixture.mjs";
 test("display categories inherit from the nearest Expenses ancestor and retain the existing fallback", () => {
   const accounts = {
@@ -47,14 +48,8 @@ test("default account follows declaration order and falls back to the first meta
   assert.equal(defaultAccount({ Expense: {}, [card]: metadata[card] }), card);
   assert.equal(defaultAccount({ Expense: {} }), "");
 });
-test("history classification uses case-insensitive category segments and metadata settlement directions", () => {
-  const entry = (postings) => ({
-    description: "An unfamiliar outlet",
-    date: "2026-01-01",
-    postings,
-  });
-  const p = (account, amount) => ({ account, amount });
-  for (const [account, id] of [
+test("history classification uses case-insensitive category segments and metadata settlement directions", async () => {
+  const cases = [
     ["Expenses:Motoring:fUeL", "fuel"],
     ["Expenses:Travel:Taxi", "ride"],
     ["Expenses:Travel:Cab", "ride"],
@@ -67,14 +62,37 @@ test("history classification uses case-insensitive category segments and metadat
     ["Income:Rewards", "rewards"],
     ["Income:Reward", "rewards"],
     ["Income:Cashback", "rewards"],
-  ])
-    assert.equal(patternOf(entry([p(account, 10), p(card, -10)]), metadata), id);
-  assert.equal(patternOf(entry([p(bank, -10), p(card, 10)]), metadata), "cardbill");
-  const repayment = entry([p(person, -10), p(bank, 10)]);
-  assert.equal(patternOf(repayment, metadata), "payback");
-  assert.equal(buildPatterns([repayment], metadata).patterns.payback.usualPay, bank);
-  assert.equal(patternOf(entry([p(person, 10), p(bank, -10)]), metadata), null);
-  const noHistory = buildPatterns([], metadata);
-  assert.deepEqual(noHistory.payments[bank], metadata[bank]);
+  ];
+  const movements = [
+    ...cases.map(([account]) => [account, card]),
+    [card, bank], // a card bill
+    [bank, person], // a repayment
+    [person, bank], // money lent has no pattern
+  ];
+  const documents = {
+    extensions: { fuel: { ask: true } },
+    accounts: { ...metadata, ...Object.fromEntries(cases.map(([account]) => [account, {}])) },
+  };
+  const { patterns } = await buildLedger({
+    ...documents,
+    entries: movements.map(([to, from], index) =>
+      store.entry({
+        id: (index + 1).toString(16).padStart(16, "0"),
+        description: "An unfamiliar outlet",
+        extensions: { fuel: null },
+        postings: [store.posting(to, "10.00"), store.posting(from, "-10.00")],
+      }),
+    ),
+  });
+  const counts = { cardbill: 1, payback: 1 };
+  for (const [, id] of cases) counts[id] = (counts[id] ?? 0) + 1;
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(patterns.patterns).map(([id, row]) => [id, row.count])),
+    counts,
+  );
+  assert.equal(patterns.patterns.payback.usualPay, bank);
+  const { patterns: noHistory } = await buildLedger(documents);
+  assert.deepEqual(noHistory.payments[bank], store.metadata(bank, metadata[bank]));
   assert.deepEqual(noHistory.people, ["Casey"]);
+  assert.deepEqual(noHistory.patterns, {});
 });

@@ -1,6 +1,5 @@
 /** Shared account behavior. Paths are identities; metadata supplies their meaning. */
-export const paymentKinds = ["bank", "card", "cash", "wallet", "loan", "person"];
-const paymentKindSet = new Set(paymentKinds);
+const paymentKindSet = new Set(["bank", "card", "cash", "wallet", "loan", "person"]);
 export const groupNames = {
   bank: "Banks",
   card: "Credit cards",

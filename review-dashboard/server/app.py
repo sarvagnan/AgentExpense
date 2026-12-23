@@ -815,7 +815,6 @@ def create_app(
         return agent_clock() if agent_clock else datetime.now().astimezone()
 
     def rebuild_rules():
-        data_refresh.wait_before_warm()
         if closing:
             return
         at = rules_clock()

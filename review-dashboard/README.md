@@ -6,7 +6,7 @@ From the application root set `LEDGER_DIR` to an absolute ledger directory, then
 
 ## Data and reporting
 
-Builders read the JSON store directly through `scripts/expense-store.mjs`. Account declarations and schema validation belong to the ledger Python tools. The data checker verifies stable unique row IDs derived from store IDs and separately funded currencies, review membership and generated Add patterns for any selected ledger. Forecast rules are commitments kept separate from actuals. Funds hold units at recorded costs with their own currencies, valued in the selected price's quote currency. Fuel and price files are optional. See [Account currencies](../docs/CURRENCIES.md) for the generated data contract and currency-change commands.
+The Rust core builds the data files (`npm --prefix review-dashboard run data` or `make dashboard-data` runs `scripts/ledger/build_dashboard_data.py`). Account declarations and schema validation belong to the ledger tools. Row IDs are stable and unique: a store ID, or one per separately funded currency. Forecast rules are commitments kept separate from actuals. Funds hold units at recorded costs with their own currencies, valued in the selected price's quote currency. Fuel and price files are optional. See [Account currencies](../docs/CURRENCIES.md) for the generated data contract and currency-change commands.
 
 Sources retain their original order; explicit statement membership takes priority in evidence labels. Receipt/image matching and fuel links need explicit confirmation. An amount/date coincidence is not proof. Reimbursements retain their group and party and do not become personal expenses. Typed variable-estimate exclusions and policy terms stay in the store.
 

@@ -1,0 +1,72 @@
+{
+  "meta": {
+    "ledger": "data/expenses/*.json",
+    "pendingTransactionCount": 3,
+    "pendingNetAmount": {
+      "USD": 76.59
+    },
+    "pendingAbsoluteAmount": {
+      "USD": 76.59
+    },
+    "byKind": {
+      "Expense": 3
+    },
+    "bySource": {
+      "Alder": 2,
+      "Lumen card": 1
+    }
+  },
+  "transactions": [
+    {
+      "id": "0000000000000005",
+      "date": "2026-04-28",
+      "originalDate": "2026-04-28",
+      "description": "Willow Energy",
+      "pattern": "Willow Energy",
+      "amount": 48,
+      "currency": "USD",
+      "signedAmount": 48,
+      "kind": "Expense",
+      "currentAccount": "Expenses:Bills & Utilities",
+      "source": "Derived ledger entry",
+      "sourceType": "Alder",
+      "sourceReference": "",
+      "statementEnd": "",
+      "classification": "Pending classification"
+    },
+    {
+      "id": "0000000000000026",
+      "date": "2026-09-06",
+      "originalDate": "2026-09-06",
+      "description": "Paper Lantern",
+      "pattern": "Paper Lantern",
+      "amount": 9.99,
+      "currency": "USD",
+      "signedAmount": 9.99,
+      "kind": "Expense",
+      "currentAccount": "Expenses:Subscriptions:Äther",
+      "source": "Derived ledger entry",
+      "sourceType": "Lumen card",
+      "sourceReference": "",
+      "statementEnd": "",
+      "classification": "Pending receipt"
+    },
+    {
+      "id": "000000000000002c",
+      "date": "2026-11-03",
+      "originalDate": "2026-11-03",
+      "description": "Pending groceries",
+      "pattern": "Pending groceries",
+      "amount": 18.6,
+      "currency": "USD",
+      "signedAmount": 18.6,
+      "kind": "Expense",
+      "currentAccount": "Expenses:Food",
+      "source": "Bills/2026-11-03/a.png",
+      "sourceType": "Alder",
+      "sourceReference": "",
+      "statementEnd": "",
+      "classification": "Pending classification"
+    }
+  ]
+}

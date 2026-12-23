@@ -1,7 +1,5 @@
-import { disposableDashboard, temporaryDirectory, createTestServer } from "./test-isolation.mjs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { createTestServer } from "./test-isolation.mjs";
+import { buildLedger } from "./build-data.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -15,35 +13,21 @@ const bank = "Assets:Current",
 const p = store.posting;
 const rule = (id, description, postings, date = "2026-11-20") =>
   store.rule({ id: id.toString(16).padStart(16, "0"), date, description, postings });
-async function build({ rules = [], actual = [], holdings = false } = {}) {
-  const work = await temporaryDirectory("investment-forecast-"),
-    copy = await disposableDashboard(join(work, "app")),
-    root = join(work, "ledger");
-  await mkdir(join(root, "data/expenses"), { recursive: true });
-  const write = (file, value) => writeFile(join(root, file), JSON.stringify(value));
-  await write(
-    "ledger.json",
-    store.manifest({ defaultCurrency: "USD", modules: { investments: holdings }, locale: "en-US" }),
-  );
-  await write("data/accounts.json", {
-    commodities: ["USD", "EUR", "UNITS"],
-    accounts: store.accounts({
-      [bank]: { kind: "bank", currency: "USD", label: "Current" },
-      [reserve]: { kind: "investment", currency: "USD", label: "Reserve" },
-      [units]: { kind: "investment", currency: "UNITS", label: "Units" },
-      "Expenses:Fees": {},
-      "Expenses:Service": {},
-      "Income:Salary": {},
-    }),
-  });
-  await write("data/expenses/2026.json", actual);
-  await write("data/forecast.json", rules);
-  execFileSync(process.execPath, [join(copy.dash, "scripts/build-dashboard-data.mjs")], {
-    env: { ...copy.env, LEDGER_DIR: root, DASHBOARD_TODAY: "2026-11-16" },
-    stdio: "pipe",
-  });
-  return JSON.parse(await readFile(join(copy.dash, "app/data/dashboard.json"), "utf8"));
-}
+const accounts = {
+  [bank]: { kind: "bank", currency: "USD", label: "Current" },
+  [reserve]: { kind: "investment", currency: "USD", label: "Reserve" },
+  [units]: { kind: "investment", currency: "UNITS", label: "Units" },
+  "Expenses:Fees": {},
+  "Expenses:Service": {},
+  "Income:Salary": {},
+};
+const build = async ({ rules, actual: entries }) =>
+  (
+    await buildLedger(
+      { defaultCurrency: "USD", locale: "en-US", accounts, entries, rules },
+      { today: "2026-11-16" },
+    )
+  ).dashboard;
 const contribution = (id = 1, description = "Reserve contribution", date) =>
   rule(id, description, [p(reserve, "500.00", "USD"), p(bank, "-500.00", "USD")], date);
 

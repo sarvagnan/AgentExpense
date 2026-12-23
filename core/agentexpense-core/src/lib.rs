@@ -11,7 +11,7 @@ pub mod ledger;
 pub mod money;
 pub mod projections;
 pub mod save;
-mod unicode;
+pub mod unicode;
 
 pub use decoding::{Decode, Definitions, FieldError, parse_json};
 

@@ -1,0 +1,6799 @@
+{
+  "meta": {
+    "currencyMinorUnits": {
+      "AED": 2,
+      "AFN": 0,
+      "ALL": 0,
+      "AMD": 2,
+      "ANG": 2,
+      "AOA": 2,
+      "ARS": 2,
+      "AUD": 2,
+      "AWG": 2,
+      "AZN": 2,
+      "BAM": 2,
+      "BBD": 2,
+      "BDT": 2,
+      "BGN": 2,
+      "BHD": 3,
+      "BIF": 0,
+      "BMD": 2,
+      "BND": 2,
+      "BOB": 2,
+      "BRL": 2,
+      "BSD": 2,
+      "BTN": 2,
+      "BWP": 2,
+      "BYN": 2,
+      "BZD": 2,
+      "CAD": 2,
+      "CDF": 2,
+      "CHF": 2,
+      "CLP": 0,
+      "CNY": 2,
+      "COP": 0,
+      "CRC": 2,
+      "CUC": 2,
+      "CUP": 2,
+      "CVE": 2,
+      "CZK": 2,
+      "DJF": 0,
+      "DKK": 2,
+      "DOP": 2,
+      "DZD": 2,
+      "EGP": 2,
+      "ERN": 2,
+      "ETB": 2,
+      "EUR": 2,
+      "FJD": 2,
+      "FKP": 2,
+      "GBP": 2,
+      "GEL": 2,
+      "GHS": 2,
+      "GIP": 2,
+      "GMD": 2,
+      "GNF": 0,
+      "GTQ": 2,
+      "GYD": 2,
+      "HKD": 2,
+      "HNL": 2,
+      "HRK": 2,
+      "HTG": 2,
+      "HUF": 0,
+      "IDR": 0,
+      "ILS": 2,
+      "INR": 2,
+      "IQD": 0,
+      "IRR": 0,
+      "ISK": 0,
+      "JMD": 2,
+      "JOD": 3,
+      "JPY": 0,
+      "KES": 2,
+      "KGS": 2,
+      "KHR": 2,
+      "KMF": 0,
+      "KPW": 0,
+      "KRW": 0,
+      "KWD": 3,
+      "KYD": 2,
+      "KZT": 2,
+      "LAK": 0,
+      "LBP": 0,
+      "LKR": 2,
+      "LRD": 2,
+      "LSL": 2,
+      "LYD": 3,
+      "MAD": 2,
+      "MDL": 2,
+      "MGA": 0,
+      "MKD": 2,
+      "MMK": 0,
+      "MNT": 2,
+      "MOP": 2,
+      "MRU": 2,
+      "MUR": 2,
+      "MVR": 2,
+      "MWK": 2,
+      "MXN": 2,
+      "MYR": 2,
+      "MZN": 2,
+      "NAD": 2,
+      "NGN": 2,
+      "NIO": 2,
+      "NOK": 2,
+      "NPR": 2,
+      "NZD": 2,
+      "OMR": 3,
+      "PAB": 2,
+      "PEN": 2,
+      "PGK": 2,
+      "PHP": 2,
+      "PKR": 2,
+      "PLN": 2,
+      "PYG": 0,
+      "QAR": 2,
+      "RON": 2,
+      "RSD": 2,
+      "RUB": 2,
+      "RWF": 0,
+      "SAR": 2,
+      "SBD": 2,
+      "SCR": 2,
+      "SDG": 2,
+      "SEK": 2,
+      "SGD": 2,
+      "SHP": 2,
+      "SLE": 2,
+      "SLL": 0,
+      "SOS": 0,
+      "SRD": 2,
+      "SSP": 2,
+      "STN": 2,
+      "SVC": 2,
+      "SYP": 0,
+      "SZL": 2,
+      "THB": 2,
+      "TJS": 2,
+      "TMT": 2,
+      "TND": 3,
+      "TOP": 2,
+      "TRY": 2,
+      "TTD": 2,
+      "TWD": 2,
+      "TZS": 2,
+      "UAH": 2,
+      "UGX": 0,
+      "USD": 2,
+      "UYU": 2,
+      "UZS": 2,
+      "VES": 2,
+      "VND": 0,
+      "VUV": 0,
+      "WST": 2,
+      "XAF": 0,
+      "XCD": 2,
+      "XCG": 2,
+      "XDR": 2,
+      "XOF": 0,
+      "XPF": 0,
+      "XSU": 2,
+      "YER": 0,
+      "ZAR": 2,
+      "ZMW": 2,
+      "ZWG": 2,
+      "ZWL": 2
+    },
+    "ledger": {
+      "format": 2,
+      "id": "00000000-0000-4000-8000-000000000042",
+      "name": "Fictional page data",
+      "defaultCurrency": "USD",
+      "locale": "en-US",
+      "modules": {
+        "investments": {
+          "prices": null
+        },
+        "history": {
+          "oldLedger": null
+        },
+        "weeklyReview": false
+      },
+      "extensions": {
+        "fuel": {
+          "ask": true
+        }
+      },
+      "review": {
+        "storageKey": null
+      }
+    },
+    "accounts": {
+      "Assets:Bank:Écluse": {
+        "kind": "bank",
+        "currency": "EUR",
+        "label": null,
+        "aliases": [],
+        "statement": null
+      },
+      "Assets:Bank:Alder": {
+        "kind": "bank",
+        "currency": "USD",
+        "label": "Alder",
+        "aliases": [
+          "alder"
+        ],
+        "statement": {
+          "reader": "example-bank",
+          "identifier": null,
+          "options": null
+        }
+      },
+      "Liabilities:Credit Cards:Lumen": {
+        "kind": "card",
+        "currency": "USD",
+        "label": "Lumen card",
+        "aliases": [
+          "lumen",
+          "card"
+        ],
+        "statement": {
+          "reader": "example-card-pdf",
+          "identifier": null,
+          "options": null
+        }
+      },
+      "Assets:Wallets:Transit": {
+        "kind": "wallet",
+        "currency": "USD",
+        "label": "Transit",
+        "aliases": [],
+        "statement": null
+      },
+      "Assets:Cash": {
+        "kind": "cash",
+        "currency": "USD",
+        "label": "Cash",
+        "aliases": [
+          "cash"
+        ],
+        "statement": null
+      },
+      "Assets:People:Robin": {
+        "kind": "person",
+        "currency": "USD",
+        "label": "Robin",
+        "aliases": [],
+        "statement": null
+      },
+      "Casey:Accounts Payable:Flat": {
+        "kind": "person",
+        "currency": "USD",
+        "label": null,
+        "aliases": [],
+        "statement": null
+      },
+      "Assets:Investments:Index": {
+        "kind": "investment",
+        "currency": "INDEX",
+        "label": "Index fund",
+        "aliases": [],
+        "statement": null
+      },
+      "Assets:Investments:Reserve": {
+        "kind": "investment",
+        "currency": "USD",
+        "label": "Reserve",
+        "aliases": [],
+        "statement": null
+      },
+      "Assets:Points:Fern": {
+        "kind": "points",
+        "currency": "FERNPTS",
+        "label": "Fern",
+        "aliases": [],
+        "statement": null
+      },
+      "Liabilities:Loan:Oak": {
+        "kind": "loan",
+        "currency": "USD",
+        "label": "Oak",
+        "aliases": [],
+        "statement": null
+      },
+      "Expenses:Food": {
+        "category": "Groceries"
+      },
+      "Expenses:Food:Dining": {
+        "category": null
+      },
+      "Expenses:Food:apple": {
+        "category": "apple"
+      },
+      "Expenses:Food:Äpfel": {
+        "category": "Äpfel"
+      },
+      "Expenses:Food:Zebra": {
+        "category": "Zebra"
+      },
+      "Expenses:Food:10": {
+        "category": "10"
+      },
+      "Expenses:Food:9": {
+        "category": "9"
+      },
+      "Expenses:Transport:Fuel": {
+        "category": null
+      },
+      "Expenses:Transport:Cab": {
+        "category": null
+      },
+      "Expenses:Subscriptions:Äther": {
+        "category": null
+      },
+      "Expenses:Bills & Utilities": {
+        "category": null
+      },
+      "Expenses:Clubs": {
+        "category": null
+      },
+      "Expenses:Fees": {
+        "category": null
+      },
+      "Income:Salary": {},
+      "Income:Rewards": {},
+      "Income:Cashback": {},
+      "Equity:Opening Balances": {}
+    },
+    "extensions": [
+      {
+        "name": "fuel",
+        "ask": true,
+        "description": "Readings from a fuel receipt or the vehicle.",
+        "fields": {
+          "litres": {
+            "type": "decimal",
+            "filled-by": "agent",
+            "description": "Fuel filled, in litres, as printed on the receipt.",
+            "journal-tag": "fuel-filled-litres"
+          },
+          "trip-km": {
+            "type": "decimal",
+            "filled-by": "agent",
+            "description": "The trip meter reading in kilometres, when the person gives it.",
+            "journal-tag": "trip-km"
+          }
+        }
+      }
+    ],
+    "generatedAt": "2026-11-04T06:30:00.000Z",
+    "today": "2026-11-04",
+    "defaultMonth": "2026-11",
+    "firstMonth": "2025-12",
+    "lastMonth": "2026-11",
+    "transactionCount": 44
+  },
+  "months": [
+    {
+      "month": "2025-12",
+      "currency": "EUR",
+      "total": 0,
+      "count": 0,
+      "pending": 0,
+      "categories": [],
+      "daily": [],
+      "income": 0,
+      "investments": 0,
+      "recurring": 0,
+      "comparison": null
+    },
+    {
+      "month": "2026-01",
+      "currency": "USD",
+      "total": 20.1,
+      "count": 1,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Fees",
+          "amount": 20.1
+        }
+      ],
+      "daily": [
+        {
+          "day": 31,
+          "amount": 20.1
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 20.1,
+      "comparison": null
+    },
+    {
+      "month": "2026-02",
+      "currency": "USD",
+      "total": 40,
+      "count": 1,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Bills & Utilities",
+          "amount": 40
+        }
+      ],
+      "daily": [
+        {
+          "day": 28,
+          "amount": 40
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 40,
+      "comparison": {
+        "month": "2026-01",
+        "total": 20.1,
+        "count": 1,
+        "pending": 0,
+        "categories": [
+          {
+            "category": "Fees",
+            "amount": 20.1
+          }
+        ],
+        "daily": [
+          {
+            "day": 31,
+            "amount": 20.1
+          }
+        ]
+      }
+    },
+    {
+      "month": "2026-03",
+      "currency": "USD",
+      "total": 180,
+      "count": 1,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Bills & Utilities",
+          "amount": 180
+        }
+      ],
+      "daily": [
+        {
+          "day": 28,
+          "amount": 180
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 180,
+      "comparison": {
+        "month": "2026-02",
+        "total": 40,
+        "count": 1,
+        "pending": 0,
+        "categories": [
+          {
+            "category": "Bills & Utilities",
+            "amount": 40
+          }
+        ],
+        "daily": [
+          {
+            "day": 28,
+            "amount": 40
+          }
+        ]
+      }
+    },
+    {
+      "month": "2026-04",
+      "currency": "USD",
+      "total": 48,
+      "count": 1,
+      "pending": 1,
+      "categories": [
+        {
+          "category": "Bills & Utilities",
+          "amount": 48
+        }
+      ],
+      "daily": [
+        {
+          "day": 28,
+          "amount": 48
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 48,
+      "comparison": {
+        "month": "2026-03",
+        "total": 180,
+        "count": 1,
+        "pending": 0,
+        "categories": [
+          {
+            "category": "Bills & Utilities",
+            "amount": 180
+          }
+        ],
+        "daily": [
+          {
+            "day": 28,
+            "amount": 180
+          }
+        ]
+      }
+    },
+    {
+      "month": "2026-06",
+      "currency": "USD",
+      "total": 99.34,
+      "count": 13,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Transport",
+          "amount": 73
+        },
+        {
+          "category": "Groceries",
+          "amount": 16.37
+        },
+        {
+          "category": "10",
+          "amount": 6
+        },
+        {
+          "category": "Zebra",
+          "amount": 2.67
+        },
+        {
+          "category": "Äpfel",
+          "amount": 1
+        },
+        {
+          "category": "apple",
+          "amount": 0.3
+        }
+      ],
+      "daily": [
+        {
+          "day": 5,
+          "amount": 3.97
+        },
+        {
+          "day": 6,
+          "amount": 0
+        },
+        {
+          "day": 7,
+          "amount": -0.13
+        },
+        {
+          "day": 8,
+          "amount": 6
+        },
+        {
+          "day": 9,
+          "amount": 30
+        },
+        {
+          "day": 10,
+          "amount": 31
+        },
+        {
+          "day": 11,
+          "amount": 12
+        },
+        {
+          "day": 16,
+          "amount": 12.5
+        },
+        {
+          "day": 17,
+          "amount": 4
+        }
+      ],
+      "income": 5,
+      "investments": 0,
+      "recurring": 28.5,
+      "comparison": null
+    },
+    {
+      "month": "2026-07",
+      "currency": "EUR",
+      "total": 15.25,
+      "count": 2,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Groceries",
+          "amount": 15.25
+        }
+      ],
+      "daily": [
+        {
+          "day": 3,
+          "amount": 14.2
+        },
+        {
+          "day": 4,
+          "amount": 1.05
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 1.05,
+      "comparison": null
+    },
+    {
+      "month": "2026-07",
+      "currency": "USD",
+      "total": 60,
+      "count": 4,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Transport",
+          "amount": 40
+        },
+        {
+          "category": "Groceries",
+          "amount": 20
+        }
+      ],
+      "daily": [
+        {
+          "day": 1,
+          "amount": 22.23
+        },
+        {
+          "day": 2,
+          "amount": -3.33
+        },
+        {
+          "day": 4,
+          "amount": 1.1
+        },
+        {
+          "day": 6,
+          "amount": 40
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 47.78,
+      "comparison": {
+        "month": "2026-06",
+        "total": 99.34,
+        "count": 13,
+        "pending": 0,
+        "categories": [
+          {
+            "category": "Transport",
+            "amount": 73
+          },
+          {
+            "category": "Groceries",
+            "amount": 16.37
+          },
+          {
+            "category": "10",
+            "amount": 6
+          },
+          {
+            "category": "Zebra",
+            "amount": 2.67
+          },
+          {
+            "category": "Äpfel",
+            "amount": 1
+          },
+          {
+            "category": "apple",
+            "amount": 0.3
+          }
+        ],
+        "daily": [
+          {
+            "day": 5,
+            "amount": 3.97
+          },
+          {
+            "day": 6,
+            "amount": 0
+          },
+          {
+            "day": 7,
+            "amount": -0.13
+          },
+          {
+            "day": 8,
+            "amount": 6
+          },
+          {
+            "day": 9,
+            "amount": 30
+          },
+          {
+            "day": 10,
+            "amount": 31
+          },
+          {
+            "day": 11,
+            "amount": 12
+          },
+          {
+            "day": 16,
+            "amount": 12.5
+          },
+          {
+            "day": 17,
+            "amount": 4
+          }
+        ]
+      }
+    },
+    {
+      "month": "2026-08",
+      "currency": "USD",
+      "total": 31,
+      "count": 3,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Groceries",
+          "amount": 30
+        },
+        {
+          "category": "Fees",
+          "amount": 1
+        }
+      ],
+      "daily": [
+        {
+          "day": 1,
+          "amount": 1
+        },
+        {
+          "day": 4,
+          "amount": 30
+        },
+        {
+          "day": 6,
+          "amount": 0
+        }
+      ],
+      "income": 0,
+      "investments": 145.01,
+      "recurring": 1,
+      "comparison": {
+        "month": "2026-07",
+        "total": 60,
+        "count": 4,
+        "pending": 0,
+        "categories": [
+          {
+            "category": "Transport",
+            "amount": 40
+          },
+          {
+            "category": "Groceries",
+            "amount": 20
+          }
+        ],
+        "daily": [
+          {
+            "day": 1,
+            "amount": 22.23
+          },
+          {
+            "day": 2,
+            "amount": -3.33
+          },
+          {
+            "day": 4,
+            "amount": 1.1
+          },
+          {
+            "day": 6,
+            "amount": 40
+          }
+        ]
+      }
+    },
+    {
+      "month": "2026-09",
+      "currency": "USD",
+      "total": 19.98,
+      "count": 2,
+      "pending": 1,
+      "categories": [
+        {
+          "category": "Subscriptions",
+          "amount": 19.98
+        }
+      ],
+      "daily": [
+        {
+          "day": 5,
+          "amount": 9.99
+        },
+        {
+          "day": 6,
+          "amount": 9.99
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 19.98,
+      "comparison": {
+        "month": "2026-08",
+        "total": 31,
+        "count": 3,
+        "pending": 0,
+        "categories": [
+          {
+            "category": "Groceries",
+            "amount": 30
+          },
+          {
+            "category": "Fees",
+            "amount": 1
+          }
+        ],
+        "daily": [
+          {
+            "day": 1,
+            "amount": 1
+          },
+          {
+            "day": 4,
+            "amount": 30
+          },
+          {
+            "day": 6,
+            "amount": 0
+          }
+        ]
+      }
+    },
+    {
+      "month": "2026-10",
+      "currency": "USD",
+      "total": 1234594.9,
+      "count": 3,
+      "pending": 0,
+      "categories": [
+        {
+          "category": "Groceries",
+          "amount": 1234574.9
+        },
+        {
+          "category": "Clubs",
+          "amount": 20
+        }
+      ],
+      "daily": [
+        {
+          "day": 3,
+          "amount": 7
+        },
+        {
+          "day": 4,
+          "amount": 20
+        },
+        {
+          "day": 5,
+          "amount": 1234567.9
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 20,
+      "comparison": {
+        "month": "2026-09",
+        "total": 19.98,
+        "count": 2,
+        "pending": 1,
+        "categories": [
+          {
+            "category": "Subscriptions",
+            "amount": 19.98
+          }
+        ],
+        "daily": [
+          {
+            "day": 5,
+            "amount": 9.99
+          },
+          {
+            "day": 6,
+            "amount": 9.99
+          }
+        ]
+      }
+    },
+    {
+      "month": "2026-11",
+      "currency": "USD",
+      "total": 29.59,
+      "count": 2,
+      "pending": 1,
+      "categories": [
+        {
+          "category": "Groceries",
+          "amount": 18.6
+        },
+        {
+          "category": "Subscriptions",
+          "amount": 10.99
+        }
+      ],
+      "daily": [
+        {
+          "day": 2,
+          "amount": 10.99
+        },
+        {
+          "day": 3,
+          "amount": 18.6
+        }
+      ],
+      "income": 0,
+      "investments": 0,
+      "recurring": 10.99,
+      "comparison": {
+        "month": "2026-10",
+        "total": 27,
+        "count": 2,
+        "pending": 0,
+        "categories": [
+          {
+            "category": "Clubs",
+            "amount": 20
+          },
+          {
+            "category": "Groceries",
+            "amount": 7
+          }
+        ],
+        "daily": [
+          {
+            "day": 3,
+            "amount": 7
+          },
+          {
+            "day": 4,
+            "amount": 20
+          }
+        ]
+      }
+    }
+  ],
+  "forecast": {
+    "currency": "USD",
+    "asOf": "2026-11-20",
+    "currentMonth": "2026-11",
+    "daysPassed": 20,
+    "variableAfterDay": 3,
+    "start": "2026-11-01",
+    "end": "2027-12-01",
+    "firstFullMonth": "2026-02",
+    "recurringAccounts": [
+      "Expenses:Bills & Utilities",
+      "Expenses:Clubs",
+      "Expenses:Fees",
+      "Expenses:Food:Dining",
+      "Expenses:Subscriptions:Äther",
+      "Expenses:Transport:Cab"
+    ],
+    "variable": {
+      "months": [
+        "2026-02",
+        "2026-03",
+        "2026-04",
+        "2026-06",
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10"
+      ],
+      "portions": [
+        {
+          "from": 1,
+          "to": 7,
+          "average": 154327.62,
+          "median": 1.92,
+          "min": 0,
+          "max": 1234574.9,
+          "byMonth": [
+            0,
+            0,
+            0,
+            3.84,
+            12.22,
+            30,
+            0,
+            1234574.9
+          ]
+        },
+        {
+          "from": 8,
+          "to": 14,
+          "average": 8.38,
+          "median": 0,
+          "min": 0,
+          "max": 67,
+          "byMonth": [
+            0,
+            0,
+            0,
+            67,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "from": 15,
+          "to": 21,
+          "average": 0,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "byMonth": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "from": 22,
+          "to": 31,
+          "average": 0,
+          "median": 0,
+          "min": 0,
+          "max": 0,
+          "byMonth": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "excluded": [
+        {
+          "reason": "yearly plan",
+          "description": "Subscriptions · Äther (yearly plan)",
+          "amount": 0,
+          "from": "2026-09",
+          "to": "2026-09"
+        }
+      ]
+    },
+    "months": [
+      {
+        "month": "2026-11",
+        "committed": 79.34,
+        "investments": 200
+      },
+      {
+        "month": "2026-12",
+        "committed": 283.58,
+        "investments": 200
+      },
+      {
+        "month": "2027-01",
+        "committed": 137.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-02",
+        "committed": 142.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-03",
+        "committed": 212.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-04",
+        "committed": 131.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-05",
+        "committed": 137.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-06",
+        "committed": 206.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-07",
+        "committed": 137.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-08",
+        "committed": 131.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-09",
+        "committed": 212.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-10",
+        "committed": 131.33,
+        "investments": 200
+      },
+      {
+        "month": "2027-11",
+        "committed": 137.33,
+        "investments": 200
+      }
+    ],
+    "items": [
+      {
+        "currency": "USD",
+        "date": "2026-11-04",
+        "month": "2026-11",
+        "description": "Every other month",
+        "rule": "every 2 months from 2026-11-04",
+        "kind": "Expense",
+        "category": "Groceries",
+        "account": "Expenses:Food:Dining",
+        "amount": 6,
+        "signedExpense": 6,
+        "setAside": 0,
+        "paymentLabel": "Cash",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-11-10",
+        "month": "2026-11",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2026-11-15",
+        "month": "2026-11",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-11-30",
+        "month": "2026-11",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-11-30",
+        "month": "2026-11",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-05",
+        "month": "2026-12",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-10",
+        "month": "2026-12",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-12",
+        "month": "2026-12",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-15",
+        "month": "2026-12",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-20",
+        "month": "2026-12",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 77.25,
+        "signedExpense": 77.25,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [
+          "Bills/2026-11-01/bill.pdf"
+        ],
+        "varying": {
+          "bill": true,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-30",
+        "month": "2026-12",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-31",
+        "month": "2026-12",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2026-12-31",
+        "month": "2026-12",
+        "description": "Quarterly insurance",
+        "rule": "every 3 months from 2026-12-31",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 75,
+        "signedExpense": 75,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-01-04",
+        "month": "2027-01",
+        "description": "Every other month",
+        "rule": "every 2 months from 2026-11-04",
+        "kind": "Expense",
+        "category": "Groceries",
+        "account": "Expenses:Food:Dining",
+        "amount": 6,
+        "signedExpense": 6,
+        "setAside": 0,
+        "paymentLabel": "Cash",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-01-05",
+        "month": "2027-01",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-01-10",
+        "month": "2027-01",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-01-12",
+        "month": "2027-01",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-01-15",
+        "month": "2027-01",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-01-30",
+        "month": "2027-01",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-01-31",
+        "month": "2027-01",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-02-05",
+        "month": "2027-02",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-02-10",
+        "month": "2027-02",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-02-12",
+        "month": "2027-02",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-02-15",
+        "month": "2027-02",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-02-28",
+        "month": "2027-02",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-02-28",
+        "month": "2027-02",
+        "description": "Leap-day licence",
+        "rule": "yearly from 2027-02-28",
+        "kind": "Expense",
+        "category": "Fees",
+        "account": "Expenses:Fees",
+        "amount": 11,
+        "signedExpense": 11,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-02-28",
+        "month": "2027-02",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-04",
+        "month": "2027-03",
+        "description": "Every other month",
+        "rule": "every 2 months from 2026-11-04",
+        "kind": "Expense",
+        "category": "Groceries",
+        "account": "Expenses:Food:Dining",
+        "amount": 6,
+        "signedExpense": 6,
+        "setAside": 0,
+        "paymentLabel": "Cash",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-05",
+        "month": "2027-03",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-10",
+        "month": "2027-03",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-12",
+        "month": "2027-03",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-15",
+        "month": "2027-03",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-30",
+        "month": "2027-03",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-31",
+        "month": "2027-03",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-03-31",
+        "month": "2027-03",
+        "description": "Quarterly insurance",
+        "rule": "every 3 months from 2026-12-31",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 75,
+        "signedExpense": 75,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-04-05",
+        "month": "2027-04",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-04-10",
+        "month": "2027-04",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-04-12",
+        "month": "2027-04",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-04-15",
+        "month": "2027-04",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-04-30",
+        "month": "2027-04",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-04-30",
+        "month": "2027-04",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-05-04",
+        "month": "2027-05",
+        "description": "Every other month",
+        "rule": "every 2 months from 2026-11-04",
+        "kind": "Expense",
+        "category": "Groceries",
+        "account": "Expenses:Food:Dining",
+        "amount": 6,
+        "signedExpense": 6,
+        "setAside": 0,
+        "paymentLabel": "Cash",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-05-05",
+        "month": "2027-05",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-05-10",
+        "month": "2027-05",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-05-12",
+        "month": "2027-05",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-05-15",
+        "month": "2027-05",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-05-30",
+        "month": "2027-05",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-05-31",
+        "month": "2027-05",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-06-05",
+        "month": "2027-06",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-06-10",
+        "month": "2027-06",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-06-12",
+        "month": "2027-06",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-06-15",
+        "month": "2027-06",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-06-30",
+        "month": "2027-06",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-06-30",
+        "month": "2027-06",
+        "description": "Quarterly insurance",
+        "rule": "every 3 months from 2026-12-31",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 75,
+        "signedExpense": 75,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-06-30",
+        "month": "2027-06",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-07-04",
+        "month": "2027-07",
+        "description": "Every other month",
+        "rule": "every 2 months from 2026-11-04",
+        "kind": "Expense",
+        "category": "Groceries",
+        "account": "Expenses:Food:Dining",
+        "amount": 6,
+        "signedExpense": 6,
+        "setAside": 0,
+        "paymentLabel": "Cash",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-07-05",
+        "month": "2027-07",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-07-10",
+        "month": "2027-07",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-07-12",
+        "month": "2027-07",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-07-15",
+        "month": "2027-07",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-07-30",
+        "month": "2027-07",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-07-31",
+        "month": "2027-07",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-08-05",
+        "month": "2027-08",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-08-10",
+        "month": "2027-08",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-08-12",
+        "month": "2027-08",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-08-15",
+        "month": "2027-08",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-08-30",
+        "month": "2027-08",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-08-31",
+        "month": "2027-08",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-04",
+        "month": "2027-09",
+        "description": "Every other month",
+        "rule": "every 2 months from 2026-11-04",
+        "kind": "Expense",
+        "category": "Groceries",
+        "account": "Expenses:Food:Dining",
+        "amount": 6,
+        "signedExpense": 6,
+        "setAside": 0,
+        "paymentLabel": "Cash",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-05",
+        "month": "2027-09",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-10",
+        "month": "2027-09",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-12",
+        "month": "2027-09",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-15",
+        "month": "2027-09",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-30",
+        "month": "2027-09",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-30",
+        "month": "2027-09",
+        "description": "Quarterly insurance",
+        "rule": "every 3 months from 2026-12-31",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 75,
+        "signedExpense": 75,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-09-30",
+        "month": "2027-09",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-10-05",
+        "month": "2027-10",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-10-10",
+        "month": "2027-10",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-10-12",
+        "month": "2027-10",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-10-15",
+        "month": "2027-10",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-10-30",
+        "month": "2027-10",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-10-31",
+        "month": "2027-10",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-11-04",
+        "month": "2027-11",
+        "description": "Every other month",
+        "rule": "every 2 months from 2026-11-04",
+        "kind": "Expense",
+        "category": "Groceries",
+        "account": "Expenses:Food:Dining",
+        "amount": 6,
+        "signedExpense": 6,
+        "setAside": 0,
+        "paymentLabel": "Cash",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-11-05",
+        "month": "2027-11",
+        "description": "Paper Lantern",
+        "rule": "monthly from 2026-12-05",
+        "kind": "Expense",
+        "category": "Subscriptions",
+        "account": "Expenses:Subscriptions:Äther",
+        "amount": 9.99,
+        "signedExpense": 9.99,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-11-10",
+        "month": "2027-11",
+        "description": "Foreign pass",
+        "rule": "monthly from 2026-11-10",
+        "kind": "Expense",
+        "category": "Transport",
+        "account": "Expenses:Transport:Cab",
+        "amount": 53.34,
+        "signedExpense": 53.34,
+        "setAside": 0,
+        "paymentLabel": "Lumen card",
+        "sources": [
+          "Bills/2026-10-01/pass.pdf"
+        ]
+      },
+      {
+        "currency": "USD",
+        "date": "2027-11-12",
+        "month": "2027-11",
+        "description": "Willow Energy",
+        "rule": "monthly from 2026-11-12",
+        "kind": "Expense",
+        "category": "Bills & Utilities",
+        "account": "Expenses:Bills & Utilities",
+        "amount": 48,
+        "signedExpense": 48,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": [],
+        "varying": {
+          "bill": false,
+          "min": "40",
+          "max": "180"
+        }
+      },
+      {
+        "currency": "USD",
+        "date": "2027-11-15",
+        "month": "2027-11",
+        "description": "Reserve",
+        "rule": "monthly from 2026-11-15",
+        "kind": "Investment",
+        "category": "Investments",
+        "account": "Assets:Investments:Reserve",
+        "amount": 100,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-11-30",
+        "month": "2027-11",
+        "description": "Fern Club",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Expense",
+        "category": "Clubs",
+        "account": "Expenses:Clubs",
+        "amount": 20,
+        "signedExpense": 20,
+        "setAside": 0,
+        "paymentLabel": "Alder",
+        "sources": []
+      },
+      {
+        "currency": "USD",
+        "date": "2027-11-30",
+        "month": "2027-11",
+        "description": "Salary",
+        "rule": "monthly from 2026-11-30",
+        "kind": "Income",
+        "category": "Income",
+        "account": "Income:Salary",
+        "amount": 2500,
+        "signedExpense": 0,
+        "setAside": 100,
+        "paymentLabel": "Alder",
+        "sources": []
+      }
+    ]
+  },
+  "forecasts": [
+    {
+      "currency": "EUR",
+      "asOf": "2026-07-04",
+      "currentMonth": "2026-11",
+      "daysPassed": 0,
+      "variableAfterDay": 3,
+      "start": "2026-11-01",
+      "end": "2027-12-01",
+      "firstFullMonth": "2026-07",
+      "recurringAccounts": [
+        "Expenses:Bills & Utilities",
+        "Expenses:Clubs",
+        "Expenses:Fees",
+        "Expenses:Food:Dining",
+        "Expenses:Subscriptions:Äther",
+        "Expenses:Transport:Cab"
+      ],
+      "variable": {
+        "months": [
+          "2026-07"
+        ],
+        "portions": [
+          {
+            "from": 1,
+            "to": 7,
+            "average": 14.2,
+            "median": 14.2,
+            "min": 14.2,
+            "max": 14.2,
+            "byMonth": [
+              14.2
+            ]
+          },
+          {
+            "from": 8,
+            "to": 14,
+            "average": 0,
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "byMonth": [
+              0
+            ]
+          },
+          {
+            "from": 15,
+            "to": 21,
+            "average": 0,
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "byMonth": [
+              0
+            ]
+          },
+          {
+            "from": 22,
+            "to": 31,
+            "average": 0,
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "byMonth": [
+              0
+            ]
+          }
+        ],
+        "excluded": []
+      },
+      "months": [
+        {
+          "month": "2026-11",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2026-12",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-01",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-02",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-03",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-04",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-05",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-06",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-07",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-08",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-09",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-10",
+          "committed": 5,
+          "investments": 0
+        },
+        {
+          "month": "2027-11",
+          "committed": 5,
+          "investments": 0
+        }
+      ],
+      "items": [
+        {
+          "currency": "EUR",
+          "date": "2026-11-29",
+          "month": "2026-11",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2026-12-29",
+          "month": "2026-12",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-01-29",
+          "month": "2027-01",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-02-28",
+          "month": "2027-02",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-03-29",
+          "month": "2027-03",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-04-29",
+          "month": "2027-04",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-05-29",
+          "month": "2027-05",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-06-29",
+          "month": "2027-06",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-07-29",
+          "month": "2027-07",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-08-29",
+          "month": "2027-08",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-09-29",
+          "month": "2027-09",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-10-29",
+          "month": "2027-10",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        },
+        {
+          "currency": "EUR",
+          "date": "2027-11-29",
+          "month": "2027-11",
+          "description": "Euro hosting",
+          "rule": "monthly from 2026-10-29",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 5,
+          "signedExpense": 5,
+          "setAside": 0,
+          "paymentLabel": "Écluse",
+          "sources": []
+        }
+      ]
+    },
+    {
+      "currency": "USD",
+      "asOf": "2026-11-20",
+      "currentMonth": "2026-11",
+      "daysPassed": 20,
+      "variableAfterDay": 3,
+      "start": "2026-11-01",
+      "end": "2027-12-01",
+      "firstFullMonth": "2026-02",
+      "recurringAccounts": [
+        "Expenses:Bills & Utilities",
+        "Expenses:Clubs",
+        "Expenses:Fees",
+        "Expenses:Food:Dining",
+        "Expenses:Subscriptions:Äther",
+        "Expenses:Transport:Cab"
+      ],
+      "variable": {
+        "months": [
+          "2026-02",
+          "2026-03",
+          "2026-04",
+          "2026-06",
+          "2026-07",
+          "2026-08",
+          "2026-09",
+          "2026-10"
+        ],
+        "portions": [
+          {
+            "from": 1,
+            "to": 7,
+            "average": 154327.62,
+            "median": 1.92,
+            "min": 0,
+            "max": 1234574.9,
+            "byMonth": [
+              0,
+              0,
+              0,
+              3.84,
+              12.22,
+              30,
+              0,
+              1234574.9
+            ]
+          },
+          {
+            "from": 8,
+            "to": 14,
+            "average": 8.38,
+            "median": 0,
+            "min": 0,
+            "max": 67,
+            "byMonth": [
+              0,
+              0,
+              0,
+              67,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "from": 15,
+            "to": 21,
+            "average": 0,
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "byMonth": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          },
+          {
+            "from": 22,
+            "to": 31,
+            "average": 0,
+            "median": 0,
+            "min": 0,
+            "max": 0,
+            "byMonth": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        ],
+        "excluded": [
+          {
+            "reason": "yearly plan",
+            "description": "Subscriptions · Äther (yearly plan)",
+            "amount": 0,
+            "from": "2026-09",
+            "to": "2026-09"
+          }
+        ]
+      },
+      "months": [
+        {
+          "month": "2026-11",
+          "committed": 79.34,
+          "investments": 200
+        },
+        {
+          "month": "2026-12",
+          "committed": 283.58,
+          "investments": 200
+        },
+        {
+          "month": "2027-01",
+          "committed": 137.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-02",
+          "committed": 142.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-03",
+          "committed": 212.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-04",
+          "committed": 131.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-05",
+          "committed": 137.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-06",
+          "committed": 206.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-07",
+          "committed": 137.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-08",
+          "committed": 131.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-09",
+          "committed": 212.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-10",
+          "committed": 131.33,
+          "investments": 200
+        },
+        {
+          "month": "2027-11",
+          "committed": 137.33,
+          "investments": 200
+        }
+      ],
+      "items": [
+        {
+          "currency": "USD",
+          "date": "2026-11-04",
+          "month": "2026-11",
+          "description": "Every other month",
+          "rule": "every 2 months from 2026-11-04",
+          "kind": "Expense",
+          "category": "Groceries",
+          "account": "Expenses:Food:Dining",
+          "amount": 6,
+          "signedExpense": 6,
+          "setAside": 0,
+          "paymentLabel": "Cash",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-11-10",
+          "month": "2026-11",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2026-11-15",
+          "month": "2026-11",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-11-30",
+          "month": "2026-11",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-11-30",
+          "month": "2026-11",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-05",
+          "month": "2026-12",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-10",
+          "month": "2026-12",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-12",
+          "month": "2026-12",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-15",
+          "month": "2026-12",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-20",
+          "month": "2026-12",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 77.25,
+          "signedExpense": 77.25,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [
+            "Bills/2026-11-01/bill.pdf"
+          ],
+          "varying": {
+            "bill": true,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-30",
+          "month": "2026-12",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-31",
+          "month": "2026-12",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2026-12-31",
+          "month": "2026-12",
+          "description": "Quarterly insurance",
+          "rule": "every 3 months from 2026-12-31",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 75,
+          "signedExpense": 75,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-01-04",
+          "month": "2027-01",
+          "description": "Every other month",
+          "rule": "every 2 months from 2026-11-04",
+          "kind": "Expense",
+          "category": "Groceries",
+          "account": "Expenses:Food:Dining",
+          "amount": 6,
+          "signedExpense": 6,
+          "setAside": 0,
+          "paymentLabel": "Cash",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-01-05",
+          "month": "2027-01",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-01-10",
+          "month": "2027-01",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-01-12",
+          "month": "2027-01",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-01-15",
+          "month": "2027-01",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-01-30",
+          "month": "2027-01",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-01-31",
+          "month": "2027-01",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-02-05",
+          "month": "2027-02",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-02-10",
+          "month": "2027-02",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-02-12",
+          "month": "2027-02",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-02-15",
+          "month": "2027-02",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-02-28",
+          "month": "2027-02",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-02-28",
+          "month": "2027-02",
+          "description": "Leap-day licence",
+          "rule": "yearly from 2027-02-28",
+          "kind": "Expense",
+          "category": "Fees",
+          "account": "Expenses:Fees",
+          "amount": 11,
+          "signedExpense": 11,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-02-28",
+          "month": "2027-02",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-04",
+          "month": "2027-03",
+          "description": "Every other month",
+          "rule": "every 2 months from 2026-11-04",
+          "kind": "Expense",
+          "category": "Groceries",
+          "account": "Expenses:Food:Dining",
+          "amount": 6,
+          "signedExpense": 6,
+          "setAside": 0,
+          "paymentLabel": "Cash",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-05",
+          "month": "2027-03",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-10",
+          "month": "2027-03",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-12",
+          "month": "2027-03",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-15",
+          "month": "2027-03",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-30",
+          "month": "2027-03",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-31",
+          "month": "2027-03",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-03-31",
+          "month": "2027-03",
+          "description": "Quarterly insurance",
+          "rule": "every 3 months from 2026-12-31",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 75,
+          "signedExpense": 75,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-04-05",
+          "month": "2027-04",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-04-10",
+          "month": "2027-04",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-04-12",
+          "month": "2027-04",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-04-15",
+          "month": "2027-04",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-04-30",
+          "month": "2027-04",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-04-30",
+          "month": "2027-04",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-05-04",
+          "month": "2027-05",
+          "description": "Every other month",
+          "rule": "every 2 months from 2026-11-04",
+          "kind": "Expense",
+          "category": "Groceries",
+          "account": "Expenses:Food:Dining",
+          "amount": 6,
+          "signedExpense": 6,
+          "setAside": 0,
+          "paymentLabel": "Cash",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-05-05",
+          "month": "2027-05",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-05-10",
+          "month": "2027-05",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-05-12",
+          "month": "2027-05",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-05-15",
+          "month": "2027-05",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-05-30",
+          "month": "2027-05",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-05-31",
+          "month": "2027-05",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-06-05",
+          "month": "2027-06",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-06-10",
+          "month": "2027-06",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-06-12",
+          "month": "2027-06",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-06-15",
+          "month": "2027-06",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-06-30",
+          "month": "2027-06",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-06-30",
+          "month": "2027-06",
+          "description": "Quarterly insurance",
+          "rule": "every 3 months from 2026-12-31",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 75,
+          "signedExpense": 75,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-06-30",
+          "month": "2027-06",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-07-04",
+          "month": "2027-07",
+          "description": "Every other month",
+          "rule": "every 2 months from 2026-11-04",
+          "kind": "Expense",
+          "category": "Groceries",
+          "account": "Expenses:Food:Dining",
+          "amount": 6,
+          "signedExpense": 6,
+          "setAside": 0,
+          "paymentLabel": "Cash",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-07-05",
+          "month": "2027-07",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-07-10",
+          "month": "2027-07",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-07-12",
+          "month": "2027-07",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-07-15",
+          "month": "2027-07",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-07-30",
+          "month": "2027-07",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-07-31",
+          "month": "2027-07",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-08-05",
+          "month": "2027-08",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-08-10",
+          "month": "2027-08",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-08-12",
+          "month": "2027-08",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-08-15",
+          "month": "2027-08",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-08-30",
+          "month": "2027-08",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-08-31",
+          "month": "2027-08",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-04",
+          "month": "2027-09",
+          "description": "Every other month",
+          "rule": "every 2 months from 2026-11-04",
+          "kind": "Expense",
+          "category": "Groceries",
+          "account": "Expenses:Food:Dining",
+          "amount": 6,
+          "signedExpense": 6,
+          "setAside": 0,
+          "paymentLabel": "Cash",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-05",
+          "month": "2027-09",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-10",
+          "month": "2027-09",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-12",
+          "month": "2027-09",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-15",
+          "month": "2027-09",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-30",
+          "month": "2027-09",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-30",
+          "month": "2027-09",
+          "description": "Quarterly insurance",
+          "rule": "every 3 months from 2026-12-31",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 75,
+          "signedExpense": 75,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-09-30",
+          "month": "2027-09",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-10-05",
+          "month": "2027-10",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-10-10",
+          "month": "2027-10",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-10-12",
+          "month": "2027-10",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-10-15",
+          "month": "2027-10",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-10-30",
+          "month": "2027-10",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-10-31",
+          "month": "2027-10",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-11-04",
+          "month": "2027-11",
+          "description": "Every other month",
+          "rule": "every 2 months from 2026-11-04",
+          "kind": "Expense",
+          "category": "Groceries",
+          "account": "Expenses:Food:Dining",
+          "amount": 6,
+          "signedExpense": 6,
+          "setAside": 0,
+          "paymentLabel": "Cash",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-11-05",
+          "month": "2027-11",
+          "description": "Paper Lantern",
+          "rule": "monthly from 2026-12-05",
+          "kind": "Expense",
+          "category": "Subscriptions",
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "signedExpense": 9.99,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-11-10",
+          "month": "2027-11",
+          "description": "Foreign pass",
+          "rule": "monthly from 2026-11-10",
+          "kind": "Expense",
+          "category": "Transport",
+          "account": "Expenses:Transport:Cab",
+          "amount": 53.34,
+          "signedExpense": 53.34,
+          "setAside": 0,
+          "paymentLabel": "Lumen card",
+          "sources": [
+            "Bills/2026-10-01/pass.pdf"
+          ]
+        },
+        {
+          "currency": "USD",
+          "date": "2027-11-12",
+          "month": "2027-11",
+          "description": "Willow Energy",
+          "rule": "monthly from 2026-11-12",
+          "kind": "Expense",
+          "category": "Bills & Utilities",
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "signedExpense": 48,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": [],
+          "varying": {
+            "bill": false,
+            "min": "40",
+            "max": "180"
+          }
+        },
+        {
+          "currency": "USD",
+          "date": "2027-11-15",
+          "month": "2027-11",
+          "description": "Reserve",
+          "rule": "monthly from 2026-11-15",
+          "kind": "Investment",
+          "category": "Investments",
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-11-30",
+          "month": "2027-11",
+          "description": "Fern Club",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Expense",
+          "category": "Clubs",
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "signedExpense": 20,
+          "setAside": 0,
+          "paymentLabel": "Alder",
+          "sources": []
+        },
+        {
+          "currency": "USD",
+          "date": "2027-11-30",
+          "month": "2027-11",
+          "description": "Salary",
+          "rule": "monthly from 2026-11-30",
+          "kind": "Income",
+          "category": "Income",
+          "account": "Income:Salary",
+          "amount": 2500,
+          "signedExpense": 0,
+          "setAside": 100,
+          "paymentLabel": "Alder",
+          "sources": []
+        }
+      ]
+    }
+  ],
+  "prices": [
+    {
+      "commodity": "INDEX",
+      "currency": "USD",
+      "dates": [
+        "2026-07-31",
+        "2026-08-31"
+      ],
+      "navs": [
+        81.055,
+        82.5
+      ]
+    },
+    {
+      "commodity": "INDEX",
+      "currency": "EUR",
+      "dates": [
+        "2026-08-31"
+      ],
+      "navs": [
+        75.000001
+      ]
+    }
+  ],
+  "reimbursementGroups": [
+    {
+      "id": "summer trip",
+      "currency": "USD",
+      "label": "Summer trip",
+      "purchases": 40,
+      "received": 15,
+      "outstanding": 25,
+      "paymentDate": "2026-07-07"
+    },
+    {
+      "id": "flat",
+      "currency": "USD",
+      "label": "",
+      "purchases": 144,
+      "received": 0,
+      "outstanding": 144,
+      "paymentDate": ""
+    }
+  ],
+  "confirmedBalances": [
+    {
+      "account": "Assets:Bank:Alder",
+      "date": "2026-10-31",
+      "amount": "3000.00",
+      "currency": "USD",
+      "entryId": "000000000000002a"
+    }
+  ],
+  "cardStatements": [
+    {
+      "account": "Liabilities:Credit Cards:Lumen",
+      "start": "2026-06-01",
+      "end": "2026-06-30",
+      "totalDue": "51.65",
+      "currency": "USD"
+    },
+    {
+      "account": "Liabilities:Credit Cards:Lumen",
+      "start": "2026-07-01",
+      "end": "2026-07-31",
+      "totalDue": "120.50",
+      "currency": "USD"
+    }
+  ],
+  "transactions": [
+    {
+      "id": "0000000000000001",
+      "provenance": null,
+      "sequence": 0,
+      "currency": "EUR",
+      "date": "2025-12-31",
+      "originalDate": "2025-12-31",
+      "month": "2025-12",
+      "status": "Cleared",
+      "description": "Opening balances",
+      "kind": "Transfer",
+      "displayType": "Balance adjustment",
+      "amount": 500,
+      "signedExpense": 0,
+      "category": "Transfers",
+      "ledgerAccount": "Assets:Bank:Alder",
+      "paymentAccount": "Equity:Opening Balances",
+      "paymentLabel": "Equity · Opening Balances",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": 1000,
+          "currency": "USD",
+          "label": "Alder"
+        },
+        {
+          "account": "Assets:Bank:Écluse",
+          "amount": 500,
+          "currency": "EUR",
+          "label": "Écluse"
+        },
+        {
+          "account": "Liabilities:Loan:Oak",
+          "amount": -250,
+          "currency": "USD",
+          "label": "Oak"
+        },
+        {
+          "account": "Equity:Opening Balances",
+          "amount": -750,
+          "currency": "USD",
+          "label": "Equity · Opening Balances"
+        },
+        {
+          "account": "Equity:Opening Balances",
+          "amount": -500,
+          "currency": "EUR",
+          "label": "Equity · Opening Balances"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000002",
+      "provenance": null,
+      "sequence": 1,
+      "currency": "USD",
+      "date": "2026-01-31",
+      "originalDate": "2026-01-31",
+      "month": "2026-01",
+      "status": "Cleared",
+      "description": "Salary with a deduction",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 20.1,
+      "signedExpense": 20.1,
+      "category": "Fees",
+      "ledgerAccount": "Expenses:Fees",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Income:Salary",
+          "amount": -2500.505,
+          "currency": "USD",
+          "label": "Income · Salary"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": 2480.405,
+          "currency": "USD",
+          "label": "Alder"
+        },
+        {
+          "account": "Expenses:Fees",
+          "amount": 20.1,
+          "currency": "USD",
+          "label": "Expenses · Fees"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000003",
+      "provenance": null,
+      "sequence": 2,
+      "currency": "USD",
+      "date": "2026-02-28",
+      "originalDate": "2026-02-28",
+      "month": "2026-02",
+      "status": "Cleared",
+      "description": "Willow Energy",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 40,
+      "signedExpense": 40,
+      "category": "Bills & Utilities",
+      "ledgerAccount": "Expenses:Bills & Utilities",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Bills & Utilities",
+          "amount": 40,
+          "currency": "USD",
+          "label": "Expenses · Bills & Utilities"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -40,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000004",
+      "provenance": null,
+      "sequence": 3,
+      "currency": "USD",
+      "date": "2026-03-28",
+      "originalDate": "2026-03-28",
+      "month": "2026-03",
+      "status": "Cleared",
+      "description": "willow energy",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 180,
+      "signedExpense": 180,
+      "category": "Bills & Utilities",
+      "ledgerAccount": "Expenses:Bills & Utilities",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Bills & Utilities",
+          "amount": 180,
+          "currency": "USD",
+          "label": "Expenses · Bills & Utilities"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -180,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000005",
+      "provenance": null,
+      "sequence": 4,
+      "currency": "USD",
+      "date": "2026-04-28",
+      "originalDate": "2026-04-28",
+      "month": "2026-04",
+      "status": "Pending",
+      "description": "Willow Energy",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 48,
+      "signedExpense": 48,
+      "category": "Bills & Utilities",
+      "ledgerAccount": "Expenses:Bills & Utilities",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Bills & Utilities",
+          "amount": 48,
+          "currency": "USD",
+          "label": "Expenses · Bills & Utilities"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -48,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000006",
+      "provenance": null,
+      "sequence": 5,
+      "currency": "USD",
+      "date": "2026-06-05",
+      "originalDate": "2026-06-05",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Corner Store",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 0.1,
+      "signedExpense": 0.1,
+      "category": "apple",
+      "ledgerAccount": "Expenses:Food:apple",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [
+        "Bills/2026-06-05/receipt.pdf"
+      ],
+      "source": "Bills/2026-06-05/receipt.pdf",
+      "sourceKind": "Receipt",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:apple",
+          "amount": 0.1,
+          "currency": "USD",
+          "label": "Expenses · Food · apple"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -0.1,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000007",
+      "provenance": null,
+      "sequence": 6,
+      "currency": "USD",
+      "date": "2026-06-05",
+      "originalDate": "2026-06-05",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "corner store",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 0.2,
+      "signedExpense": 0.2,
+      "category": "apple",
+      "ledgerAccount": "Expenses:Food:apple",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [
+        "Bills/2026-06-05/confirmation.md"
+      ],
+      "source": "Bills/2026-06-05/confirmation.md",
+      "sourceKind": "User confirmed",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:apple",
+          "amount": 0.2,
+          "currency": "USD",
+          "label": "Expenses · Food · apple"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -0.2,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000008",
+      "provenance": null,
+      "sequence": 7,
+      "currency": "USD",
+      "date": "2026-06-05",
+      "originalDate": "2026-06-05",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Étoile",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 1,
+      "signedExpense": 1,
+      "category": "Äpfel",
+      "ledgerAccount": "Expenses:Food:Äpfel",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [
+        "bank.xlsx",
+        "Bills/2026-06-05/b.png"
+      ],
+      "source": "bank.xlsx",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Äpfel",
+          "amount": 1.005,
+          "currency": "USD",
+          "label": "Expenses · Food · Äpfel"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -1.005,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000009",
+      "provenance": null,
+      "sequence": 8,
+      "currency": "USD",
+      "date": "2026-06-05",
+      "originalDate": "2026-06-05",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "etoile",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 2.67,
+      "signedExpense": 2.67,
+      "category": "Zebra",
+      "ledgerAccount": "Expenses:Food:Zebra",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [
+        "user-provided fuel log"
+      ],
+      "source": "user-provided fuel log",
+      "sourceKind": "User confirmed",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Zebra",
+          "amount": 2.675,
+          "currency": "USD",
+          "label": "Expenses · Food · Zebra"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -2.675,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000000a",
+      "provenance": null,
+      "sequence": 9,
+      "currency": "USD",
+      "date": "2026-06-06",
+      "originalDate": "2026-06-06",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "東京 lunch",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 8.35,
+      "signedExpense": 8.35,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food:Dining",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Bank import",
+      "sourceReference": "4",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": 8.345,
+          "currency": "USD",
+          "label": "Expenses · Food · Dining"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -8.345,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000000b",
+      "provenance": null,
+      "sequence": 10,
+      "currency": "USD",
+      "date": "2026-06-06",
+      "originalDate": "2026-06-06",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "東京 lunch refunded",
+      "kind": "Refund",
+      "displayType": "Refund",
+      "amount": 8.35,
+      "signedExpense": -8.35,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food:Dining",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Statement",
+      "sourceReference": "L-1",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": -8.345,
+          "currency": "USD",
+          "label": "Expenses · Food · Dining"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": 8.345,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000000c",
+      "provenance": null,
+      "sequence": 11,
+      "currency": "USD",
+      "date": "2026-06-07",
+      "originalDate": "2026-06-07",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Halfway refund",
+      "kind": "Refund",
+      "displayType": "Refund",
+      "amount": 0.13,
+      "signedExpense": -0.13,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": -0.125,
+          "currency": "USD",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": 0.125,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000000d",
+      "provenance": null,
+      "sequence": 12,
+      "currency": "USD",
+      "date": "2026-06-08",
+      "originalDate": "2026-06-08",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Ten and nine",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 6,
+      "signedExpense": 6,
+      "category": "10",
+      "ledgerAccount": "Expenses:Food:10",
+      "paymentAccount": "Assets:Cash",
+      "paymentLabel": "Cash",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:10",
+          "amount": 3,
+          "currency": "USD",
+          "label": "Expenses · Food · 10"
+        },
+        {
+          "account": "Expenses:Food:9",
+          "amount": 3,
+          "currency": "USD",
+          "label": "Expenses · Food · 9"
+        },
+        {
+          "account": "Assets:Cash",
+          "amount": -6,
+          "currency": "USD",
+          "label": "Cash"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000000e",
+      "provenance": null,
+      "sequence": 13,
+      "currency": "USD",
+      "date": "2026-06-09",
+      "originalDate": "2026-06-09",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Pump at Fern Station",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 30,
+      "signedExpense": 30,
+      "category": "Transport",
+      "ledgerAccount": "Expenses:Transport:Fuel",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [
+        "user-provided fuel log"
+      ],
+      "source": "user-provided fuel log",
+      "sourceKind": "User confirmed",
+      "sourceReference": "",
+      "classification": "user-confirmed fuel expense",
+      "originalAmount": "",
+      "fuelLog": {
+        "litres": 8.5,
+        "tripKm": 240,
+        "confirmed": true
+      },
+      "postings": [
+        {
+          "account": "Expenses:Transport:Fuel",
+          "amount": 30,
+          "currency": "USD",
+          "label": "Expenses · Transport · Fuel"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -30,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": {
+          "litres": "8.50",
+          "trip-km": "240.0"
+        }
+      }
+    },
+    {
+      "id": "000000000000000f",
+      "provenance": null,
+      "sequence": 14,
+      "currency": "USD",
+      "date": "2026-06-10",
+      "originalDate": "2026-06-10",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Fern Station",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 31,
+      "signedExpense": 31,
+      "category": "Transport",
+      "ledgerAccount": "Expenses:Transport:Fuel",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "user-confirmed; match from fuel log",
+      "originalAmount": "",
+      "fuelLog": {
+        "litres": 9,
+        "tripKm": null,
+        "confirmed": true
+      },
+      "postings": [
+        {
+          "account": "Expenses:Transport:Fuel",
+          "amount": 31,
+          "currency": "USD",
+          "label": "Expenses · Transport · Fuel"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -31,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": {
+          "litres": "9",
+          "trip-km": null
+        }
+      }
+    },
+    {
+      "id": "0000000000000010",
+      "provenance": null,
+      "sequence": 15,
+      "currency": "USD",
+      "date": "2026-06-11",
+      "originalDate": "2026-06-11",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Cab to the station",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 12,
+      "signedExpense": 12,
+      "category": "Transport",
+      "ledgerAccount": "Expenses:Transport:Cab",
+      "paymentAccount": "Assets:Wallets:Transit",
+      "paymentLabel": "Transit",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Transport:Cab",
+          "amount": 12,
+          "currency": "USD",
+          "label": "Expenses · Transport · Cab"
+        },
+        {
+          "account": "Assets:Wallets:Transit",
+          "amount": -12,
+          "currency": "USD",
+          "label": "Transit"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000011",
+      "provenance": null,
+      "sequence": 16,
+      "currency": "USD",
+      "date": "2026-06-12",
+      "originalDate": "2026-06-12",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Lumen bill",
+      "kind": "Transfer",
+      "displayType": "Card payment",
+      "amount": 60,
+      "signedExpense": 0,
+      "category": "Transfers",
+      "ledgerAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": 60,
+          "currency": "USD",
+          "label": "Lumen card"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -60,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000012",
+      "provenance": null,
+      "sequence": 17,
+      "currency": "USD",
+      "date": "2026-06-13",
+      "originalDate": "2026-06-13",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Transit top-up",
+      "kind": "Transfer",
+      "displayType": "Balance top-up",
+      "amount": 50,
+      "signedExpense": 0,
+      "category": "Transfers",
+      "ledgerAccount": "Assets:Wallets:Transit",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Wallets:Transit",
+          "amount": 50,
+          "currency": "USD",
+          "label": "Transit"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -50,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000013",
+      "provenance": null,
+      "sequence": 18,
+      "currency": "USD",
+      "date": "2026-06-14",
+      "originalDate": "2026-06-14",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Cash back",
+      "kind": "Income",
+      "displayType": "Income",
+      "amount": 5,
+      "signedExpense": 0,
+      "category": "Income",
+      "ledgerAccount": "Income:Cashback",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": 5,
+          "currency": "USD",
+          "label": "Lumen card"
+        },
+        {
+          "account": "Income:Cashback",
+          "amount": -5,
+          "currency": "USD",
+          "label": "Income · Cashback"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000014",
+      "provenance": null,
+      "sequence": 19,
+      "currency": "FERNPTS",
+      "date": "2026-06-15",
+      "originalDate": "2026-06-15",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Fern points",
+      "kind": "Points",
+      "displayType": "Points earned",
+      "amount": 600,
+      "signedExpense": 0,
+      "category": "Points",
+      "ledgerAccount": "Assets:Points:Fern",
+      "paymentAccount": "Assets:Points:Fern",
+      "paymentLabel": "Fern",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Points:Fern",
+          "amount": 600,
+          "currency": "FERNPTS",
+          "points": true,
+          "label": "Fern"
+        },
+        {
+          "account": "Income:Rewards",
+          "amount": -600,
+          "currency": "FERNPTS",
+          "points": true,
+          "label": "Income · Rewards"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000015",
+      "provenance": null,
+      "sequence": 20,
+      "currency": "USD",
+      "date": "2026-06-16",
+      "originalDate": "2026-06-16",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Dinner with points",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 12.5,
+      "signedExpense": 12.5,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food:Dining",
+      "paymentAccount": "Assets:Points:Fern",
+      "paymentLabel": "Fern",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": 12.5,
+          "currency": "USD",
+          "label": "Expenses · Food · Dining"
+        },
+        {
+          "account": "Assets:Points:Fern",
+          "amount": -500,
+          "currency": "FERNPTS",
+          "points": true,
+          "costCurrency": "USD",
+          "cost": -12.5,
+          "label": "Fern"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000016",
+      "provenance": null,
+      "sequence": 21,
+      "currency": "USD",
+      "date": "2026-06-17",
+      "originalDate": "2026-06-17",
+      "month": "2026-06",
+      "status": "Cleared",
+      "description": "Coffee and points",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 4,
+      "signedExpense": 4,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food:Dining",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": 4,
+          "currency": "USD",
+          "label": "Expenses · Food · Dining"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -4,
+          "currency": "USD",
+          "label": "Lumen card"
+        },
+        {
+          "account": "Assets:Points:Fern",
+          "amount": 4,
+          "currency": "FERNPTS",
+          "points": true,
+          "label": "Fern"
+        },
+        {
+          "account": "Income:Rewards",
+          "amount": -4,
+          "currency": "FERNPTS",
+          "points": true,
+          "label": "Income · Rewards"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000017",
+      "provenance": null,
+      "sequence": 22,
+      "currency": "USD",
+      "date": "2026-07-01",
+      "originalDate": "2026-07-01",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Hotel in two parts",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 22.23,
+      "signedExpense": 22.23,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food:Dining",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "20.0 EUR",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": 10,
+          "currency": "EUR",
+          "costCurrency": "USD",
+          "cost": 11.11,
+          "label": "Expenses · Food · Dining"
+        },
+        {
+          "account": "Expenses:Food",
+          "amount": 10,
+          "currency": "EUR",
+          "costCurrency": "USD",
+          "cost": 11.12,
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -22.23,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000018",
+      "provenance": null,
+      "sequence": 23,
+      "currency": "USD",
+      "date": "2026-07-02",
+      "originalDate": "2026-07-02",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Hotel deposit returned",
+      "kind": "Refund",
+      "displayType": "Refund",
+      "amount": 3.33,
+      "signedExpense": -3.33,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food:Dining",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": -3,
+          "currency": "EUR",
+          "costCurrency": "USD",
+          "cost": -3.33,
+          "label": "Expenses · Food · Dining"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": 3.335,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000019",
+      "provenance": null,
+      "sequence": 24,
+      "currency": "EUR",
+      "date": "2026-07-03",
+      "originalDate": "2026-07-03",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Market in euros",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 14.2,
+      "signedExpense": 14.2,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Assets:Bank:Écluse",
+      "paymentLabel": "Écluse",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 14.2,
+          "currency": "EUR",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Écluse",
+          "amount": -14.2,
+          "currency": "EUR",
+          "label": "Écluse"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000001a-EUR",
+      "storeId": "000000000000001a",
+      "provenance": null,
+      "sequence": 25,
+      "currency": "EUR",
+      "date": "2026-07-04",
+      "originalDate": "2026-07-04",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Two banks, two currencies",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 1.05,
+      "signedExpense": 1.05,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food:Dining",
+      "paymentAccount": "Assets:Bank:Écluse",
+      "paymentLabel": "Écluse",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food:Dining",
+          "amount": 1,
+          "currency": "CHF",
+          "costCurrency": "EUR",
+          "cost": 1.05,
+          "label": "Expenses · Food · Dining"
+        },
+        {
+          "account": "Assets:Bank:Écluse",
+          "amount": -1.05,
+          "currency": "EUR",
+          "label": "Écluse"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000001a-USD",
+      "storeId": "000000000000001a",
+      "provenance": null,
+      "sequence": 26,
+      "currency": "USD",
+      "date": "2026-07-04",
+      "originalDate": "2026-07-04",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Two banks, two currencies",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 1.1,
+      "signedExpense": 1.1,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 1,
+          "currency": "CHF",
+          "costCurrency": "USD",
+          "cost": 1.1,
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -1.1,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000001b",
+      "provenance": null,
+      "sequence": 27,
+      "currency": "USD",
+      "date": "2026-07-05",
+      "originalDate": "2026-07-05",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Dollars to euros",
+      "kind": "Transfer",
+      "displayType": "Transfer",
+      "amount": 100,
+      "signedExpense": 0,
+      "category": "Transfers",
+      "ledgerAccount": "Assets:Bank:Écluse",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Bank:Écluse",
+          "amount": 90,
+          "currency": "EUR",
+          "costCurrency": "USD",
+          "cost": 100,
+          "label": "Écluse"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -100,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000001c",
+      "provenance": null,
+      "sequence": 28,
+      "currency": "USD",
+      "date": "2026-07-06",
+      "originalDate": "2026-07-06",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Tickets for two",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 40,
+      "signedExpense": 40,
+      "category": "Transport",
+      "ledgerAccount": "Expenses:Transport:Cab",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "summer trip",
+      "reimbursementLabel": "Summer trip",
+      "reimbursementParty": "Robin",
+      "reimbursementAmount": 40,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:People:Robin",
+          "amount": 40,
+          "currency": "USD",
+          "label": "Robin"
+        },
+        {
+          "account": "Expenses:Transport:Cab",
+          "amount": 40,
+          "currency": "USD",
+          "label": "Expenses · Transport · Cab"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -80,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000001d",
+      "provenance": null,
+      "sequence": 29,
+      "currency": "USD",
+      "date": "2026-07-07",
+      "originalDate": "2026-07-07",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Robin repays",
+      "kind": "Reimbursement",
+      "displayType": "Reimbursement",
+      "amount": 15,
+      "signedExpense": 0,
+      "category": "People",
+      "ledgerAccount": "Assets:Bank:Alder",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "summer trip",
+      "reimbursementLabel": "",
+      "reimbursementParty": "Robin",
+      "reimbursementAmount": -15,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": 15,
+          "currency": "USD",
+          "label": "Alder"
+        },
+        {
+          "account": "Assets:People:Robin",
+          "amount": -15,
+          "currency": "USD",
+          "label": "Robin"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000001e",
+      "provenance": null,
+      "sequence": 30,
+      "currency": "USD",
+      "date": "2026-07-08",
+      "originalDate": "2026-07-08",
+      "month": "2026-07",
+      "status": "Cleared",
+      "description": "Water tax for the flat",
+      "kind": "Reimbursable purchase",
+      "displayType": "Reimbursable purchase",
+      "amount": 144,
+      "signedExpense": 0,
+      "category": "People",
+      "ledgerAccount": "Casey:Accounts Payable:Flat",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "flat",
+      "reimbursementLabel": "",
+      "reimbursementParty": "Flat",
+      "reimbursementAmount": 144,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Casey:Accounts Payable:Flat",
+          "amount": 144,
+          "currency": "USD",
+          "label": "Flat"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -144,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000001f",
+      "provenance": null,
+      "sequence": 31,
+      "currency": "USD",
+      "date": "2026-08-01",
+      "originalDate": "2026-08-01",
+      "month": "2026-08",
+      "status": "Cleared",
+      "description": "Index units",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 1,
+      "signedExpense": 1,
+      "category": "Fees",
+      "ledgerAccount": "Expenses:Fees",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Investments:Index",
+          "amount": 1.234,
+          "currency": "INDEX",
+          "costCurrency": "USD",
+          "cost": 100.02,
+          "label": "Index fund"
+        },
+        {
+          "account": "Expenses:Fees",
+          "amount": 1,
+          "currency": "USD",
+          "label": "Expenses · Fees"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -101.02187,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000020",
+      "provenance": null,
+      "sequence": 32,
+      "currency": "USD",
+      "date": "2026-08-02",
+      "originalDate": "2026-08-02",
+      "month": "2026-08",
+      "status": "Cleared",
+      "description": "Index units sold",
+      "kind": "Investment",
+      "displayType": "Investment",
+      "amount": 45.01,
+      "signedExpense": 0,
+      "category": "Investments",
+      "ledgerAccount": "Assets:Investments:Index",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Investments:Index",
+          "amount": -0.5,
+          "currency": "INDEX",
+          "costCurrency": "USD",
+          "cost": -45.01,
+          "label": "Index fund"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": 45.005,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000021",
+      "provenance": null,
+      "sequence": 33,
+      "currency": "USD",
+      "date": "2026-08-03",
+      "originalDate": "2026-08-03",
+      "month": "2026-08",
+      "status": "Cleared",
+      "description": "Reserve",
+      "kind": "Investment",
+      "displayType": "Investment",
+      "amount": 100,
+      "signedExpense": 0,
+      "category": "Investments",
+      "ledgerAccount": "Assets:Investments:Reserve",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Assets:Investments:Reserve",
+          "amount": 100,
+          "currency": "USD",
+          "label": "Reserve"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -100,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000022",
+      "provenance": null,
+      "sequence": 34,
+      "currency": "USD",
+      "date": "2026-08-04",
+      "originalDate": "2026-08-04",
+      "month": "2026-08",
+      "status": "Cleared",
+      "description": "Split over two accounts",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 30,
+      "signedExpense": 30,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 30,
+          "currency": "USD",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -10,
+          "currency": "USD",
+          "label": "Alder"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -20,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000024",
+      "provenance": null,
+      "sequence": 35,
+      "currency": "USD",
+      "date": "2026-08-06",
+      "originalDate": "2026-08-06",
+      "month": "2026-08",
+      "status": "Cleared",
+      "description": "Nothing charged",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 0,
+      "signedExpense": 0,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 0,
+          "currency": "USD",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": 0,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000025",
+      "provenance": null,
+      "sequence": 36,
+      "currency": "USD",
+      "date": "2026-09-05",
+      "originalDate": "2026-09-05",
+      "month": "2026-09",
+      "status": "Cleared",
+      "description": "Paper Lantern",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 9.99,
+      "signedExpense": 9.99,
+      "category": "Subscriptions",
+      "ledgerAccount": "Expenses:Subscriptions:Äther",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "currency": "USD",
+          "label": "Expenses · Subscriptions · Äther"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -9.99,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000026",
+      "provenance": {
+        "auditId": "00000000000000000000000000000001",
+        "text": "Paper lantern\n“again”",
+        "time": "2026-10-01T12:00:00+00:00",
+        "savedAt": "2026-09-06T10:00:00+00:00",
+        "questions": [
+          {
+            "question": "Which card?",
+            "answer": "Lumen"
+          }
+        ],
+        "doubts": [
+          "No receipt"
+        ],
+        "models": [
+          "fake · offline"
+        ]
+      },
+      "sequence": 37,
+      "currency": "USD",
+      "date": "2026-09-06",
+      "originalDate": "2026-09-06",
+      "month": "2026-09",
+      "status": "Pending",
+      "description": "Paper Lantern",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 9.99,
+      "signedExpense": 9.99,
+      "category": "Subscriptions",
+      "ledgerAccount": "Expenses:Subscriptions:Äther",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "Pending receipt",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 9.99,
+          "currency": "USD",
+          "label": "Expenses · Subscriptions · Äther"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -9.99,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000027",
+      "provenance": null,
+      "sequence": 38,
+      "currency": "USD",
+      "date": "2026-10-03",
+      "originalDate": "2026-10-03",
+      "month": "2026-10",
+      "status": "Cleared",
+      "description": "constructor",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 7,
+      "signedExpense": 7,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 7,
+          "currency": "USD",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -7,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000028",
+      "provenance": null,
+      "sequence": 39,
+      "currency": "USD",
+      "date": "2026-10-04",
+      "originalDate": "2026-10-04",
+      "month": "2026-10",
+      "status": "Cleared",
+      "description": "Fern Club",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 20,
+      "signedExpense": 20,
+      "category": "Clubs",
+      "ledgerAccount": "Expenses:Clubs",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Clubs",
+          "amount": 20,
+          "currency": "USD",
+          "label": "Expenses · Clubs"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -20,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "0000000000000029",
+      "provenance": null,
+      "sequence": 40,
+      "currency": "USD",
+      "date": "2026-10-05",
+      "originalDate": "2026-10-05",
+      "month": "2026-10",
+      "status": "Cleared",
+      "description": "Large order",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 1234567.9,
+      "signedExpense": 1234567.9,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 1234567.895,
+          "currency": "USD",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -1234567.895,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000002b",
+      "provenance": null,
+      "sequence": 41,
+      "currency": "USD",
+      "date": "2026-11-02",
+      "originalDate": "2026-11-02",
+      "month": "2026-11",
+      "status": "Cleared",
+      "description": "Paper Lantern",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 10.99,
+      "signedExpense": 10.99,
+      "category": "Subscriptions",
+      "ledgerAccount": "Expenses:Subscriptions:Äther",
+      "paymentAccount": "Liabilities:Credit Cards:Lumen",
+      "paymentLabel": "Lumen card",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Subscriptions:Äther",
+          "amount": 10.99,
+          "currency": "USD",
+          "label": "Expenses · Subscriptions · Äther"
+        },
+        {
+          "account": "Liabilities:Credit Cards:Lumen",
+          "amount": -10.99,
+          "currency": "USD",
+          "label": "Lumen card"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000002c",
+      "provenance": {
+        "auditId": "00000000000000000000000000000003",
+        "text": "groceries",
+        "time": "2026-10-03T12:00:00+00:00",
+        "savedAt": "2026-11-03T23:30:00-05:00",
+        "questions": [],
+        "doubts": [],
+        "models": []
+      },
+      "sequence": 42,
+      "currency": "USD",
+      "date": "2026-11-03",
+      "originalDate": "2026-11-03",
+      "month": "2026-11",
+      "status": "Pending",
+      "description": "Pending groceries",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 18.6,
+      "signedExpense": 18.6,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [
+        "Bills/2026-11-03/a.png",
+        "Bills/2026-11-03/b.png"
+      ],
+      "source": "Bills/2026-11-03/a.png",
+      "sourceKind": "Receipt",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 18.6,
+          "currency": "USD",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -18.6,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    },
+    {
+      "id": "000000000000002d",
+      "provenance": null,
+      "sequence": 43,
+      "currency": "USD",
+      "date": "2026-11-20",
+      "originalDate": "2026-11-20",
+      "month": "2026-11",
+      "status": "Cleared",
+      "description": "Booked ahead",
+      "kind": "Expense",
+      "displayType": "Expense",
+      "amount": 5,
+      "signedExpense": 5,
+      "category": "Groceries",
+      "ledgerAccount": "Expenses:Food",
+      "paymentAccount": "Assets:Bank:Alder",
+      "paymentLabel": "Alder",
+      "reimbursementGroup": "",
+      "reimbursementLabel": "",
+      "reimbursementParty": "",
+      "reimbursementAmount": 0,
+      "sources": [],
+      "source": "Derived ledger entry",
+      "sourceKind": "Derived",
+      "sourceReference": "",
+      "classification": "",
+      "originalAmount": "",
+      "fuelLog": null,
+      "postings": [
+        {
+          "account": "Expenses:Food",
+          "amount": 5,
+          "currency": "USD",
+          "label": "Expenses · Food"
+        },
+        {
+          "account": "Assets:Bank:Alder",
+          "amount": -5,
+          "currency": "USD",
+          "label": "Alder"
+        }
+      ],
+      "extensions": {
+        "fuel": null
+      }
+    }
+  ]
+}

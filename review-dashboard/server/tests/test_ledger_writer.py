@@ -1,10 +1,8 @@
 """The save seam: every save goes through one checked, replayable path (`ledger_writer.py`)."""
 
 from concurrent.futures import ThreadPoolExecutor
-import gzip
 from importlib.util import find_spec
 import json
-import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -712,7 +710,15 @@ with sqlite3.connect(sys.argv[1]) as db:
             }
             expected["ledger.json"] = export / "ledger.json"
             expected["@extensions/fuel.json"] = builtin
-            self.assertEqual(set(staged["inputs"]), set(expected))
+            source = staged["source"]
+            self.assertEqual(
+                {
+                    file.relative_to(source).as_posix()
+                    for file in source.rglob("*")
+                    if file.is_file()
+                },
+                set(expected),
+            )
             for name, file in expected.items():
                 actual = staged["source"] / name
                 read = read_json if file.suffix == ".json" else Path.read_bytes
@@ -728,131 +734,6 @@ with sqlite3.connect(sys.argv[1]) as db:
         )
         refresh.build(staged)
         self.assertEqual(read_json(published)["meta"]["extensions"], before)
-
-    def stage_dashboard_rename(self):
-        from data_refresh import DataRefresh
-
-        self.activate_format3()
-        refresh = DataRefresh(self.settings)
-        first = refresh.snapshot()
-        refresh.build(first)
-        refresh.generation, refresh.inputs, refresh.provenance = (
-            first["id"],
-            first["inputs"],
-            first["provenance"],
-        )
-        with LedgerWriter(self.ledger).session() as session:
-            self.rename(session, "River Ledger", secrets.token_hex(16), "key")()
-        rename = refresh.snapshot()
-        self.assertTrue(rename["rename_only"])
-        self.assertEqual(rename["builders"], [])
-        return refresh, first, rename
-
-    def test_name_only_dashboard_build_matches_full_build(self):
-        clock = self.base / "freeze.cjs"
-        clock.write_text("""
-const Clock = Date;
-global.Date = class extends Clock {
-  constructor(...args) { super(...(args.length ? args : ['2026-12-01T12:00:00Z'])); }
-};
-""")
-        with patch.dict(
-            os.environ,
-            {"NODE_OPTIONS": f"--require={clock}", "DASHBOARD_TODAY": "2026-12-01"},
-        ):
-            refresh, first, _ = self.stage_dashboard_rename()
-            (first["work"] / "public/data/add-patterns.json.gz").write_bytes(
-                gzip.compress(b"{}")
-            )
-            rename = refresh.snapshot()
-            self.assertTrue(rename["rename_only"])
-            with patch("data_refresh.subprocess.run", wraps=subprocess.run) as calls:
-                refresh.build(rename)
-            node_calls = [
-                call
-                for call in calls.call_args_list
-                if call.args[0][:2]
-                == ["node", "review-dashboard/scripts/build-data.mjs"]
-            ]
-            self.assertEqual(
-                len(node_calls),
-                1,
-                "Rename build should pass whole validation without a full retry",
-            )
-            full = refresh.snapshot(force=True)
-            self.assertFalse(full["rename_only"])
-            refresh.build(full)
-
-            def payloads(candidate):
-                work = candidate["work"]
-                return {
-                    file.relative_to(work): file.read_bytes()
-                    for folder in ("app/data", "public/data")
-                    for file in (work / folder).iterdir()
-                    if not file.name.startswith(".")
-                }
-
-            expected = payloads(full)
-            self.assertEqual(payloads(rename), expected)
-
-            (rename["work"] / "app/data/add-patterns.json").write_text("{}\n")
-            with (
-                self.assertLogs("data_refresh", level="WARNING") as log,
-                patch("data_refresh.subprocess.run", wraps=subprocess.run) as calls,
-            ):
-                refresh.build(rename)
-            self.assertIn(
-                "Add patterns match the selected expense store", "\n".join(log.output)
-            )
-            node_calls = [
-                call
-                for call in calls.call_args_list
-                if call.args[0][:2]
-                == ["node", "review-dashboard/scripts/build-data.mjs"]
-            ]
-            self.assertEqual(
-                len(node_calls),
-                2,
-                "Whole validation should force a rebuild of invalid reused data",
-            )
-            self.assertEqual(payloads(rename), expected)
-
-    def test_name_only_dashboard_rebuilds_after_plain_fuel_log_is_replaced(self):
-        dump(
-            self.ledger / "data/fuel-log.json",
-            {
-                "meta": {},
-                "entries": [
-                    dict(
-                        id="reading",
-                        date="2026-12-01",
-                        ledgerStatus="Unlinked",
-                        litres=1,
-                        tripKm=10,
-                        cost=100,
-                        currency="INR",
-                    ),
-                ],
-            },
-        )
-        refresh, first, _ = self.stage_dashboard_rename()
-        fuel = "app/data/fuel-log.json"
-        published = first["work"] / fuel
-        original = published.read_bytes()
-        expected = json.loads(original)
-        self.assertEqual(len(expected["entries"]), 1)
-        dump(published, {"meta": {}, "entries": []})
-        rename = refresh.snapshot()
-        self.assertFalse(rename["rename_only"])
-        self.assertEqual(len(rename["builders"]), 4)
-        refresh.build(rename)
-        self.assertEqual(read_json(rename["work"] / fuel), expected)
-        published.write_bytes(original)
-        baseline = first["work"] / "rename-inputs.json"
-        metadata = read_json(baseline)
-        del metadata["outputs"]
-        dump(baseline, metadata)
-        self.assertFalse(refresh.snapshot()["rename_only"])
 
     def test_publication_installs_only_the_newest_request(self):
         """Preparation of save A is held while B saves or Retry runs; A then finishes or fails."""

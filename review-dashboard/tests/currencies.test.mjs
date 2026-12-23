@@ -16,9 +16,8 @@ import {
 } from "../scripts/formatting.mjs";
 import { sumCurrencies } from "../scripts/currency.mjs";
 import { accountActivity, balanceAccounts, priceOn, valueSeries } from "../app/account-balances.ts";
-import { parsePrices } from "../scripts/expense-store.mjs";
 import { currentAccounts, setCurrentAccounts } from "../scripts/account-metadata.mjs";
-import { CURRENT_FORMAT } from "../scripts/ledger-manifest.mjs";
+import { buildLedger } from "./build-data.mjs";
 import * as store from "./store-fixtures.mjs";
 
 const sam = await personaData("sam");
@@ -239,11 +238,23 @@ test("Explorer, Accounts, Journal, Atlas and Forecast render Sam without convert
   assert.equal((render(Forecast).match(/Cumulative expenses by day for/g) || []).length, 1);
 });
 
-test("investment price quotes and cost bases retain currencies independently", () => {
-  const prices = parsePrices(
-    "P 2026-01-01 FUND 10.0001 USD\nP 2026-01-02 FUND 11.5 USD\nP 2026-01-01 FUND 8.5 EUR\n",
-  );
-  assert.equal(prices.length, 2);
+test("investment price quotes and cost bases retain currencies independently", async () => {
+  const { prices } = (
+    await buildLedger({
+      accounts: { "Holdings:Units": { kind: "investment", currency: "FUND" } },
+      prices:
+        '; source note\n\nP 2026-01-01 "FUND" 10.0001 USD\nP 2026-01-02 FUND 11.5 USD\nP 2026-01-01 FUND 8.5 EUR\n',
+    })
+  ).dashboard;
+  assert.deepEqual(prices, [
+    {
+      commodity: "FUND",
+      currency: "USD",
+      dates: ["2026-01-01", "2026-01-02"],
+      navs: [10.0001, 11.5],
+    },
+    { commodity: "FUND", currency: "EUR", dates: ["2026-01-01"], navs: [8.5] },
+  ]);
   assert.equal(
     priceOn(
       prices.find((p) => p.currency === "USD"),
@@ -346,18 +357,7 @@ test("zero-unit postings preserve holdings, cost basis and valuation even before
   }
 });
 
-test("USD income, investment funding, reimbursement and EUR forecasts stay in their own units", async (t) => {
-  const { disposableDashboard, temporaryDirectory } = await import("./test-isolation.mjs");
-  const { mkdir, writeFile, readFile, rm } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const { execFileSync } = await import("node:child_process");
-  const work = await temporaryDirectory("currency-builder-");
-  t.after(() => rm(work, { recursive: true, force: true }));
-  const copy = await disposableDashboard(join(work, "copy")),
-    root = join(work, "ledger");
-  await mkdir(join(root, "data/expenses"), { recursive: true });
-  await mkdir(join(root, "data/prices"));
-  const write = (file, data) => writeFile(join(root, file), JSON.stringify(data));
+test("USD income, investment funding, reimbursement and EUR forecasts stay in their own units", async () => {
   const accounts = {
     Pocket: { kind: "bank", currency: "USD" },
     Travel: { kind: "bank", currency: "EUR" },
@@ -367,20 +367,6 @@ test("USD income, investment funding, reimbursement and EUR forecasts stay in th
     "Expenses:Food": {},
     "Income:Salary": {},
   };
-  await write(
-    "ledger.json",
-    store.manifest({
-      id: "00000000-0000-4000-8000-000000000005",
-      name: "Currency fixture",
-      defaultCurrency: "USD",
-      locale: "en-US",
-      modules: { investments: { prices: "mutual-fund-nav" } },
-    }),
-  );
-  await write("data/accounts.json", {
-    commodities: ["USD", "EUR", "FUND"],
-    accounts: store.accounts(accounts),
-  });
   const p = (account, amount, commodity, cost) =>
     store.posting(
       account,
@@ -391,7 +377,7 @@ test("USD income, investment funding, reimbursement and EUR forecasts stay in th
   let id = 0;
   const entry = (date, description, postings) =>
     store.entry({ id: (++id).toString(16).padStart(16, "0"), date, description, postings });
-  await write("data/expenses/2026.json", [
+  const entries = [
     entry("2026-10-01", "Open dollars", [
       p("Pocket", 1000, "USD"),
       p("Equity:Opening Balances", -1000, "USD"),
@@ -420,8 +406,8 @@ test("USD income, investment funding, reimbursement and EUR forecasts stay in th
     },
     entry("2026-10-14", "Meal", [p("Expenses:Food", 40, "EUR"), p("Travel", -40, "EUR")]),
     entry("2026-10-31", "Refund", [p("Expenses:Food", -6, "USD"), p("Pocket", 6, "USD")]),
-  ]);
-  await write("data/forecast.json", [
+  ];
+  const rules = [
     store.rule({
       id: "f000000000000001",
       date: "2026-11-01",
@@ -434,15 +420,16 @@ test("USD income, investment funding, reimbursement and EUR forecasts stay in th
       description: "Euro commitment",
       postings: [p("Expenses:Food", 12, "EUR"), p("Travel", -12, "EUR")],
     }),
-  ]);
-  await writeFile(join(root, "data/prices/mutual-funds.prices"), "P 2026-10-01 FUND 8 EUR\n");
-  const env = { ...copy.env, LEDGER_DIR: root };
-  for (const name of ["build-dashboard-data", "build-review-data"])
-    execFileSync(process.execPath, [join(copy.dash, "scripts", name + ".mjs")], {
-      env,
-      stdio: "pipe",
-    });
-  const data = JSON.parse(await readFile(join(copy.dash, "app/data/dashboard.json")));
+  ];
+  const { dashboard: data } = await buildLedger({
+    defaultCurrency: "USD",
+    locale: "en-US",
+    modules: { investments: { prices: "mutual-fund-nav" } },
+    accounts,
+    entries,
+    rules,
+    prices: "P 2026-10-01 FUND 8 EUR\n",
+  });
   assert.ok(!data.transactions.some((row) => row.description === "Holdings check"));
   assert.ok(data.transactions.some((row) => row.description === "Zero units"));
   const usd = data.months.find((m) => m.currency === "USD"),

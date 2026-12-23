@@ -1,0 +1,146 @@
+{
+  "commodities": [
+    "USD",
+    "EUR",
+    "CHF",
+    "INDEX",
+    "FERNPTS"
+  ],
+  "accounts": {
+    "Assets:Bank:Écluse": {
+      "kind": "bank",
+      "currency": "EUR",
+      "label": null,
+      "aliases": [],
+      "statement": null
+    },
+    "Assets:Bank:Alder": {
+      "kind": "bank",
+      "currency": "USD",
+      "label": "Alder",
+      "aliases": [
+        "alder"
+      ],
+      "statement": {
+        "reader": "example-bank",
+        "identifier": null,
+        "options": null
+      }
+    },
+    "Liabilities:Credit Cards:Lumen": {
+      "kind": "card",
+      "currency": "USD",
+      "label": "Lumen card",
+      "aliases": [
+        "lumen",
+        "card"
+      ],
+      "statement": {
+        "reader": "example-card-pdf",
+        "identifier": null,
+        "options": null
+      }
+    },
+    "Assets:Wallets:Transit": {
+      "kind": "wallet",
+      "currency": "USD",
+      "label": "Transit",
+      "aliases": [],
+      "statement": null
+    },
+    "Assets:Cash": {
+      "kind": "cash",
+      "currency": "USD",
+      "label": "Cash",
+      "aliases": [
+        "cash"
+      ],
+      "statement": null
+    },
+    "Assets:People:Robin": {
+      "kind": "person",
+      "currency": "USD",
+      "label": "Robin",
+      "aliases": [],
+      "statement": null
+    },
+    "Casey:Accounts Payable:Flat": {
+      "kind": "person",
+      "currency": "USD",
+      "label": null,
+      "aliases": [],
+      "statement": null
+    },
+    "Assets:Investments:Index": {
+      "kind": "investment",
+      "currency": "INDEX",
+      "label": "Index fund",
+      "aliases": [],
+      "statement": null
+    },
+    "Assets:Investments:Reserve": {
+      "kind": "investment",
+      "currency": "USD",
+      "label": "Reserve",
+      "aliases": [],
+      "statement": null
+    },
+    "Assets:Points:Fern": {
+      "kind": "points",
+      "currency": "FERNPTS",
+      "label": "Fern",
+      "aliases": [],
+      "statement": null
+    },
+    "Liabilities:Loan:Oak": {
+      "kind": "loan",
+      "currency": "USD",
+      "label": "Oak",
+      "aliases": [],
+      "statement": null
+    },
+    "Expenses:Food": {
+      "category": "Groceries"
+    },
+    "Expenses:Food:Dining": {
+      "category": null
+    },
+    "Expenses:Food:apple": {
+      "category": "apple"
+    },
+    "Expenses:Food:Äpfel": {
+      "category": "Äpfel"
+    },
+    "Expenses:Food:Zebra": {
+      "category": "Zebra"
+    },
+    "Expenses:Food:10": {
+      "category": "10"
+    },
+    "Expenses:Food:9": {
+      "category": "9"
+    },
+    "Expenses:Transport:Fuel": {
+      "category": null
+    },
+    "Expenses:Transport:Cab": {
+      "category": null
+    },
+    "Expenses:Subscriptions:Äther": {
+      "category": null
+    },
+    "Expenses:Bills & Utilities": {
+      "category": null
+    },
+    "Expenses:Clubs": {
+      "category": null
+    },
+    "Expenses:Fees": {
+      "category": null
+    },
+    "Income:Salary": {},
+    "Income:Rewards": {},
+    "Income:Cashback": {},
+    "Equity:Opening Balances": {}
+  }
+}

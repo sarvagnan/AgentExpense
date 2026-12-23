@@ -2,7 +2,8 @@ import "./test-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { groupView, toMinor } from "../app/account-groups.ts";
-import { statementFacts } from "../scripts/expense-store.mjs";
+import { buildLedger } from "./build-data.mjs";
+import * as store from "./store-fixtures.mjs";
 import * as formatting from "../scripts/formatting.mjs";
 import { setCurrentAccounts } from "../scripts/account-metadata.mjs";
 const { moneyCode, setMoneySettings } = formatting;
@@ -374,90 +375,94 @@ test("sums are exact in minor units, including zero- and three-decimal currencie
   );
 });
 
-test("statement facts come from bank assertions and filed card summaries", () => {
-  const actuals = [
-    {
-      id: "0000000000000001",
-      date: "2026-10-31",
-      postings: [
-        {
-          account: "Assets:Bank:Alder",
-          amount: "0.00",
-          commodity: "USD",
-          assert: { amount: "742.66", commodity: "USD" },
-        },
-      ],
-    },
-    {
-      id: "0000000000000002",
-      date: "2026-09-01",
-      postings: [
-        {
-          account: "Assets:Bank:Alder",
-          amount: "100.00",
-          commodity: "USD",
-          assert: { amount: "100.00", commodity: "USD" },
-        },
-      ],
-    },
-  ];
+test("statement facts for the pages: confirmed closing balances and each card statement", async () => {
+  const bank = "Assets:Bank:Alder",
+    card = "Liabilities:Card:Lumen";
+  const assertion = (id, date, amount) =>
+    store.entry({
+      id,
+      date,
+      postings: [store.posting(bank, "0.00", "USD", { assert: { amount, commodity: "USD" } })],
+    });
+  const bankStatement = {
+    id: "00000000000000b1",
+    kind: "bank",
+    account: bank,
+    start: "2026-10-01",
+    end: "2026-10-31",
+    source: "Bills/2026-10-31/alder.pdf",
+    "source-balance-style": null,
+    "opening-balance": "0.00",
+    "closing-balance": "742.66",
+    debits: "0.00",
+    credits: "742.66",
+    rows: 1,
+    members: [
+      {
+        date: "2026-10-31",
+        serial: "1",
+        description: "Transfer",
+        amount: "742.66",
+        direction: "Credit",
+        citation: { page: 1, line: 1 },
+        reference: null,
+        balance: null,
+        "entry-id": null,
+        disposition: "pre-start",
+        "review-candidates": [],
+      },
+    ],
+    "assertion-id": "0000000000000001",
+    reader: "example-bank",
+  };
   const statements = [
     {
-      id: "a",
-      account: "Liabilities:Card:Lumen",
-      start: "2026-10-01",
-      end: "2026-10-28",
-      "total-due": "12.34",
-    },
-    {
-      id: "b",
-      kind: "bank",
-      account: "Assets:Bank:Alder",
-      start: "2026-10-01",
-      end: "2026-10-31",
-      "assertion-id": "0000000000000001",
-    },
-    {
-      id: "c",
-      kind: "bank",
-      account: "Liabilities:Card:Lumen",
+      ...bankStatement,
+      id: "00000000000000c1",
+      account: card,
       start: "2026-09-01",
       end: "2026-09-30",
+      source: "Bills/2026-09-30/lumen.pdf",
       "source-balance-style": "debt",
       "closing-balance": "-56.70",
+      "assertion-id": null,
     },
-  ];
-  const facts = statementFacts(actuals, statements, metadata);
-  // Only the statement's own assertion counts; the opening assertion is not statement-confirmed.
-  assert.deepEqual(facts.confirmedBalances, [
     {
-      account: "Assets:Bank:Alder",
+      id: "00000000000000c2",
+      kind: "card",
+      account: card,
+      start: "2026-10-01",
+      end: "2026-10-28",
+      source: "Bills/2026-10-28/lumen.pdf",
+      "previous-balance": "0.00",
+      purchases: "12.34",
+      "cash-advances": null,
+      credits: "0.00",
+      "total-due": "12.34",
+      rows: 1,
+    },
+    bankStatement,
+  ];
+  const facts = async (rows) =>
+    (await buildLedger({ defaultCurrency: "USD", accounts: metadata, entries: rows, statements }))
+      .dashboard;
+  const opening = assertion("0000000000000002", "2026-09-01", "0.00");
+  const data = await facts([opening, assertion("0000000000000001", "2026-10-31", "742.66")]);
+  // Only the statement's own assertion counts; the opening assertion is not statement-confirmed.
+  assert.deepEqual(data.confirmedBalances, [
+    {
+      account: bank,
       date: "2026-10-31",
       amount: "742.66",
       currency: "USD",
       entryId: "0000000000000001",
     },
   ]);
-  assert.deepEqual(facts.cardStatements, [
-    {
-      account: "Liabilities:Card:Lumen",
-      start: "2026-09-01",
-      end: "2026-09-30",
-      totalDue: "56.70",
-      currency: "USD",
-    },
-    {
-      account: "Liabilities:Card:Lumen",
-      start: "2026-10-01",
-      end: "2026-10-28",
-      totalDue: "12.34",
-      currency: "USD",
-    },
+  assert.deepEqual(data.cardStatements, [
+    { account: card, start: "2026-09-01", end: "2026-09-30", totalDue: "56.70", currency: "USD" },
+    { account: card, start: "2026-10-01", end: "2026-10-28", totalDue: "12.34", currency: "USD" },
   ]);
-  assert.throws(
-    () => statementFacts([], [statements[1]], metadata),
-    /no closing balance assertion/,
-  );
+  await assert.rejects(facts([opening]), /no closing balance assertion/);
 });
 
 test("list amounts in another currency carry the code after the amount", () => {

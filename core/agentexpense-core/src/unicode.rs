@@ -2,7 +2,7 @@
 
 //! Bounds are inclusive, from Python str.isalpha, str.isdecimal, unicodedata.category == Sc.
 
-pub(crate) fn letter(ch: char) -> bool {
+pub fn letter(ch: char) -> bool {
     contains(LETTER, ch)
 }
 

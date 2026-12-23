@@ -157,19 +157,11 @@ copied. The save answers while the build runs; the independent background hledge
 check is requested after every server commit, including bank-statement Apply.
 
 At most one dashboard build runs and one waits. A newer waiting snapshot replaces
-the previous waiting one. Only the newest requested snapshot can publish. The Node
-builders share one process and one validated store load. Dependencies select the
-builders affected by changed inputs; unchanged output documents are carried forward.
-For a rename, the previous full build or verified rename supplies the
-derived JSON when its digests match and the ledger name and append-only hand-change
-audit rows are the only input changes. The build refreshes the dashboard metadata
-and retries all builders if reuse fails validation. Every generation validates the
-dashboard data and publishes freshly compressed compact JSON at gzip level 6.
-Published `provenance.json` records the build day, the fingerprint of the builder
-and shared helpers, and the effective Node version, default locale, collation,
-ICU and zlib versions. Staging uses the last observed runtime, and the builder
-checks the effective runtime at launch. If builder files change during a run,
-publication fails with a refresh error and the next save or Retry rebuilds.
+the previous waiting one. Only the newest requested snapshot can publish. The Rust
+core (`core/agentexpense-dashboard`) reads the snapshot once and builds every file in
+the server's own process, with gzip level 6 and Brotli quality 6 copies.
+Published `provenance.json` records the build day and the fingerprint of the
+installed core and the schemas, so a start after an update rebuilds the data.
 A forced rebuild stays outstanding until a generation satisfying it publishes.
 Unexpected startup failures become refresh errors while the server remains
 available. Async daily failures back off for ten minutes, and maintenance never

@@ -1,5 +1,5 @@
 // Format 2 store values for Node tests (docs/STORE.md): every key present, empty values null or [].
-import { CURRENT_FORMAT } from "../scripts/ledger-manifest.mjs";
+import schema from "../../schema/store.schema.json" with { type: "json" };
 
 export const posting = (account, amount, commodity = "INR", extra = {}) => ({
   account,
@@ -93,7 +93,7 @@ export const accounts = (declared) =>
   );
 
 export const manifest = (overrides = {}) => ({
-  format: CURRENT_FORMAT,
+  format: schema["x-format"],
   id: "00000000-0000-4000-8000-000000000001",
   name: "Offline fixture",
   defaultCurrency: "INR",

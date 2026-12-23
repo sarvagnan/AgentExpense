@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { createTestServer as createServer } from "./test-isolation.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { buildPatterns, patternOf } from "../scripts/add-patterns.mjs";
-import { loadExpenseStore } from "../scripts/expense-store.mjs";
+import { buildLedger } from "./build-data.mjs";
+import * as store from "./store-fixtures.mjs";
 import { buildSentence, draftPieces, PATTERN_DEFS, payLabel } from "../app/live/builder.ts";
 const PAYS = { savings: bank, card, cash: "Pocket", wallet };
 const data = {
@@ -24,6 +24,28 @@ const data = {
   accounts: Object.keys(metadata),
   payments: metadata,
 };
+let sequence = 0;
+/** A payment of `amount` from `pay`; an id starting with "f" makes it a recurring rule. */
+const payment = (date, description, account, amount, pay = bank, more = {}) =>
+  (more.id?.startsWith("f") ? store.rule : store.entry)({
+    id: (++sequence).toString(16).padStart(16, "0"),
+    date,
+    description,
+    postings: [store.posting(account, amount.toFixed(2)), store.posting(pay, (-amount).toFixed(2))],
+    ...more,
+  });
+/** What the composer suggests from these documents. */
+const patternsOf = async ({ accounts = metadata, fuel = false, ...documents }) =>
+  (
+    await buildLedger({
+      ...documents,
+      accounts,
+      ...(fuel ? { extensions: { fuel: { ask: true } } } : {}),
+      entries: (documents.entries ?? []).map((row) =>
+        Object.assign(row, { extensions: fuel ? { fuel: null } : {} }),
+      ),
+    })
+  ).patterns;
 const build = (text, edits = {}, files = false) =>
   buildSentence(text, data, edits, files, "2026-10-30");
 test("Add treats a typed points count as units and accepts an explicit money value", () => {
@@ -67,7 +89,7 @@ test("fuel quantities, history, edits and source provenance survive structured s
     assert.equal(build("petrol", { [key]: "manual" }).fields[key].source, "typed", key);
   assert.equal(build("petrol", { outlet: "" }, true).fields.outlet.source, "agent");
 });
-test("Add shows the inherited display category while retaining the suggested posting account", () => {
+test("Add shows the inherited display category while retaining the suggested posting account", async () => {
   const account = "Expenses:Market:Dining:Corner Store";
   const accounts = {
     ...metadata,
@@ -75,19 +97,10 @@ test("Add shows the inherited display category while retaining the suggested pos
     "Expenses:Market:Dining": { category: "Meals" },
     [account]: {},
   };
-  const patterns = buildPatterns(
-    [
-      {
-        date: "2026-01-02",
-        description: "Corner Store meal",
-        postings: [
-          { account, amount: 20 },
-          { account: bank, amount: -20 },
-        ],
-      },
-    ],
+  const patterns = await patternsOf({
     accounts,
-  );
+    entries: [payment("2026-01-02", "Corner Store meal", account, 20)],
+  });
   const built = buildSentence("Corner Store dinner 20", patterns, {}, false, "2026-01-02");
   assert.equal(patterns.patterns.dining.usualCategory, "Meals");
   assert.equal(built.fields.category.shown, "Meals");
@@ -151,23 +164,19 @@ test("dates, payment hints, merchant text and word boundaries handle edge cases"
     "Typed account paths are payment pieces, not description debris",
   );
 });
-test("pattern statistics use the selected store and are deterministic for fixtures", async () => {
-  const tx = (id, date, amount, pay = bank) => ({
-    id,
-    date,
-    description: "Petrol",
-    postings: [
-      { account: "Expenses:Transport:Fuel", amount },
-      { account: pay, amount: -amount },
+test("pattern statistics count the ledger's entries and keep the last three", async () => {
+  const account = "Expenses:Transport:Fuel";
+  const accounts = { ...metadata, [account]: {} };
+  const b = await patternsOf({
+    fuel: true,
+    accounts,
+    entries: [
+      payment("2026-01-02", "Petrol", account, 20),
+      payment("2026-01-03", "Petrol", account, 25),
+      payment("2026-01-04", "Petrol", account, 30),
+      payment("2026-01-05", "Petrol", account, 35, "Pocket"),
     ],
   });
-  const items = [
-    tx("a", "2026-01-02", 20),
-    tx("b", "2026-01-03", 25),
-    tx("c", "2026-01-04", 30),
-    tx("d", "2026-01-05", 35, "Pocket"),
-  ];
-  const b = buildPatterns(items, metadata, { extensions: { fuel: { ask: true } } });
   assert.equal(b.patterns.fuel.count, 4);
   assert.equal(b.patterns.fuel.usualPay, bank);
   assert.equal(b.patterns.fuel.usualShare, 3);
@@ -175,8 +184,8 @@ test("pattern statistics use the selected store and are deterministic for fixtur
     b.patterns.fuel.last.map((x) => x.amount),
     ["35", "30", "25"],
   );
-  assert.equal(b.patterns.fuel.usualExpense, "Expenses:Transport:Fuel");
-  assert.deepEqual(buildPatterns([]), {
+  assert.equal(b.patterns.fuel.usualExpense, account);
+  assert.deepEqual(await patternsOf({ accounts: {} }), {
     patterns: {},
     people: [],
     accounts: [],
@@ -184,10 +193,6 @@ test("pattern statistics use the selected store and are deterministic for fixtur
     merchants: {},
     rules: [],
   });
-  const { transactions, accounts } = await loadExpenseStore();
-  const actual = buildPatterns(transactions, accounts, { extensions: { fuel: { ask: true } } });
-  for (const [id, st] of Object.entries(actual.patterns))
-    assert.equal(st.count, transactions.filter((x) => patternOf(x, accounts) === id).length);
 });
 test("API URLs, action errors, timeouts and atomic concurrent data reload", async () => {
   const server = await createServer({
@@ -630,7 +635,7 @@ test("Queue currency questions show the accounts they name: From and To for a tr
   }
 });
 
-test("metadata labels, history names and ambiguity determine composer suggestions", () => {
+test("metadata labels, history names and ambiguity determine composer suggestions", async () => {
   assert.equal(payLabel(bank, metadata), "Day account");
   assert.equal(build("cashback 100 Travel card").pattern, "rewards");
   assert.equal(build("lube 100 Travel card").pattern, "new");
@@ -662,78 +667,56 @@ test("metadata labels, history names and ambiguity determine composer suggestion
     }).fields.pay.value,
     bank,
   );
-  const history = buildPatterns(
-    [
-      {
-        description: "Fern Station",
-        date: "2026-01-01",
-        postings: [
-          { account: "Expenses:Fuel", amount: 100 },
-          { account: bank, amount: -100 },
-        ],
-      },
+  const history = await patternsOf({
+    fuel: true,
+    accounts: { ...metadata, "Expenses:Fuel": {}, "Income:Cashback": {} },
+    entries: [
+      payment("2026-01-01", "Fern Station", "Expenses:Fuel", 100),
+      payment("2026-01-02", "Rewards", card, 10, "Income:Cashback"),
     ],
-    metadata,
-    { extensions: { fuel: { ask: true } } },
-  );
+  });
   const result = buildSentence("Fern Station 100", {
     ...history,
     extensions: { fuel: { ask: true } },
   });
   assert.equal(result.pattern, "fuel");
   assert.equal(result.fields.outlet.value, "Fern Station");
-  assert.equal(
-    patternOf(
-      {
-        description: "Rewards",
-        postings: [
-          { account: "Income:Cashback", amount: -10 },
-          { account: card, amount: 10 },
-        ],
-      },
-      metadata,
-    ),
-    "rewards",
-  );
+  assert.equal(history.patterns.rewards.count, 1);
 });
 
-test("merchant defaults use latest actual entry, forecast fallback and no pattern-wide account", () => {
+test("merchant defaults use latest actual entry, forecast fallback and no pattern-wide account", async () => {
   const expense = "Expenses:Subscriptions:Paper Lantern",
     other = "Expenses:Subscriptions:Cloud Nest";
-  const tx = (date, description, amount, pay, category = expense) => ({
-    date,
-    description,
-    postings: [
-      { account: category, amount },
-      { account: pay, amount: -amount, currency: metadata[pay].currency },
+  const fuelAccount = "Expenses:Transport:Fuel";
+  const accounts = { ...metadata, [expense]: {}, [other]: {}, [fuelAccount]: {} };
+  const built = await patternsOf({
+    accounts,
+    entries: [
+      payment("2026-01-01", "Paper Lantern", expense, 10),
+      payment("2026-05-01", "Paper Lantern", expense, 12, card),
     ],
+    rules: [
+      payment("2027-01-01", "Paper Lantern", expense, 99, bank, { id: "f000000000000001" }),
+      payment("2026-06-01", "Cloud Nest", other, 8, bank, { id: "f000000000000002" }),
+    ].map((rule) => Object.assign(rule, { schedule: { ...rule.schedule, from: rule.date } })),
   });
-  const actual = [
-    tx("2026-01-01", "Paper Lantern", 10, bank),
-    tx("2026-05-01", "Paper Lantern", 12, card),
-  ];
-  const forecasts = [
-    tx("2027-01-01", "Paper Lantern", 99, bank),
-    tx("2026-06-01", "Cloud Nest", 8, bank, other),
-  ].map((rule) => ({ ...rule, lifecycle: "active" }));
-  const data = buildPatterns(actual, { ...metadata, [expense]: {}, [other]: {} }, {}, forecasts);
-  const latest = buildSentence("Paper Lantern renewed", data, {}, false, "2026-11-02");
+  const latest = buildSentence("Paper Lantern renewed", built, {}, false, "2026-11-02");
   assert.equal(latest.fields.pay.value, card);
   assert.equal(latest.fields.amount.value, "12");
   assert.equal(latest.fields.currency.value, metadata[card].currency);
   assert.equal(latest.fields.category.value, expense);
-  const fallback = buildSentence("Cloud Nest subscription", data, {}, false, "2026-11-02");
+  const fallback = buildSentence("Cloud Nest subscription", built, {}, false, "2026-11-02");
   assert.equal(fallback.fields.pay.value, bank);
   assert.equal(fallback.fields.amount.value, "8");
   assert.equal(fallback.fields.category.value, other);
-  const unknown = buildSentence("Unknown Workshop subscription", data, {}, false, "2026-11-02");
+  const unknown = buildSentence("Unknown Workshop subscription", built, {}, false, "2026-11-02");
   assert.equal(unknown.fields.pay.value, "");
   assert.equal(unknown.fields.category.value, "");
-  const fuel = buildPatterns(
-    [tx("2026-01-01", "Fable Fuels", 20, bank, "Expenses:Transport:Fuel")],
-    metadata,
-    { extensions: { fuel: { ask: true } } },
-  );
+  const fuel = await patternsOf({
+    fuel: true,
+    accounts,
+    entries: [payment("2026-01-01", "Fable Fuels", fuelAccount, 20)],
+  });
   const unknownFuel = buildSentence(
     "Fuel at Unknown Workshop",
     { ...fuel, extensions: { fuel: { ask: true } } },
@@ -755,31 +738,20 @@ test("merchant defaults use latest actual entry, forecast fallback and no patter
   );
   for (const phrase of ["payment from", "repayment", "paid me", "my share"])
     assert.equal(
-      buildSentence(`${phrase} Casey coffee 20`, data, {}, false, "2026-11-02").pattern,
+      buildSentence(`${phrase} Casey coffee 20`, built, {}, false, "2026-11-02").pattern,
       "payback",
     );
 });
 
-test("one combined debit appears once in each rule history while its link is current", () => {
+test("one combined debit appears once in each rule history while its link is current", async () => {
   const occurrence = "2026-10-15";
-  const entry = {
-    id: "purchase",
-    date: occurrence,
-    description: "Willow membership and lessons",
-    rule: { id: "club", occurrence },
-    postings: [
-      { account: "Expenses:Food", amount: 140 },
-      { account: bank, amount: -140, currency: metadata[bank].currency },
-    ],
-  };
-  const rules = ["club", "lessons"].map((id) => ({
-    description: id,
-    postings: entry.postings,
-    id,
-    date: "2026-11-15",
-    rule: null,
-    lifecycle: "active",
-  }));
+  const [club, lessons] = ["f000000000000001", "f000000000000002"];
+  const entry = payment(occurrence, "Willow membership and lessons", "Expenses:Food", 140, bank, {
+    rule: { id: club, occurrence },
+  });
+  const rules = [club, lessons].map((id) =>
+    store.rule({ id, description: id, date: "2026-11-15", postings: entry.postings }),
+  );
   const combined = {
     kind: "change",
     note: "Combined recurring payment",
@@ -789,8 +761,16 @@ test("one combined debit appears once in each rule history while its link is cur
       changed_fields: { date: { before: occurrence, after: date } },
     })),
   };
-  const history = (...lines) => buildPatterns([entry], metadata, {}, [], rules, lines).rules;
-  for (const rule of history(combined)) {
+  const history = async (...audit) =>
+    (
+      await patternsOf({
+        accounts: { ...metadata, "Expenses:Food": {} },
+        entries: [entry],
+        rules,
+        audit,
+      })
+    ).rules;
+  for (const rule of await history(combined)) {
     assert.deepEqual(rule.payments, [
       { id: entry.id, date: occurrence, rule: { id: rule.id, occurrence } },
     ]);
@@ -799,5 +779,6 @@ test("one combined debit appears once in each rule history while its link is cur
     kind: "change",
     entries: [{ id: entry.id, changed_fields: { rule: { before: entry.rule, after: null } } }],
   };
-  assert.ok(!history(combined, detached)[1].payments.some((p) => p.rule?.id === "lessons"));
+  const [, after] = await history(combined, detached);
+  assert.ok(!after.payments.some((p) => p.rule?.id === lessons));
 });

@@ -13,8 +13,8 @@ The shape is defined once, as pydantic v2 models in
 [`scripts/ledger/store_models.py`](../scripts/ledger/store_models.py). Python reads
 and writes every store document through them (`scripts/ledger/store.py`): `load`
 validates each document and then the checks that span documents, and `dump`
-validates a whole document before writing it. The dashboard build validates the
-same documents in Node against the generated schema (`ledger-manifest.mjs`).
+validates a whole document before writing it. The dashboard build reads the same
+documents through the Rust core ([CORE.md](CORE.md)).
 
 Facts that only some people record, such as fuel readings, are **extensions**: a
 group of typed fields that a ledger adds to every entry by listing it in
@@ -28,9 +28,7 @@ are out of date:
   (the core);
 - `schema/answer.schema.json`: the Add agent's answer for a ledger that asks for no
   extension (the core);
-- `schema/extension-definition.schema.json`: an extension definition;
-- `schema/extension-types.json`: each extension field type's JSON Schema, which
-  Python and Node both use to compose a ledger's schema.
+- `schema/extension-definition.schema.json`: an extension definition.
 
 To regenerate them:
 
@@ -459,13 +457,10 @@ and every write runs them:
     two-posting payment in one currency, a positive bill, and the current occurrence.
   - A rule's postings have no `assert`.
 
-Node (`ledger-manifest.mjs`) makes the same checks with the same words: the
-schema marks each group `x-group`, statements are a union tagged by `kind`, and
-the validator runs the checks above for `Entry`, `Posting`, `Rule` and
-`BankStatement`. Store documents are parsed so that a number written with a
+The Rust core makes the same checks. Store documents are parsed so that a number written with a
 decimal point or an exponent (`5.0`) is never an integer, and a repeated key is
-refused, as in Python. Patterns spell whitespace out instead of `\s`, which differs
-between Python, Rust and JavaScript, and a date in year 0000 is refused in both.
+refused. Patterns spell whitespace out instead of `\s`, which differs between Python
+and Rust, and a date in year 0000 is refused in both.
 
 Checks across entries stay in `store.validate` and `check_store.py`. These
 include ID uniqueness, account currencies, statement membership, rule

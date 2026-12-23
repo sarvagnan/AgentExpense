@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cp, readFile, writeFile, symlink, readdir, realpath, rm } from "node:fs/promises";
+import { cp, readFile, writeFile, symlink, readdir, realpath } from "node:fs/promises";
 import { join, relative } from "node:path";
 import {
   disposableDashboard,
@@ -22,68 +22,35 @@ async function bytes(root) {
   await visit(root);
   return result;
 }
-const scripts = [
-  "copy-fuel-log",
-  "build-dashboard-data",
-  "build-review-data",
-  "build-add-patterns",
-  "check-dashboard-data",
-  "compress-dashboard-data",
-];
 async function fixture() {
   const copy = await disposableDashboard(),
     ledger = join(copy.application, "ledger");
   await cp(join(sourceApplication, "fixtures/ledgers/empty"), ledger, { recursive: true });
   const out = await temporaryDirectory("provenance-output-");
   const env = { ...copy.env, LEDGER_DIR: ledger, DASHBOARD_DATA_DIR: out };
-  const run = (name, overrides = {}) =>
-    spawnSync(process.execPath, [join(copy.dash, "scripts", name + ".mjs")], {
-      env: { ...env, ...overrides },
-      encoding: "utf8",
-    });
-  const build = (overrides = {}) => {
-    for (const name of scripts) {
-      const r = run(name, overrides);
-      assert.equal(r.status, 0, r.stderr);
-    }
+  const run = (overrides = {}) =>
+    spawnSync(
+      copy.env.LEDGER_PYTHON,
+      [join(copy.application, "scripts/ledger/build_dashboard_data.py")],
+      { env: { ...env, ...overrides }, encoding: "utf8" },
+    );
+  const build = (overrides) => {
+    const result = run(overrides);
+    assert.equal(result.status, 0, result.stderr);
   };
   return { ...copy, ledger, out, env, run, build };
 }
 
-test("each standalone data script refuses a different ledger before changing any bytes", async () => {
+test("the builder refuses a different ledger's output before changing any bytes", async () => {
   const f = await fixture();
   f.build();
   const other = join(f.application, "other");
   await cp(f.ledger, other, { recursive: true });
   const before = await bytes(f.out);
-  for (const script of scripts) {
-    const r = f.run(script, { LEDGER_DIR: other });
-    assert.notEqual(r.status, 0, script);
-    assert.match(
-      r.stderr,
-      script === "check-dashboard-data"
-        ? /DASHBOARD_DATA_DIR belongs to a different ledger/
-        : /DASHBOARD_DATA_DIR.*DASHBOARD_DATA_REPLACE=1/,
-    );
-    assert.deepEqual(await bytes(f.out), before, script);
-  }
-});
-test("standalone validation leaves missing and foreign source stamps untouched", async () => {
-  const f = await fixture();
-  f.build();
-  const stamp = join(f.out, "app/data/.source-ledger.json"),
-    replace = { DASHBOARD_DATA_REPLACE: "1" };
-  await rm(stamp);
-  const unstamped = await bytes(f.out),
-    valid = f.run("check-dashboard-data", replace);
-  assert.equal(valid.status, 0, valid.stderr);
-  assert.deepEqual(await bytes(f.out), unstamped);
-  await writeFile(stamp, JSON.stringify({ format: 1, ledger: join(f.application, "other") }));
-  const foreign = await bytes(f.out),
-    refused = f.run("check-dashboard-data", replace);
+  const refused = f.run({ LEDGER_DIR: other });
   assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /DASHBOARD_DATA_DIR belongs to a different ledger/);
-  assert.deepEqual(await bytes(f.out), foreign);
+  assert.match(refused.stderr, /DASHBOARD_DATA_DIR.*DASHBOARD_DATA_REPLACE=1/);
+  assert.deepEqual(await bytes(f.out), before);
 });
 test("redirected outputs leave defaults identical; replacement removes old data and updates provenance", async () => {
   const f = await fixture(),
@@ -121,7 +88,12 @@ test("npm prefix preserves relative output paths from its caller", async () => {
   const f = await fixture();
   execFileSync("npm", ["--prefix", f.dash, "run", "data"], {
     cwd: f.application,
-    env: { ...f.env, DASHBOARD_DATA_DIR: "relative-output" },
+    env: {
+      ...f.env,
+      DASHBOARD_DATA_DIR: "relative-output",
+      UV_PROJECT_ENVIRONMENT: join(sourceApplication, "review-dashboard/server/.venv"),
+      UV_NO_SYNC: "1",
+    },
     stdio: "pipe",
   });
   assert.ok((await bytes(join(f.application, "relative-output")))["public/data/dashboard.json.gz"]);
@@ -132,7 +104,7 @@ test("unreadable provenance fails closed and explicit replacement recovers it", 
   const stamp = join(f.out, "app/data/.source-ledger.json");
   await writeFile(stamp, "{");
   const before = await bytes(f.out),
-    failed = f.run("copy-fuel-log");
+    failed = f.run();
   assert.notEqual(failed.status, 0);
   assert.match(failed.stderr, /DASHBOARD_DATA_REPLACE=1/);
   assert.deepEqual(await bytes(f.out), before);

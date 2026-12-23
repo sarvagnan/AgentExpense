@@ -132,8 +132,7 @@ class LightSaveTests(Fixture):
                 provenance = json.loads(
                     (job.folder / job.generation / "provenance.json").read_text()
                 )
-                self.assertEqual(provenance["day"], "2026-11-02")
-                self.assertEqual(provenance["builder"], job.builder)
+                self.assertEqual(provenance, job.provenance_on("2026-11-02"))
 
     def test_old_current_generation_is_retained_for_ten_minutes_after_supersession(
         self,

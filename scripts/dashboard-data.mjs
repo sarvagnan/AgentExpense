@@ -29,8 +29,8 @@ export function dashboardDataRoot() {
 }
 export const dashboardDataPath = (...parts) => path.join(dashboardDataRoot(), ...parts);
 
-// Call before any output mutation, including when a later builder runs alone.
-export function guardDashboardData({ checkOnly = false } = {}) {
+// Call before writing to the output. `make dashboard-data` checks the same stamp in Python.
+export function guardDashboardData() {
   const stamp = dashboardDataPath("app/data/.source-ledger.json");
   const expected = { format: 1, ledger: realpathSync(ledgerRoot()) };
   let replace = false;
@@ -42,14 +42,12 @@ export function guardDashboardData({ checkOnly = false } = {}) {
       if (!(error instanceof SyntaxError)) throw error;
     }
     replace = value?.format !== expected.format || value?.ledger !== expected.ledger;
-    if (replace && checkOnly) throw new Error("DASHBOARD_DATA_DIR belongs to a different ledger.");
     if (replace && process.env.DASHBOARD_DATA_REPLACE !== "1")
       throw new Error(
         "DASHBOARD_DATA_DIR belongs to a different ledger; choose another output folder or set DASHBOARD_DATA_REPLACE=1 to replace it.",
       );
     if (!replace) return;
   }
-  if (checkOnly) return;
   if (replace)
     for (const folder of ["app/data", "public/data"])
       rmSync(dashboardDataPath(folder), { recursive: true, force: true });

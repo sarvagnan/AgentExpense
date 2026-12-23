@@ -84,6 +84,7 @@ BUILD_INPUTS = (
     "core/Cargo.toml",
     "core/agentexpense-core/Cargo.toml",
     "core/agentexpense-store/Cargo.toml",
+    "core/agentexpense-dashboard/Cargo.toml",
     "core/agentexpense-py/Cargo.toml",
 )
 COLLECT_SCRIPT = """from pathlib import Path

@@ -1,5 +1,6 @@
-"""Shared dashboard output location and private source-ledger provenance."""
+"""Shared dashboard output location, its day and private source-ledger provenance."""
 
+from datetime import date
 import json
 import os
 import secrets
@@ -15,6 +16,12 @@ def dashboard_data_root(application=APPLICATION_ROOT):
         if configured
         else application / "review-dashboard"
     )
+
+
+def local_today():
+    """The day dashboard data is built for: DASHBOARD_TODAY in tests, else the local date."""
+    pinned = os.environ.get("DASHBOARD_TODAY")
+    return (date.fromisoformat(pinned) if pinned else date.today()).isoformat()
 
 
 def public_data(output):
@@ -48,8 +55,10 @@ def write_source(output, ledger):
     stamp.parent.mkdir(parents=True, exist_ok=True)
     temporary = stamp.with_name(f".source-ledger.{secrets.token_hex(8)}.tmp")
     try:
+        stated = dict(format=1, ledger=str(ledger.resolve()))
         temporary.write_text(
-            json.dumps(dict(format=1, ledger=str(ledger.resolve()))) + "\n"
+            json.dumps(stated, ensure_ascii=False, separators=(",", ":")) + "\n",
+            encoding="utf-8",
         )
         if stamp.exists():
             temporary.chmod(stat.S_IMODE(stamp.stat().st_mode))

@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "note": "fictional"
+  },
+  "entries": [
+    {
+      "id": "a",
+      "date": "2026-06-09",
+      "entryId": "000000000000000e",
+      "litres": 8.5,
+      "tripKm": 240.0
+    },
+    {
+      "id": "b",
+      "date": "2026-06-10",
+      "ledgerStatus": "Unlinked",
+      "litres": 4,
+      "currency": "EUR"
+    }
+  ]
+}

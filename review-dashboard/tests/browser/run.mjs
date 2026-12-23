@@ -208,7 +208,7 @@ async function staging(persona) {
     BROWSER_PERSONA: persona,
   };
   await run(python, [join(app, "scripts/ledger/generate_ledger.py")], { cwd: app, env });
-  await run("npm", ["--prefix", "review-dashboard", "run", "data"], {
+  await run(python, [join(app, "scripts/ledger/build_dashboard_data.py")], {
     cwd: app,
     env,
     log: join(root, "data.log"),

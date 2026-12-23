@@ -1,5 +1,5 @@
 // Monetary arithmetic always names a currency. Maps never imply an exchange rate.
-export const roundMoney = (value) => Number(value.toFixed(2));
+const roundMoney = (value) => Number(value.toFixed(2));
 export function sumCurrencies(rows, value = (row) => row.amount, currency = (row) => row.currency) {
   const sums = {};
   for (const row of rows) {
@@ -13,10 +13,6 @@ export function sumCurrencies(rows, value = (row) => row.amount, currency = (row
 }
 export const pointsOnly = (transaction) =>
   transaction.postings.every((posting) => posting.points && !posting.costCurrency);
-const fundingCurrency = (posting, accounts) =>
-  (posting?.points && posting.costCurrency) ||
-  accounts[posting?.account]?.currency ||
-  posting?.currency;
 const fundingSide = (posting, accounts) =>
   !["investment", "person"].includes(accounts[posting.account]?.kind) &&
   (!posting.points || posting.costCurrency);
@@ -43,53 +39,6 @@ export function postingValue(posting, currency) {
   if (posting.currency === currency) return posting.amount;
   if (posting.costCurrency === currency && posting.cost !== undefined) return posting.cost;
   throw new Error(`Missing ${currency} cost for ${posting.account} (${posting.currency})`);
-}
-export function transactionCurrency(transaction, accounts, fallback) {
-  const payment = paymentPosting(transaction, accounts);
-  return fundingCurrency(payment, accounts) || fallback;
-}
-
-// Split only independently funded expense/income sides. Each original posting belongs
-// to exactly one row, so account balances never count a posting twice.
-export function fundedTransactions(transaction, accounts) {
-  if (!transaction.postings.some((posting) => /^(Expenses|Income):/.test(posting.account)))
-    return [transaction];
-  const funding = transaction.postings.filter(
-    (posting) => !/^(Expenses|Income):/.test(posting.account) && fundingSide(posting, accounts),
-  );
-  const expenses = transaction.postings.filter(
-    (posting) => !posting.points && posting.account.startsWith("Expenses:"),
-  );
-  const refund = expenses.length && expenses.every((posting) => posting.amount <= 0);
-  const direction = expenses.length && !refund ? -1 : 1;
-  const currencies = [
-    ...new Set(
-      funding
-        .filter((posting) => Math.sign(posting.amount) === direction)
-        .map((posting) => fundingCurrency(posting, accounts)),
-    ),
-  ].sort();
-  if (currencies.length < 2) return [transaction];
-  const groups = new Map(currencies.map((currency) => [currency, []]));
-  for (const posting of transaction.postings) {
-    const currency =
-      posting.points && !posting.costCurrency
-        ? currencies[0]
-        : groups.has(posting.costCurrency)
-          ? posting.costCurrency
-          : posting.currency;
-    if (!groups.has(currency))
-      throw new Error(
-        `Cannot determine funding currency for ${transaction.id}: ${posting.account}`,
-      );
-    groups.get(currency).push(posting);
-  }
-  return currencies.map((currency) => ({
-    ...transaction,
-    id: `${transaction.id}-${currency}`,
-    storeId: transaction.id,
-    postings: groups.get(currency),
-  }));
 }
 
 // Allocate foreign expenses using the actual net charge. Rounded posting costs

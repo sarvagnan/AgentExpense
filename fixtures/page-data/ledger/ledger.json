@@ -1,0 +1,17 @@
+{
+  "format": 2,
+  "id": "00000000-0000-4000-8000-000000000042",
+  "name": "Fictional page data",
+  "defaultCurrency": "USD",
+  "locale": "en-US",
+  "modules": {
+    "investments": {
+      "prices": null
+    }
+  },
+  "extensions": {
+    "fuel": {
+      "ask": true
+    }
+  }
+}

@@ -2,11 +2,12 @@ import "./test-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { cp, readFile, writeFile, rm } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { disposableDashboard, sourceApplication, createTestServer } from "./test-isolation.mjs";
+import { createTestServer, sourceApplication, temporaryDirectory } from "./test-isolation.mjs";
+import { buildData } from "./build-data.mjs";
 import { today, calendarMonths } from "../scripts/date-time.mjs";
 import * as store from "./store-fixtures.mjs";
 
@@ -27,18 +28,10 @@ test("today is a local date, pinnable and validated in both local zones", () => 
 });
 
 for (const persona of ["asha", "jordan", "sam", "empty"])
-  test(`${persona}: first and mid-month builds include an empty current month and recorded-only currency averages`, async (t) => {
-    const copy = await disposableDashboard();
-    t.after(() => rm(copy.application, { recursive: true, force: true }));
-    const root = join(copy.application, "ledger");
+  test(`${persona}: first and mid-month builds include an empty current month and recorded-only currency averages`, async () => {
+    const root = join(await temporaryDirectory("current-month-"), "ledger");
     await cp(join(sourceApplication, "fixtures/ledgers", persona), root, { recursive: true });
-    const build = async (date) => {
-      execFileSync(process.execPath, [join(copy.dash, "scripts/build-dashboard-data.mjs")], {
-        env: { ...copy.env, LEDGER_DIR: root, DASHBOARD_TODAY: date },
-        stdio: "pipe",
-      });
-      return JSON.parse(await readFile(join(copy.dash, "app/data/dashboard.json"), "utf8"));
-    };
+    const build = async (day) => (await buildData(root, { today: day })).dashboard;
     let first;
     for (const date of ["2026-11-01", "2026-11-15", "2026-10-31"]) {
       const data = await build(date),
@@ -143,14 +136,9 @@ for (const persona of ["asha", "jordan", "sam", "empty"])
   });
 
 test("Forecast renders one final variable row per currency with whole-month and remaining-days labels", async () => {
-  const copy = await disposableDashboard();
-  const root = join(copy.application, "ledger");
-  await cp(join(sourceApplication, "fixtures/ledgers/sam"), root, { recursive: true });
-  execFileSync(process.execPath, [join(copy.dash, "scripts/build-dashboard-data.mjs")], {
-    env: { ...copy.env, LEDGER_DIR: root, DASHBOARD_TODAY: "2026-11-15" },
-    stdio: "pipe",
+  const { dashboard: data } = await buildData(join(sourceApplication, "fixtures/ledgers/sam"), {
+    today: "2026-11-15",
   });
-  const data = JSON.parse(await readFile(join(copy.dash, "app/data/dashboard.json"), "utf8"));
   const server = await createTestServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: "custom",
@@ -190,6 +178,5 @@ test("Forecast renders one final variable row per currency with whole-month and 
       }
   } finally {
     await server.close();
-    await rm(copy.application, { recursive: true, force: true });
   }
 });

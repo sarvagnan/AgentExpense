@@ -345,7 +345,7 @@ const varyingIndexCache = new WeakMap();
  * Single-pass index of transactions eligible for varying recurring rules, bucketed by
  * linked rule ID and by (main expense account, payer account, currency) for unlinked history.
  */
-export function indexVaryingTransactions(transactions, accounts = EMPTY_ACCOUNTS) {
+function indexVaryingTransactions(transactions, accounts) {
   const points = pointsCodes(accounts);
   const byRule = new Map();
   const byPair = new Map();
@@ -421,11 +421,11 @@ function cachedVaryingIndex(transactions, accounts) {
   return index;
 }
 
-export function varyingPayments(rule, actual, accounts = EMPTY_ACCOUNTS, index) {
+function varyingPayments(rule, actual, accounts) {
   const main = mainPostings(rule, accounts)[0],
     pay = payer(rule, accounts),
     code = main.commodity || main.currency;
-  const idx = index || cachedVaryingIndex(actual, accounts);
+  const idx = cachedVaryingIndex(actual, accounts);
   const matches = [];
   const linked = idx.byRule.get(rule.id);
   if (linked) {
@@ -460,13 +460,14 @@ export function varyingPayments(rule, actual, accounts = EMPTY_ACCOUNTS, index) 
   );
   return matches.map((item) => item.entry);
 }
-export function varyingDetails(rule, actual, accounts = EMPTY_ACCOUNTS, precomputedPaid) {
-  const paid = precomputedPaid ?? varyingPayments(rule, actual, accounts);
-  const history = paid.slice(0, 12).map((e) => ({
-    id: e.id,
-    date: e.date,
-    amount: String(mainPostings(e, accounts)[0].amount),
-  }));
+export function varyingDetails(rule, actual, accounts = EMPTY_ACCOUNTS) {
+  const history = varyingPayments(rule, actual, accounts)
+    .slice(0, 12)
+    .map((e) => ({
+      id: e.id,
+      date: e.date,
+      amount: String(mainPostings(e, accounts)[0].amount),
+    }));
   const last = history.slice(0, 3).map((e) => Number(e.amount));
   return {
     history,

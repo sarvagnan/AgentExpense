@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { disposableDashboard, temporaryDirectory } from "./test-isolation.mjs";
-import { toTransaction } from "../scripts/expense-store.mjs";
+import { buildLedger } from "./build-data.mjs";
 import { balanceAccounts } from "../app/account-balances.ts";
-import { CURRENT_FORMAT } from "../scripts/ledger-manifest.mjs";
 import * as store from "./store-fixtures.mjs";
 
-// Builder arithmetic on foreign costs. Every store balances exactly (Node refuses one that doesn't, as
-// Python does), so a charge split over three lines carries total costs whose cents add up to the charge.
+// Builder arithmetic on foreign costs. Every store balances exactly, so a charge split over three lines carries total costs whose cents add up to the charge.
 const posting = (account, amount, commodity, cost) =>
   store.posting(
     account,
@@ -28,75 +22,31 @@ const purchase = (currency = "INR", sign = 1) => [
 ];
 const round = (value) => Number(value.toFixed(2));
 
-async function build(
-  t,
-  postings,
-  { accounts = {}, rules = [], status = "pending", extra = [] } = {},
-) {
-  const work = await temporaryDirectory("charged-amounts-");
-  t.after(() => rm(work, { recursive: true, force: true }));
-  const copy = await disposableDashboard(join(work, "copy")),
-    root = join(work, "ledger");
-  await mkdir(join(root, "data/expenses"), { recursive: true });
-  const write = (file, value) => writeFile(join(root, file), JSON.stringify(value));
-  await write(
-    "ledger.json",
-    store.manifest({
-      id: "00000000-0000-4000-8000-000000000006",
-      name: "Charged amount fixture",
-      locale: "en-IN",
-    }),
-  );
-  await write("data/accounts.json", {
-    commodities: [
-      ...new Set([
-        "INR",
-        "USD",
-        "GBP",
-        "EUR",
-        "CHF",
-        ...Object.values(accounts)
-          .map((meta) => meta.currency)
-          .filter(Boolean),
-      ]),
-    ],
-    accounts: store.accounts({
+const build = (postings, { accounts = {}, rules = [], extra = [] } = {}) =>
+  buildLedger({
+    locale: "en-IN",
+    accounts: {
       Pocket: { kind: "card", currency: "INR" },
       Friend: { kind: "person", currency: "INR" },
       "Expenses:Food": {},
       "Expenses:Software": {},
       "Expenses:Other": {},
       ...accounts,
-    }),
+    },
+    entries: [
+      store.entry({
+        id: "0000000000000001",
+        date: "2026-10-10",
+        status: "pending",
+        description: "Fictional multi-line purchase",
+        postings,
+      }),
+      ...extra,
+    ],
+    rules,
   });
-  await write("data/expenses/2026.json", [
-    store.entry({
-      id: "0000000000000001",
-      date: "2026-10-10",
-      status,
-      description: "Fictional multi-line purchase",
-      postings,
-    }),
-    ...extra,
-  ]);
-  await write("data/forecast.json", rules);
-  for (const script of [
-    "build-dashboard-data",
-    "build-review-data",
-    "build-add-patterns",
-    "check-dashboard-data",
-  ]) {
-    execFileSync(process.execPath, [join(copy.dash, "scripts", `${script}.mjs`)], {
-      env: { ...copy.env, LEDGER_DIR: root },
-      stdio: "pipe",
-    });
-  }
-  const read = async (name) =>
-    JSON.parse(await readFile(join(copy.dash, "app/data", `${name}.json`), "utf8"));
-  return { dashboard: await read("dashboard"), review: await read("pending-transactions") };
-}
 
-test("dashboard_money_totals_exclude_points", async (t) => {
+test("dashboard_money_totals_exclude_points", async () => {
   const account = "Assets:Points:Fern Rewards";
   const code = "FERNPTS";
   const accounts = {
@@ -108,7 +58,6 @@ test("dashboard_money_totals_exclude_points", async (t) => {
   const later = (id, day, postings) =>
     store.entry({ id, date: `2026-10-${day}`, status: "pending", postings });
   const { dashboard, review } = await build(
-    t,
     [posting("Expenses:Food", 10, "INR"), posting("Pocket", -10, "INR"), ...earning],
     {
       accounts,
@@ -146,7 +95,7 @@ test("dashboard_money_totals_exclude_points", async (t) => {
   assert.deepEqual(review.meta.pendingNetAmount, { INR: 135 });
   assert.deepEqual(review.meta.pendingAbsoluteAmount, { INR: 135 });
 
-  const only = await build(t, earning, { accounts });
+  const only = await build(earning, { accounts });
   assert.deepEqual(
     only.dashboard.months.map((row) => [row.currency, row.income]),
     [["", 0]],
@@ -173,25 +122,16 @@ function assertCharge(data, currency, charged) {
   assert.equal(data.review.meta.pendingAbsoluteAmount[currency], Math.abs(charged));
 }
 
-test("foreign multi-line charges and refunds retain the pre-currency builder amounts and Review sums", async (t) => {
+test("foreign multi-line charges and refunds keep the charged amount and Review sums", async () => {
   for (const sign of [1, -1]) {
-    const postings = purchase("INR", sign);
-    const normalized = toTransaction(
-      store.entry({ id: "0000000000000001", date: "2026-10-10", status: "pending", postings }),
-    );
-    assert.equal(
-      round(normalized.postings.slice(0, 3).reduce((sum, p) => sum + p.cost, 0)),
-      sign * 250,
-    );
-    // The old builder inferred one rate from the card amount, even with explicit costs.
-    const charged = sign * 250;
-    const oldRate = Math.abs(normalized.postings.at(-1).amount / (3 * sign));
-    assert.equal(round(3 * sign * oldRate), charged);
-    assertCharge(await build(t, postings), "INR", charged);
+    const data = await build(purchase("INR", sign));
+    const costs = data.dashboard.transactions[0].postings.slice(0, 3).map((row) => row.cost);
+    assert.equal(round(costs.reduce((sum, value) => sum + value, 0)), sign * 250);
+    assertCharge(data, "INR", sign * 250);
   }
 });
 
-test("charged amounts net all funding postings and same-currency non-expense allocations", async (t) => {
+test("charged amounts net all funding postings and same-currency non-expense allocations", async () => {
   const postings = purchase()
     .slice(0, 3)
     .concat([
@@ -201,13 +141,13 @@ test("charged amounts net all funding postings and same-currency non-expense all
       posting("Reserve", -135, "INR"),
     ]);
   assertCharge(
-    await build(t, postings, { accounts: { Reserve: { kind: "bank", currency: "INR" } } }),
+    await build(postings, { accounts: { Reserve: { kind: "bank", currency: "INR" } } }),
     "INR",
     252,
   );
 });
 
-test("separately funded currencies retain their own charge and allocations", async (t) => {
+test("separately funded currencies retain their own charge and allocations", async () => {
   const postings = [
     ...["Food", "Software", "Other"].map((category, index) =>
       posting(`Expenses:${category}`, 1, "USD", cost(["0.83", "0.83", "0.84"][index], "GBP")),
@@ -218,7 +158,7 @@ test("separately funded currencies retain their own charge and allocations", asy
     posting("Pocket", -2.5, "GBP"),
     posting("Travel", -3.01, "EUR"),
   ];
-  const data = await build(t, postings, {
+  const data = await build(postings, {
     accounts: {
       Pocket: { kind: "card", currency: "GBP" },
       Travel: { kind: "card", currency: "EUR" },
@@ -247,7 +187,7 @@ test("separately funded currencies retain their own charge and allocations", asy
   );
 });
 
-test("foreign forecast commitments and recurring shares allocate the actual charge", async (t) => {
+test("foreign forecast commitments and recurring shares allocate the actual charge", async () => {
   const rule = store.rule({
     id: "0000000000000002",
     date: "2026-11-01",
@@ -258,15 +198,15 @@ test("foreign forecast commitments and recurring shares allocate the actual char
       posting("Pocket", -166.67, "INR"),
     ],
   });
-  const data = await build(t, purchase(), { rules: [rule] });
+  const data = await build(purchase(), { rules: [rule] });
   assertCharge(data, "INR", 250);
   assert.equal(data.dashboard.months[0].recurring, 166.67);
   assert.equal(data.dashboard.forecast.months[0].committed, 166.67);
   assert.equal(data.dashboard.forecast.items[0].amount, 166.67);
 });
 
-test("a single-line USD subscription keeps the amount charged to its INR card", async (t) => {
-  const data = await build(t, [
+test("a single-line USD subscription keeps the amount charged to its INR card", async () => {
+  const data = await build([
     posting("Expenses:Software", 1, "USD", { amount: "90.00", commodity: "INR", per: "total" }),
     posting("Pocket", -90, "INR"),
   ]);

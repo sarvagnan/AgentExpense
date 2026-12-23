@@ -118,7 +118,7 @@ and the command to run.
 `extensions/fuel.json` has `litres` (journal tag `fuel-filled-litres`) and
 `trip-km` (`trip-km`), both `decimal` and `filled-by: agent`. Its screens stay in
 the application: the Fuel Log panel in Review, the Fuel Add pattern and its litres
-suggestions, the Help paragraph, `copy-fuel-log.mjs` (the ledger's
+suggestions, the Help paragraph, `fuel-log.json` in the dashboard data (the ledger's
 `data/fuel-log.json`), the fuel styles and the "confirmed from the fuel log"
 marking. They switch on when `ledger.json` lists `fuel`, and read the readings
 from `extensions.fuel`.

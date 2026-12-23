@@ -6,8 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build && node scripts/build-static-views.mjs",
-    "check:data": "node scripts/check-dashboard-data.mjs",
-    "data": "EXPENSES_BUILD_SNAPSHOT=1 node scripts/build-data.mjs",
+    "data": "uv run --locked --project server python ../scripts/ledger/build_dashboard_data.py",
     "start": "vite preview --host 127.0.0.1",
     "lint": "tsc --noEmit",
     "test": "python3 ../scripts/test_run.py node scripts/test-dashboard.mjs"

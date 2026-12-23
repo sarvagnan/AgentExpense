@@ -8,6 +8,7 @@ unfinished build on its next start.
 from __future__ import annotations
 
 from contextlib import suppress
+import functools
 import json
 import hashlib
 import logging
@@ -16,99 +17,30 @@ import re
 from pathlib import Path
 import secrets
 import shutil
-import subprocess
 import threading
 import time
 
-from dashboard_data import check_source, write_source
+import agentexpense_core
+from build_dashboard_data import build_data
+from dashboard_data import check_source, local_today, write_source
 from ledger_lock import ledger_lock
-from node_toolchain import node_environment
 from second_check import committed as current_commit
 
 _active = {}
 LOG = logging.getLogger(__name__)
-_REAL_WHICH = shutil.which
-_REAL_COPYFILE = shutil.copyfile
-_REAL_READ_BYTES = Path.read_bytes
-_REAL_CHECK_OUTPUT = subprocess.check_output
-_REAL_RUN = subprocess.run
-_BUILDER_CACHE_LOCK = threading.Lock()
-_BUILDER_CACHE = {}
-_RUNTIME_CACHE_LOCK = threading.Lock()
-_RUNTIME_CACHE = {}
-_RUNTIME_ENV_KEYS = (
-    "LC_ALL",
-    "LC_COLLATE",
-    "LC_CTYPE",
-    "LC_MESSAGES",
-    "LC_NUMERIC",
-    "LC_TIME",
-    "LANG",
-    "LANGUAGE",
-    "TZ",
-    "NODE_ICU_DATA",
-    "NODE_OPTIONS",
-)
-BUILDERS = (
-    "copy-fuel-log",
-    "build-dashboard-data",
-    "build-review-data",
-    "build-add-patterns",
-)
-AUDIT_DIR = "data/additions/"
-RUNTIME_REPORT = "dashboard-runtime "
 
 
-def rename_inputs(source, inputs, previous, changed, reuse):
-    """Prove the only changes are the name and appended hand-change audit rows."""
-    manifest = json.loads((source / "ledger.json").read_bytes())
-    manifest.pop("name", None)
-    signature = hashlib.sha256(json.dumps(manifest).encode()).hexdigest()
-    sizes = {
-        name: (source / name).stat().st_size
-        for name in inputs
-        if name.startswith(AUDIT_DIR)
-    }
-    current = dict(manifest=signature, audit_sizes=sizes)
-    if (
-        not isinstance(reuse, dict)
-        or "ledger.json" not in changed
-        or signature != reuse.get("manifest")
+@functools.cache
+def builder_identity(application):
+    """What a build depends on besides the ledger and the day. It is fixed while the server
+    runs: an update restarts it."""
+    digest = hashlib.sha256()
+    package = Path(agentexpense_core.__file__).parent
+    for path in sorted(
+        [*package.glob("*.so"), *(application / "schema").glob("*.json")]
     ):
-        return current, False
-    old_sizes = reuse.get("audit_sizes")
-    if not isinstance(old_sizes, dict):
-        return current, False
-    for name in changed - {"ledger.json"}:
-        if name not in sizes:
-            return current, False
-        raw = (source / name).read_bytes()
-        size = old_sizes.get(name) if name in previous else 0
-        if type(size) is not int or not 0 <= size <= len(raw):
-            return current, False
-        if (
-            name in previous
-            and hashlib.sha256(raw[:size]).hexdigest() != previous[name]
-        ):
-            return current, False
-        try:
-            if any(
-                json.loads(line).get("kind") != "change"
-                for line in raw[size:].split(b"\n")
-                if line
-            ):
-                return current, False
-        except (ValueError, AttributeError):
-            return current, False
-    return current, True
-
-
-def plain_output_digests(folder):
-    return {
-        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in folder.iterdir()
-        if not path.name.startswith(".")
-    }
+        digest.update(path.name.encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()
 
 
 def newer(wanted, revision):
@@ -146,150 +78,15 @@ class DataRefresh:
         self.runner = self.build
         self.on_publication = lambda: None
         self.warm_rules = lambda: None
-        self.inputs = {}
         self.provenance = {}
         self.force_version = self.satisfied_force = 0
-        from daily_refresh import local_today
-
         self.today = local_today
-        self.builder = None
-        self.runtime = None
         # The one desired request (revision, force version, day) and the request the queued
         # or running candidate serves. Every preparer and builder outcome is compared with `desired`.
         self.preparer = self.desired = self.scheduled = None
-        self._spawned = threading.Event()
-        self._spawned.set()
 
-    def builder_identity(self):
-        application = self.settings.application
-        files = []
-        folders = (
-            (application / "scripts", True),
-            (application / "review-dashboard/scripts", False),
-            (application / "schema", False),
-            (application / "extensions", False),
-        )
-        for folder, mjs_only in folders:
-            try:
-                with os.scandir(folder) as entries:
-                    for entry in entries:
-                        if mjs_only and not entry.name.endswith(".mjs"):
-                            continue
-                        try:
-                            info = entry.stat()
-                        except OSError:
-                            continue
-                        if not os.path.isfile(entry.path):
-                            continue
-                        path = Path(entry.path)
-                        files.append(
-                            (
-                                path,
-                                str(path.relative_to(application)),
-                                (
-                                    info.st_dev,
-                                    info.st_ino,
-                                    info.st_mtime_ns,
-                                    info.st_ctime_ns,
-                                    info.st_size,
-                                ),
-                            )
-                        )
-            except OSError:
-                continue
-        files.sort(key=lambda item: item[0])
-        cacheable = Path.read_bytes is _REAL_READ_BYTES
-        cache_key = (
-            str(application),
-            tuple((rel, stat_key) for _, rel, stat_key in files),
-        )
-        if cacheable:
-            with _BUILDER_CACHE_LOCK:
-                cached = _BUILDER_CACHE.get(cache_key)
-            if cached is not None:
-                return cached
-        digest = hashlib.sha256()
-        for path, rel, _ in files:
-            digest.update(rel.encode() + b"\0")
-            digest.update(path.read_bytes())
-        result = digest.hexdigest()
-        if cacheable:
-            with _BUILDER_CACHE_LOCK:
-                if len(_BUILDER_CACHE) >= 32:
-                    _BUILDER_CACHE.clear()
-                _BUILDER_CACHE[cache_key] = result
-        return result
-
-    def build_identity(self, env=None):
-        application = self.settings.application
-        if env is None:
-            env = node_environment(application)
-        cache_key = None
-        if (
-            subprocess.check_output is _REAL_CHECK_OUTPUT
-            and shutil.which is _REAL_WHICH
-        ):
-            node_bin = shutil.which("node", path=env.get("PATH"))
-            toolchain = application / "scripts/node-toolchain.mjs"
-            if node_bin:
-                try:
-                    node_lstat = os.lstat(node_bin)
-                    node_stat = os.stat(node_bin)
-                    tool_stat = os.stat(toolchain)
-                    cache_key = (
-                        node_bin,
-                        os.path.realpath(node_bin),
-                        (
-                            node_lstat.st_dev,
-                            node_lstat.st_ino,
-                            node_lstat.st_mtime_ns,
-                            node_lstat.st_ctime_ns,
-                            node_lstat.st_size,
-                        ),
-                        (
-                            node_stat.st_dev,
-                            node_stat.st_ino,
-                            node_stat.st_mtime_ns,
-                            node_stat.st_ctime_ns,
-                            node_stat.st_size,
-                        ),
-                        (
-                            tool_stat.st_dev,
-                            tool_stat.st_ino,
-                            tool_stat.st_mtime_ns,
-                            tool_stat.st_ctime_ns,
-                            tool_stat.st_size,
-                        ),
-                        tuple(env.get(k) for k in _RUNTIME_ENV_KEYS),
-                    )
-                except OSError:
-                    cache_key = None
-        if cache_key is not None:
-            with _RUNTIME_CACHE_LOCK:
-                cached_runtime = _RUNTIME_CACHE.get(cache_key)
-            if cached_runtime is not None:
-                return dict(
-                    builder=self.builder_identity(), runtime=dict(cached_runtime)
-                )
-        runtime = subprocess.check_output(
-            [
-                "node",
-                "--input-type=module",
-                "-e",
-                "import { nodeRuntime } from './scripts/node-toolchain.mjs'; console.log(JSON.stringify(nodeRuntime()))",
-            ],
-            cwd=application,
-            env=env,
-            text=True,
-            timeout=10,
-        )
-        parsed = json.loads(runtime)
-        if cache_key is not None:
-            with _RUNTIME_CACHE_LOCK:
-                if len(_RUNTIME_CACHE) >= 32:
-                    _RUNTIME_CACHE.clear()
-                _RUNTIME_CACHE[cache_key] = dict(parsed)
-        return dict(builder=self.builder_identity(), runtime=parsed)
+    def provenance_on(self, day):
+        return dict(builder=builder_identity(self.settings.application), day=day)
 
     def write(self):
         self.record.parent.mkdir(parents=True, exist_ok=True)
@@ -367,14 +164,6 @@ class DataRefresh:
             ):
                 self.generation, self.ready = generation, record.get("ready")
                 try:
-                    self.inputs = json.loads(
-                        (self.folder / generation / "inputs.json").read_text()
-                    )
-                except (OSError, ValueError):
-                    pass
-                if not isinstance(self.inputs, dict):
-                    self.inputs = {}
-                try:
                     self.provenance = json.loads(
                         (self.folder / generation / "provenance.json").read_text()
                     )
@@ -398,10 +187,8 @@ class DataRefresh:
             # repository history. A write still requires the normal jj gate.
             self.stale = False
             return
-        provenance = dict(self.build_identity(), day=self.today())
+        provenance = self.provenance_on(self.today())
         with self.condition:
-            self.builder = provenance["builder"]
-            self.runtime = provenance["runtime"]
             self.wanted = identity
         self.stale = (
             self.ready != identity
@@ -418,7 +205,6 @@ class DataRefresh:
     def close(self):
         with self.condition:
             self.closed = True
-            self._spawned.set()
             self.condition.notify_all()
             self.condition.wait_for(lambda: self.preparer is None, 130)
         if self.thread and self.thread.ident is not None:
@@ -429,18 +215,11 @@ class DataRefresh:
     def snapshot(self, *, force=False, day=None):
         """A candidate from committed inputs, pinned to one store revision."""
         check_source(self.settings.dashboard_data, self.root)
-        builder = self.builder_identity()
+        provenance = self.provenance_on(day or self.today())
         with self.condition:
-            self.builder = builder
-            # The launch checks the runtime again. Staging can run under the ledger lock.
-            provenance = dict(
-                builder=builder, runtime=self.runtime, day=day or self.today()
-            )
-            previous_generation, previous_inputs = self.generation, dict(self.inputs)
             if force:
                 self.force_version += 1
             force_version = self.force_version
-            full = force_version > self.satisfied_force or provenance != self.provenance
         identity = secrets.token_hex(16)
         work = self.folder / identity
         # Raw financial documents belong to the ledger, even when the generated
@@ -457,86 +236,13 @@ class DataRefresh:
             shutil.rmtree(source, ignore_errors=True)
             shutil.rmtree(work, ignore_errors=True)
             raise
-        inputs = {
-            str(path.relative_to(source)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in source.rglob("*")
-            if path.is_file()
-        }
-        changed = {
-            name
-            for name in inputs.keys() | previous_inputs.keys()
-            if inputs.get(name) != previous_inputs.get(name)
-        }
-        builders = list(BUILDERS)
-        rename_only = False
-        reuse = {}
-        carried = work / "app/data"
-        previous = self.folder / previous_generation if previous_generation else None
-        if (
-            previous
-            and previous_inputs
-            and not full
-            and (previous / "app/data").is_dir()
-        ):
-            shutil.copytree(
-                previous / "app/data", carried, ignore=shutil.ignore_patterns(".*")
-            )
-            try:
-                reuse = json.loads((previous / "rename-inputs.json").read_bytes())
-            except (OSError, ValueError):
-                pass
-            common = any(
-                name == "ledger.json"
-                or name.startswith(("extensions/", "@extensions/", "data/expenses/"))
-                or name == "data/accounts.json"
-                for name in changed
-            )
-            builders = []
-            if common or "data/fuel-log.json" in changed:
-                builders.append("copy-fuel-log")
-            if common or any(
-                name in ("data/forecast.json", "data/card-statements.json")
-                or name.startswith("data/prices/")
-                for name in changed
-            ):
-                builders.append("build-dashboard-data")
-            if common:
-                builders.append("build-review-data")
-            if common or any(
-                name in ("data/forecast.json", "data/recurring-settings.json")
-                or name.startswith("data/additions/")
-                for name in changed
-            ):
-                builders.append("build-add-patterns")
-        reusable, rename_only = rename_inputs(
-            source, inputs, previous_inputs, changed, reuse
-        )
-        if rename_only:
-            try:
-                expected = reuse.get("outputs")
-                rename_only = (
-                    bool(expected) and plain_output_digests(carried) == expected
-                )
-            except OSError:
-                rename_only = False
-            if rename_only:
-                builders = []
-            else:
-                shutil.rmtree(carried)
-                builders = list(BUILDERS)
-        (work / "inputs.json").write_text(json.dumps(inputs))
         return dict(
             id=identity,
             work=work,
             source=source,
-            inputs=inputs,
-            builders=builders,
             provenance=provenance,
             force_version=force_version,
-            full=full,
             revision=revision,
-            rename_only=rename_only,
-            rename_inputs=reusable,
         )
 
     def request(self, revision, *, force=False, day=None):
@@ -568,7 +274,6 @@ class DataRefresh:
                 )
                 self.safe_write()
                 if self.preparer is None:
-                    self._spawned.clear()
                     self.preparer = threading.Thread(
                         target=self.prepare_requests,
                         name="dashboard-request",
@@ -578,7 +283,6 @@ class DataRefresh:
                         self.preparer.start()
                     except Exception as exc:
                         self.preparer, self.error = None, str(exc)
-                        self._spawned.set()
                         self.safe_write()
                         LOG.warning("Dashboard data request deferred", exc_info=True)
         finally:
@@ -594,10 +298,6 @@ class DataRefresh:
                 self.preparer, self.error, self.stale = None, str(exc), True
                 self.safe_write()
             LOG.warning("Dashboard data request stopped", exc_info=True)
-        finally:
-            with self.condition:
-                if not self.running:
-                    self._spawned.set()
 
     def serve_requests(self):
         while True:
@@ -659,13 +359,6 @@ class DataRefresh:
         shutil.rmtree(candidate["work"], ignore_errors=True)
         self.cleanup(candidate)
 
-    def wait_before_warm(self, timeout=0.5):
-        """Let the dashboard builder spawn Node before CPU-bound rules warmup competes for the GIL."""
-        with self.condition:
-            if self.closed or self.runner != self.build:
-                return
-        self._spawned.wait(timeout)
-
     def safe_write(self):
         """Background status I/O cannot strand the worker or undo a saved receipt."""
         try:
@@ -679,8 +372,6 @@ class DataRefresh:
         if self.running or self.closed or not self.pending:
             return
         self.running = True
-        if self.runner == self.build:
-            self._spawned.clear()
         self.thread = threading.Thread(
             target=self.loop, name="dashboard-data", daemon=True
         )
@@ -689,7 +380,6 @@ class DataRefresh:
         except Exception as exc:
             candidate, self.pending = self.pending, None
             self.running = False
-            self._spawned.set()
             self.error, self.stale = str(exc), True
             self.safe_write()
             self.discard(candidate)
@@ -744,106 +434,12 @@ class DataRefresh:
             return
 
     def build(self, candidate):
-        env = node_environment(self.settings.application)
-        env.update(
-            LEDGER_DIR=str(candidate["source"]),
-            DASHBOARD_DATA_DIR=str(candidate["work"]),
-            EXPENSES_PINNED_EXTENSIONS="1",
-            EXPENSES_BUILD_SNAPSHOT="1",
-            EXPENSES_DATA_REPORT_RUNTIME="1",
+        build_data(
+            candidate["source"],
+            candidate["work"],
+            candidate["provenance"]["day"],
+            self.settings.application,
         )
-        identity = self.build_identity(env)
-        with self.condition:
-            self.runtime = identity["runtime"]
-        provenance = candidate["provenance"]
-        if identity != {key: provenance.get(key) for key in identity}:
-            # A waiting candidate may have carried files from a different builder.
-            carried = candidate["work"] / "app/data"
-            if carried.is_dir():
-                shutil.rmtree(carried)
-            provenance.update(identity)
-            candidate.update(builders=list(BUILDERS), rename_only=False)
-        env.update(
-            EXPENSES_DATA_RENAME_ONLY="1" if candidate.get("rename_only") else "0",
-            EXPENSES_DATA_BUILDERS=json.dumps(candidate["builders"]),
-        )
-
-        def run_build():
-            command = ["node", "review-dashboard/scripts/build-data.mjs"]
-            if subprocess.run is _REAL_RUN:
-                proc = subprocess.Popen(
-                    command,
-                    cwd=self.settings.application,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                self._spawned.set()
-                try:
-                    stdout, stderr = proc.communicate(timeout=120)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.communicate()
-                    raise
-                completed = subprocess.CompletedProcess(
-                    command, proc.returncode, stdout, stderr
-                )
-            else:
-                self._spawned.set()
-                completed = subprocess.run(
-                    command,
-                    cwd=self.settings.application,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-            report = next(
-                (
-                    line.removeprefix(RUNTIME_REPORT)
-                    for line in completed.stdout.splitlines()
-                    if line.startswith(RUNTIME_REPORT)
-                ),
-                None,
-            )
-            if report is None:
-                if not completed.returncode:
-                    raise RuntimeError(
-                        "Dashboard builder did not report its Node runtime"
-                    )
-            elif json.loads(report) != identity["runtime"]:
-                raise RuntimeError(
-                    "Dashboard Node runtime changed between preflight and build"
-                )
-            return completed
-
-        completed = run_build()
-        if completed.returncode and candidate.get("rename_only"):
-            reason = re.search(
-                r"^\w*Error(?: \[[^\n]+\])?:[^\n]*", completed.stderr, re.MULTILINE
-            )
-            LOG.warning(
-                "Dashboard rename build failed; rerunning all builders (%s)",
-                reason[0] if reason else f"Node exit {completed.returncode}",
-            )
-            env.update(
-                EXPENSES_DATA_RENAME_ONLY="0",
-                EXPENSES_DATA_BUILDERS=json.dumps(BUILDERS),
-            )
-            completed = run_build()
-        if completed.returncode:
-            raise RuntimeError((completed.stdout + completed.stderr)[-3000:])
-        if identity["builder"] != self.builder_identity():
-            raise RuntimeError("Dashboard builder files changed during the build")
-        # A full derivation or a proved rename establishes the next reuse baseline.
-        baseline = candidate.get("rename_inputs")
-        if baseline and (
-            candidate.get("rename_only") or tuple(candidate["builders"]) == BUILDERS
-        ):
-            work = candidate["work"]
-            baseline = dict(baseline, outputs=plain_output_digests(work / "app/data"))
-            (work / "rename-inputs.json").write_text(json.dumps(baseline))
 
     def loop(self):
         try:
@@ -856,7 +452,6 @@ class DataRefresh:
         finally:
             with self.condition:
                 self.running = False
-                self._spawned.set()
                 self.condition.notify_all()
                 # An activation racing the previous thread's exit must not be
                 # lost. An unreceipted pending candidate remains paused.
@@ -892,10 +487,8 @@ class DataRefresh:
                             )
                         self.ready = candidate["commit"]
                         self.generation = candidate["id"]
-                        self.inputs = candidate["inputs"]
                         self.provenance = candidate["provenance"]
-                        if candidate["full"]:
-                            self.satisfied_force = candidate["force_version"]
+                        self.satisfied_force = candidate["force_version"]
                         self.error = None
                         self.stale = False
                         self.build_seconds = time.perf_counter() - started

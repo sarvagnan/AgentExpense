@@ -13,7 +13,7 @@ from threading import RLock
 import agent_timeouts
 import audit
 from adapters.base import AdapterError
-from daily_refresh import local_today
+from dashboard_data import local_today
 from format3_store import RevisionMoved, at_latest
 from ledger_lock import ledger_lock
 from ledger_manifest import module_settings, read_manifest

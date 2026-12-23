@@ -12,8 +12,6 @@ import {
   balanceAccounts,
   valueSeries,
 } from "../app/account-balances.ts";
-import { toTransaction } from "../scripts/expense-store.mjs";
-import { entry, posting } from "./store-fixtures.mjs";
 const transaction = (id, date, sequence, amount, currency = "INR") => ({
   id,
   date,
@@ -58,17 +56,11 @@ test("running balances retain earlier history and stable same-day order; repeate
 });
 test("card liabilities and their activity use the entry date", () => {
   const purchase = {
-    ...toTransaction(
-      entry({
-        date: "2026-08-28",
-        description: "Printed date",
-        postings: [
-          posting("Expenses:Subscriptions:Test", "100.00"),
-          posting("Liabilities:Credit Cards:Rewards Card", "-100.00"),
-        ],
-      }),
-    ),
-    sequence: 0,
+    ...transaction("purchase", "2026-08-28", 0),
+    postings: [
+      { account: "Expenses:Subscriptions:Test", currency: "INR", amount: 100 },
+      { account: "Liabilities:Credit Cards:Rewards Card", currency: "INR", amount: -100 },
+    ],
   };
   assert.equal(balanceAccounts([purchase], "2026-08-27").length, 0);
   assert.equal(balanceAccounts([purchase], "2026-08-28")[0].balance, -100);

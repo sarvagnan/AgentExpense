@@ -39,8 +39,21 @@ pub fn load_with_documents(
 fn load_inner(
     root: &Path,
     application: &Path,
-    mut keep: impl FnMut(&str, &Value),
+    keep: impl FnMut(&str, &Value),
 ) -> Result<Snapshot, DocumentError> {
+    read_ledger(root, application, keep).map(Snapshot::new)
+}
+
+/// The validated documents alone, for a caller that needs no indexes.
+pub fn load_ledger(root: &Path, application: &Path) -> Result<Ledger, DocumentError> {
+    read_ledger(root, application, |_, _| {})
+}
+
+fn read_ledger(
+    root: &Path,
+    application: &Path,
+    mut keep: impl FnMut(&str, &Value),
+) -> Result<Ledger, DocumentError> {
     if !root.join(MANIFEST).exists() {
         return Err(DocumentError::new(
             MANIFEST,
@@ -101,7 +114,7 @@ fn load_inner(
         &Definitions::new(),
     )?;
     ledger.validate(&codes)?;
-    Ok(Snapshot::new(ledger))
+    Ok(ledger)
 }
 
 fn year_files(root: &Path) -> Result<Vec<String>, DocumentError> {
@@ -148,7 +161,13 @@ fn load_extensions(
                     )),
                 ));
             }
-            application.join(&path)
+            // Staged dashboard inputs carry the definition the store has saved.
+            let saved = root.join(format!("@{path}"));
+            if saved.is_file() {
+                saved
+            } else {
+                application.join(&path)
+            }
         } else {
             own
         };

@@ -159,8 +159,7 @@ check:
 format:
 	$(LEDGER_PYTHON) scripts/ledger/store.py --format
 
-dashboard-inside: node-modules verify test-migrations
-	npm --prefix review-dashboard run data
+dashboard-inside: node-modules verify test-migrations dashboard-data
 	npm --prefix review-dashboard run build
 
 # The installation's dashboard data and frontend build, without development tests.
@@ -169,16 +168,13 @@ build-frontend: node-modules
 	npm --prefix review-dashboard run build
 	@python3 scripts/check_version.py --frontend
 
-ifeq ($(FORMAT3),1)
 dashboard-data:
-	@echo "Format 3: the server builds dashboard data from the store."
+	$(LEDGER_PYTHON) scripts/ledger/build_dashboard_data.py
 
+ifeq ($(FORMAT3),1)
 build-dashboard:
 	@LEDGER_DIR="$(LEDGER_DIR)" $(LEDGER_PYTHON) scripts/ledger/format3_dashboard.py
 else
-dashboard-data: node-modules
-	npm --prefix review-dashboard run data
-
 build-dashboard: dashboard-data
 	$(MAKE) --no-print-directory build-frontend
 endif

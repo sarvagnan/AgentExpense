@@ -688,7 +688,7 @@ compact payments for the page's chosen-period disclosure. Suggestion dismissal
 uses a removed-rule suppression record, recomputed from current evidence under
 the normal checked operation; no caller-supplied postings are trusted.
 
-Data refresh and `/data/` use the `DASHBOARD_DATA_DIR` captured at server startup (default `review-dashboard/`). Refresh selects the installed `.node-version` through fnm, disables npm update notifications, and reports provenance refusal as a refresh failure. It preserves the existing output. The private source stamp is never served. The daily check uses this same output root and provenance. The service installer writes the resolved Node binary directory into its PATH.
+Data refresh and `/data/` use the `DASHBOARD_DATA_DIR` captured at server startup (default `review-dashboard/`). Refresh builds in the server's process and reports provenance refusal as a refresh failure. It preserves the existing output. The private source stamp is never served. The daily check uses this same output root and provenance. The service installer writes the resolved Node binary directory into its PATH for the agent CLIs.
 
 
 ### Varying recurring rules and bills (6f B)
