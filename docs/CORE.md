@@ -158,7 +158,8 @@ Git remote with the release tags. Install or cache the locked dependencies
 before going offline.
 
 The server cannot open a ledger without a wheel. A failed update restores
-the prior native installation from disk. On a development checkout, use
+the prior native installation from disk. `make install` gets the release's dashboard
+page the same way; see [RELEASING.md](RELEASING.md#the-dashboard-page). On a development checkout, use
 `make core` to select the development wheel.
 
 ## Save checks

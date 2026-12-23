@@ -35,6 +35,7 @@ make demo          # optional local dashboard with fictional data, Ctrl-C to sto
 `make install` uses uv to set up the pinned server Python and installs the
 locked dependencies. On a published release it also downloads and verifies
 the [native ledger engine](docs/CORE.md#release-wheels) for the host.
+It downloads the release's built dashboard page (`agentexpense-page-….zip`) the same way.
 The two `.whl` files on the release page are Python packages containing the
 compiled Rust engine. One runs on Apple Silicon Macs (macOS 11 or later),
 the other on Linux x86-64 (glibc 2.28 or later). The installer chooses the

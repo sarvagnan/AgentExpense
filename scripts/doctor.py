@@ -371,6 +371,8 @@ def check_ledger(application, environ):
 
 
 def check_npm_packages(application):
+    if check_version.shipped_page(application):
+        return Row("npm packages", OK, "not needed: this release ships its page")
     different = dependencies.npm_differences(application)
     fix = "npm --prefix review-dashboard ci"
     if different is None:

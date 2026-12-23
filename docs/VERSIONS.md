@@ -107,7 +107,7 @@ Exported Review files carry `reviewVersion` 2. Import accepts that version.
 | Tool | Requirement | Why |
 | --- | --- | --- |
 | Node | the version in `.node-version`, through fnm | One tested runtime for builds, tests and the agent CLIs; without fnm, Node on `PATH` is used with a warning. `engines.node` in `package.json` must include it. |
-| npm | ships with that Node | Installs the locked dashboard and agent CLI packages. |
+| npm | ships with that Node | Installs the locked packages that build the dashboard in a development checkout, and the agent CLI packages. |
 | System `python3` | 3.11 or newer | Standard-library launchers such as `make doctor`, `make install` and `make update`. |
 | Server Python | the minor in `review-dashboard/server/.python-version` and minimum in `pyproject.toml` | Server, ledger tools and their tests. `make install` can download it through uv. Python and uv pins are tested together by the [weekly upgrade check](RELEASING.md#continuous-integration). |
 | uv | a recent release that can provide the pinned Python or use an installed interpreter | Runs the server environment from `uv.lock`. `make doctor` warns when uv offers no stable download and the pinned interpreter is absent. |

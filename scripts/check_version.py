@@ -1,4 +1,4 @@
-"""Check the application version and the Node and server Python pins.
+"""Check the application version and the Node and server Python pins, and tell a release checkout.
 
 Standard library only, so `make doctor` can use it before dependencies exist.
 """
@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 APPLICATION = Path(__file__).resolve().parents[1]
@@ -27,6 +28,41 @@ def read_version(application=APPLICATION):
     if not SEMVER.fullmatch(value):
         raise ValueError(f"VERSION is not a semantic version: {value!r}")
     return value
+
+
+def git(application, *args):
+    try:
+        result = subprocess.run(
+            ["git", *args], cwd=application, capture_output=True, text=True
+        )
+    except OSError:
+        return ""
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def release_checkout(application=APPLICATION):
+    """(version, tag, commit) when HEAD is the release tag of VERSION, else None."""
+    try:
+        version = read_version(application)
+    except (OSError, ValueError):
+        return None
+    tag = "v" + version
+    commit = git(application, "rev-parse", "--verify", "HEAD")
+    if not commit or commit != git(
+        application, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"
+    ):
+        return None
+    return version, tag, commit
+
+
+def shipped_page(application=APPLICATION):
+    """The release whose built page this checkout uses, or None where npm builds it.
+
+    A changed file under review-dashboard/ needs a build of its own."""
+    release = release_checkout(application)
+    if release and git(application, "status", "--porcelain", "--", "review-dashboard"):
+        return None
+    return release
 
 
 def frontend_problem(version, application=APPLICATION):

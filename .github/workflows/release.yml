@@ -1,4 +1,4 @@
-# Build and test both wheels before publishing the version's immutable release.
+# Build and test both wheels and the dashboard page before publishing the version's immutable release.
 name: Release
 
 on:
@@ -94,13 +94,42 @@ jobs:
           make test-core
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: core-wheel-${{ matrix.runner }}
+          name: release-wheel-${{ matrix.runner }}
           path: ${{ runner.temp }}/wheels/*.whl
+          if-no-files-found: error
+
+  page:
+    name: Dashboard page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Build the page with no ledger selected
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+          npm --prefix review-dashboard ci
+          npm --prefix review-dashboard run build
+          python3 scripts/release_page.py pack "$RUNNER_TEMP/page"
+      - name: Install the packed page as an installation does
+        run: |
+          (cd "$RUNNER_TEMP/page" && sha256sum -- *.zip > SHA256SUMS)
+          rm -r review-dashboard/dist
+          RELEASE_PAGE="$(ls "$RUNNER_TEMP"/page/*.zip)" UV_OFFLINE=1 make build-frontend
+          test -f review-dashboard/dist/.release-page
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-page
+          path: ${{ runner.temp }}/page/*.zip
           if-no-files-found: error
 
   release:
     name: Publish ${{ github.ref_name }}
-    needs: wheels
+    needs: [wheels, page]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -138,18 +167,18 @@ jobs:
         run: uv run --no-sync --project review-dashboard/server python scripts/releases.py notes "$VERSION_NUMBER" > "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: core-wheel-*
-          path: ${{ runner.temp }}/wheels
+          pattern: release-*
+          path: ${{ runner.temp }}/assets
           merge-multiple: true
-      - name: Publish the GitHub release with both wheels
+      - name: Publish the GitHub release with both wheels and the page
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=()
           case "$VERSION_NUMBER" in *-*) flags+=(--prerelease) ;; esac
-          cd "$RUNNER_TEMP/wheels"
-          set -- *.whl
-          test "$#" -eq 2
+          cd "$RUNNER_TEMP/assets"
+          set -- *.whl *.zip
+          test "$#" -eq 3
           sha256sum -- "$@" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "AgentExpense $VERSION_NUMBER" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" "$@" SHA256SUMS

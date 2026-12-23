@@ -37,8 +37,7 @@ ledger writer, without an audit line. Prices changed during the download take
 precedence, and a refused merge changes nothing. The save's key is the download, so a
 rerun of the same download after a stop finds the saved change and reports no new
 prices. The running server refreshes the affected dashboard data when it sees the new
-revision. For a static dashboard, run `make build-dashboard` from the application root
-with the same ledger selected after the scheduled job.
+revision.
 
 For an initial dated fetch, use an explicit date range.
 

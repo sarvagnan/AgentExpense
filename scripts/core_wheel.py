@@ -1,4 +1,6 @@
-"""Install an optional release wheel without adding packages to uv.lock."""
+"""Install the release's Rust wheel without adding packages to uv.lock.
+
+Also finds, downloads and checks release assets for release_page.py."""
 
 from __future__ import annotations
 
@@ -13,9 +15,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from check_version import read_version, wheel_version
+from check_version import git, release_checkout, wheel_version
 from local_settings import read_local, update_settings
 
 APPLICATION = Path(__file__).resolve().parents[1]
@@ -27,13 +30,6 @@ PLATFORMS = {
     ("Darwin", "arm64"): "macosx_11_0_arm64",
 }
 SUMS = "SHA256SUMS"
-
-
-def git(application, *args):
-    result = subprocess.run(
-        ["git", *args], cwd=application, capture_output=True, text=True
-    )
-    return result.stdout.strip() if result.returncode == 0 else ""
 
 
 def wheel_name(version):
@@ -154,7 +150,8 @@ def expected_sum(manifest, name):
     return matches[0]
 
 
-def fetch_release(application, tag, commit, wheel, environ):
+def fetch_release(application, tag, commit, target, environ):
+    """Download one asset of the checked-out release, and SHA256SUMS beside it."""
     repo = github_repo(application, environ)
     api = f"https://api.github.com/repos/{repo}"
 
@@ -164,7 +161,15 @@ def fetch_release(application, tag, commit, wheel, environ):
         ) as response:
             return json.load(response)
 
-    release = metadata(f"/releases/tags/{tag}")
+    try:
+        release = metadata(f"/releases/tags/{tag}")
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        raise ValueError(
+            f"GitHub has no published release {tag}; it may still be building, and a "
+            "private repository needs GH_TOKEN"
+        ) from exc
     if (
         release.get("immutable") is not True
         or release.get("tag_name") != tag
@@ -174,11 +179,11 @@ def fetch_release(application, tag, commit, wheel, environ):
     if metadata(f"/commits/{tag}").get("sha") != commit:
         raise ValueError(f"GitHub release {tag} points at a different commit")
     assets = {asset["name"]: asset for asset in release.get("assets", [])}
-    for path in (wheel.with_name(SUMS), wheel):
+    for path in (target.with_name(SUMS), target):
         asset = assets.get(path.name)
-        if not asset or not re.fullmatch(
-            "sha256:[0-9a-f]{64}", asset.get("digest") or ""
-        ):
+        if not asset:
+            raise ValueError(f"the GitHub release {tag} has no file {path.name}")
+        if not re.fullmatch("sha256:[0-9a-f]{64}", asset.get("digest") or ""):
             raise ValueError(f"{tag} has no published asset digest for {path.name}")
         download = (
             f"{api}/releases/assets/{int(asset['id'])}"
@@ -186,9 +191,31 @@ def fetch_release(application, tag, commit, wheel, environ):
             else f"https://github.com/{repo}/releases/download/{tag}/{path.name}"
         )
         with github_request(download, "application/octet-stream", environ) as response:
-            with path.open("wb") as target:
-                shutil.copyfileobj(response, target)
+            with path.open("wb") as file:
+                shutil.copyfileobj(response, file)
         verify(path, asset["digest"].removeprefix("sha256:"))
+
+
+def obtain(release, name, variable, folder, application, environ):
+    """A release asset in `folder`, checked against SHA256SUMS: downloaded, or copied from
+    the file that the environment variable names."""
+    _, tag, commit = release
+    asset = Path(folder) / name
+    manifest = asset.with_name(SUMS)
+    if local := environ.get(variable):
+        source = Path(local).expanduser()
+        if source.name != name:
+            raise ValueError(f"expected {name}, got {source.name}")
+        shutil.copy2(source.with_name(SUMS), manifest)
+        shutil.copy2(source, asset)
+    elif environ.get("UV_OFFLINE", "").lower() in ("1", "true", "yes"):
+        raise ValueError(
+            f"offline install needs {variable} and an adjacent trusted SHA256SUMS"
+        )
+    else:
+        fetch_release(application, tag, commit, asset, environ)
+    verify(asset, expected_sum(manifest, name))
+    return asset
 
 
 def probe(python, target, version, environ):
@@ -218,20 +245,16 @@ def install(application=APPLICATION, environ=None):
     if environ.get("AGENTEXPENSE_RESTORE_CORE") == "1":
         return
     try:
-        version = read_version(application)
-        tag = "v" + version
-        commit = git(application, "rev-parse", "--verify", "HEAD")
-        if not commit or commit != git(
-            application, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"
-        ):
+        release = release_checkout(application)
+        if not release:
             return
+        version = release[0]
         python = server_python(application)
         site = site_packages(application, environ)
         target = site / RELEASE
-        local_wheel = environ.get("CORE_WHEEL")
         # The installed release is already verified. Test that it still imports.
         if (
-            not local_wheel
+            not environ.get("CORE_WHEEL")
             and target.is_dir()
             and probe(python, target, version, environ)
         ):
@@ -241,21 +264,14 @@ def install(application=APPLICATION, environ=None):
         if target.exists():
             shutil.rmtree(target)
         with tempfile.TemporaryDirectory(prefix="core-wheel-", dir=site) as folder:
-            wheel = Path(folder) / wheel_name(version)
-            manifest = wheel.with_name(SUMS)
-            if local_wheel:
-                source = Path(local_wheel).expanduser()
-                if source.name != wheel.name:
-                    raise ValueError(f"expected {wheel.name}, got {source.name}")
-                shutil.copy2(source.with_name(SUMS), manifest)
-                shutil.copy2(source, wheel)
-            elif environ.get("UV_OFFLINE", "").lower() in ("1", "true", "yes"):
-                raise ValueError(
-                    "offline install needs CORE_WHEEL and an adjacent trusted SHA256SUMS"
-                )
-            else:
-                fetch_release(application, tag, commit, wheel, environ)
-            verify(wheel, expected_sum(manifest, wheel.name))
+            wheel = obtain(
+                release,
+                wheel_name(version),
+                "CORE_WHEEL",
+                folder,
+                application,
+                environ,
+            )
             staged = Path(folder) / RELEASE
             subprocess.run(
                 [

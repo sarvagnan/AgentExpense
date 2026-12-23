@@ -33,9 +33,11 @@ agree. Installations update between release tags with `make update`.
    repository run it with git, which is colocated), then push `main` and the tag.
    [GitHub immutable release documentation](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 8. The **Release** workflow builds and tests CPython stable ABI wheels for Linux x86_64
-   (manylinux with glibc 2.28+) and macOS arm64 (macOS 11+). It checks the tag, version
-   files and dated changelog section, then uploads both tested wheels and `SHA256SUMS`
-   to a draft, publishes it and checks that GitHub made the release immutable.
+   (manylinux with glibc 2.28+) and macOS arm64 (macOS 11+), and builds the dashboard
+   page once, with no ledger selected, as `agentexpense-page-X.Y.Z.zip`
+   (`scripts/release_page.py pack`). It checks the tag, version
+   files and dated changelog section, then uploads both tested wheels, the page and
+   `SHA256SUMS` to a draft, publishes it and checks that GitHub made the release immutable.
    The notes come from the version's changelog section.
 
 A pre-release is tagged `vX.Y.Z-rc.N` with the same steps; `make update` ignores it
@@ -78,14 +80,15 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    and never move a branch you keep;
 6. runs `make install` to bring the installed dependencies and the server Python
    interpreter in line with the release's lockfiles and interpreter pin, and to
-   install the verified Rust wheel for this release and platform;
+   install the release's verified Rust wheel and [page](#the-dashboard-page). It
+   installs no npm packages;
 7. runs the release's `make doctor`, then `make upgrade-ledger` for the selected ledger, which
    brings its database to the release's schema;
-8. runs `make update-checks` to check version agreement (`make check-version`),
-   rebuild the frontend and check its built version stamp against `VERSION`.
+8. runs `make update-checks` to check version agreement (`make check-version`)
+   and the page's version stamp against `VERSION`.
    With a ledger, it first runs `make verify-data` (journal generation, strict
    checks and the optional hledger check) and generates dashboard data. Otherwise
-   it prints a warning and builds the frontend without ledger data.
+   it prints a warning and checks the page without ledger data.
 9. restarts the server when `local.json` names a service, and waits until it stays up:
 
    ```json
@@ -98,17 +101,23 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
 
 If any step after checkout fails or you press Ctrl-C, `make update` rolls back.
 It returns the checkout to where it was (your branch, if you were on one), reinstalls that
-release's dependencies where they differ, restores the prior Rust installation from
-its local checkpoint, restores the ledger's checkpoint if nothing has saved since,
-rebuilds the previous frontend and, when a ledger is selected, its dashboard data, and
+release's dependencies where they differ, restores the prior Rust installation and
+page from their local checkpoint, restores the ledger's checkpoint if nothing has saved
+since, rebuilds the dashboard data when a ledger is selected, and
 restarts a configured service. It then prints
 the step that failed and each part it restored, or each part it couldn't.
+
+The updater that runs is the installed release's own, so a new release must keep working
+with it. To test that, build the previous release's wheel from its tag, then run
+`AGENTEXPENSE_UPDATE_FROM=vX.Y.Z AGENTEXPENSE_UPDATE_FROM_WHEEL=/path/to/its.whl make test-update`.
+Releases up to 0.3.17 ship no page: their updater builds their own page again with npm
+when it rolls back.
 
 `make doctor` warns if the installed frontend is unstamped or its version differs
 from the application's `VERSION`.
 
 The server needs the wheel. If it is unavailable or fails verification, retry `make install` once the GitHub release is published or use the
-local wheel method in [CORE.md](CORE.md#release-wheels). With a local Git remote that
+local wheel method in [CORE.md](CORE.md#release-wheels), with `RELEASE_PAGE` for the page. With a local Git remote that
 has the release tags and cached or installed dependencies, that method also works
 for an offline update.
 
@@ -139,6 +148,20 @@ or earlier with an activated format 3 ledger and a configured service:
 2. Remove the `service` setting from `local.json` for this run.
 3. Run `LEDGER_DIR=/path/to/ledger make update`.
 4. Put the original `local.json` back, then start the service.
+
+### The dashboard page
+
+A release checkout never builds its page. `make install` downloads
+`agentexpense-page-X.Y.Z.zip`, checks it as it checks [the wheel](CORE.md#release-wheels)
+and only then replaces `review-dashboard/dist`. If the file is missing or its checksum is
+wrong, `make install` stops and says so, and the page from before stays in place.
+To install a downloaded file instead, set `RELEASE_PAGE=/absolute/path/to/agentexpense-page-X.Y.Z.zip`
+and keep the release's `SHA256SUMS` beside it.
+
+Any other checkout, and a release checkout with changes under `review-dashboard/`,
+installs the npm packages and builds the page with `make build-frontend`. To build one at
+an unchanged release tag, run `npm --prefix review-dashboard ci` and
+`npm --prefix review-dashboard run build`.
 
 ### Going back by hand
 

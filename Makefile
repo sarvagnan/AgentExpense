@@ -2,8 +2,8 @@
 export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
-# These targets leave Node resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core snapshot,$(MAKECMDGOALS)))
+# These targets need no Node, or leave its resolution to the commands they call.
+ifneq ($(MAKECMDGOALS),$(filter doctor check-version install update update-checks upgrade-ledger check verify-data dashboard-data build-dashboard build-frontend core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core snapshot,$(MAKECMDGOALS)))
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -122,7 +122,7 @@ bench-core:
 node-modules:
 	@python3 scripts/dependencies.py npm
 
-# Locked dependencies and the matching optional wheel on a release checkout.
+# Locked dependencies; a release checkout gets its Rust wheel and built page instead of npm packages.
 install:
 	@python3 scripts/dependencies.py install
 
@@ -162,24 +162,24 @@ format:
 dashboard-inside: node-modules verify test-migrations dashboard-data
 	npm --prefix review-dashboard run build
 
-# The installation's dashboard data and frontend build, without development tests.
+# The installation's dashboard data and page, without development tests. A release checkout
+# uses the page its release ships; any other checkout builds it with npm (release_page.py).
 .PHONY: dashboard-data build-dashboard build-frontend update-checks update test-update
-build-frontend: node-modules
-	npm --prefix review-dashboard run build
+build-frontend:
+	@python3 scripts/release_page.py
 	@python3 scripts/check_version.py --frontend
 
 dashboard-data:
 	$(LEDGER_PYTHON) scripts/ledger/build_dashboard_data.py
 
 ifeq ($(FORMAT3),1)
-build-dashboard:
-	@LEDGER_DIR="$(LEDGER_DIR)" $(LEDGER_PYTHON) scripts/ledger/format3_dashboard.py
+build-dashboard: build-frontend
 else
 build-dashboard: dashboard-data
 	$(MAKE) --no-print-directory build-frontend
 endif
 
-# Verify a selected ledger before generating its data. Always rebuild the frontend.
+# Verify a selected ledger before generating its data. Always check the page.
 update-checks:
 	$(MAKE) --no-print-directory check-version
 	@default_ledger="$$(pwd -P)/ledger"; \
@@ -188,7 +188,7 @@ update-checks:
 	  $(MAKE) --no-print-directory verify-data LEDGER_DIR="$$ledger" && \
 	    $(MAKE) --no-print-directory build-dashboard LEDGER_DIR="$$ledger"; \
 	else \
-	  echo "WARNING: No ledger selected. Building the frontend without ledger data."; \
+	  echo "WARNING: No ledger selected. Checking the page without ledger data."; \
 	  $(MAKE) --no-print-directory build-frontend; \
 	fi
 
@@ -326,7 +326,7 @@ demo:
 	@uv run --locked --offline --directory review-dashboard/server python ../../scripts/setup/demo.py $(if $(PERSONA),--persona "$(PERSONA)") $(if $(PORT),--port "$(PORT)") $(if $(SMOKE),--smoke)
 
 # The server for the selected ledger on 127.0.0.1:$EXPENSES_PORT (default 8701), serving the
-# dashboard that make build-dashboard built under /expenses/ (the build's base path).
+# page that make install or make build-dashboard put under /expenses/ (the build's base path).
 # This machine's own writes are allowed unless EXPENSES_DEV=0; see docs/deploy/local.md.
 .PHONY: serve
 serve:

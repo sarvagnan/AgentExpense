@@ -2,8 +2,9 @@
 
 `python3 scripts/dependencies.py npm` runs `npm ci` when the installed packages differ
 from `review-dashboard/package-lock.json`; `uv` runs `uv sync --locked` when the server
-environment differs from `uv.lock`; `install` does both and installs the optional
-wheel on tagged releases. The comparisons read installed package versions.
+environment differs from `uv.lock`; `install` does both. On a release checkout it installs
+the release's Rust wheel and built page instead of the npm packages. The comparisons read
+installed package versions.
 Run it through make, which puts the project's Node first on PATH.
 Standard library only.
 """
@@ -16,7 +17,7 @@ import shutil
 import subprocess
 import sys
 
-from check_version import python_pin
+from check_version import python_pin, shipped_page
 
 APPLICATION = Path(__file__).resolve().parents[1]
 
@@ -125,16 +126,20 @@ def main(argv=None):
     if argv not in (["npm"], ["uv"], ["install"]):
         sys.exit("usage: dependencies.py npm|uv|install")
     try:
-        if argv[0] in ("npm", "install"):
+        if argv[0] == "npm" or argv[0] == "install" and not shipped_page():
             install_npm()
         if argv[0] in ("uv", "install"):
             install_python()
         if argv[0] == "install":
             import core_wheel
+            import release_page
 
             core_wheel.install()
+            release_page.install()
     except subprocess.CalledProcessError as exc:
         sys.exit(f"{exc.cmd[0]} failed with exit status {exc.returncode}.")
+    except ValueError as exc:
+        sys.exit(str(exc))
     return 0
 
 

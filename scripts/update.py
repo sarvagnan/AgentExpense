@@ -10,18 +10,18 @@
 4. Ask for confirmation unless --yes.
 5. Check out the release, detached at its tag (`jj new <tag>` in a jj-colocated clone,
    `git switch --detach <tag>` in a git clone), then reinstall dependencies that differ
-   from the release's lockfiles (`make install`).
+   from the release's lockfiles, and the release's Rust wheel and page (`make install`).
 6. `make doctor` for the release, then `make upgrade-ledger` for the selected ledger.
-7. `make update-checks`: version agreement and a verified frontend build, plus
+7. `make update-checks`: version agreement and the release's page, plus
    `make verify-data` and dashboard data generation when a ledger is selected.
 8. Lift the SQLite maintenance fence before restarting a configured server, then
    wait until it stays up before discarding the checkpoint.
 9. On any failure after checkout: return to the previous checkout, reinstall its
-   dependencies and native wheel, and restore the ledger if its revision permits.
-   Rebuild the frontend and restart the service when rollback leaves it safe to run.
+   dependencies, native wheel and page, and restore the ledger if its revision permits.
+   Restart the service when rollback leaves it safe to run.
 
 Git fetch reads the configured remote. Dependency installation can also fetch
-the release wheel and packages from their usual sources.
+the release's wheel and page, and packages from their usual sources.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ import check_version  # noqa: E402
 import local_settings  # noqa: E402
 import releases  # noqa: E402
 import core_wheel  # noqa: E402
+import release_page  # noqa: E402
 from ledger.ledger_lock import ledger_lock  # noqa: E402
 
 CUSTOMISATIONS = (
@@ -573,9 +574,10 @@ class Updater:
             wheel_checkpoint = Path(folder)
             try:
                 core_wheel.checkpoint(self.application, wheel_checkpoint, self.environ)
+                release_page.checkpoint(self.application, wheel_checkpoint)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise Refusal(
-                    f"Could not preserve the current Rust core installation ({exc})."
+                    f"Could not preserve the current Rust core and page ({exc})."
                 ) from exc
             return self.apply_release(
                 app, commit, ledger, service, current, target, remote, wheel_checkpoint
@@ -766,6 +768,13 @@ class Updater:
                         self.application, wheel_checkpoint, self.environ
                     ),
                 )
+                if (wheel_checkpoint / "dist").is_dir():
+                    attempt(
+                        f"dashboard page restored for {current}",
+                        lambda: release_page.restore(
+                            self.application, wheel_checkpoint
+                        ),
+                    )
             if ledger and not sqlite_moved:
                 attempt(
                     f"ledger restored to its checkpoint {checkpoint['commit'][:12]}",
@@ -782,7 +791,7 @@ class Updater:
                     (ledger.root / ".format3/update").unlink(missing_ok=True)
             else:
                 attempt(
-                    "frontend rebuilt",
+                    "dashboard page checked",
                     lambda: self.make("build-frontend", step="Rebuilding"),
                 )
             if service and not sqlite_moved and (not checkpoint or not problems):

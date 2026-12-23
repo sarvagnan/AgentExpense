@@ -46,13 +46,14 @@ Typical fixes, with the person's agreement since they download:
 
 ```sh
 fnm install "$(cat .node-version)"   # the pinned Node
-make install                         # dashboard and server packages and the pinned Python if needed
+make install                         # server packages, the pinned Python if needed, and the dashboard
 ```
 
 `make install` installs missing or changed packages from the lockfiles. uv uses
 `review-dashboard/server/.python-version` and can download that managed Python
 if needed during installation. On a release checkout it also installs the
-verified Rust wheel for macOS arm64 or Linux x86_64. See [release wheels](docs/CORE.md#release-wheels)
+verified Rust wheel for macOS arm64 or Linux x86_64 and the release's built dashboard page;
+any other checkout gets the npm packages that build the page. See [release wheels](docs/CORE.md#release-wheels)
 for the local wheel option. A new ledger keeps its data in SQLite and needs that
 wheel, or `make core` in a development checkout. Install missing tools (system Python,
 uv, and hledger if they want it) with the person's usual package manager. An

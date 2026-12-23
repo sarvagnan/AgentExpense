@@ -8,7 +8,8 @@ import { precompressFile, precompressPath } from "./precompress-dist.mjs";
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const ledger = ledgerRoot();
-const hasLedger = existsSync(ledger);
+// A SQLite ledger has no readable files here; the server builds its data.
+const hasLedger = existsSync(ledger) && !existsSync(path.join(ledger, "ledger.sqlite3"));
 if (hasLedger) guardDashboardData();
 // Vite does not copy the checkout's generated public data. Publish only the selected output.
 const assets = fileURLToPath(new URL("../public/", import.meta.url));

@@ -1,8 +1,8 @@
 """Try AgentExpense on a fictional ledger without setting anything up.
 
 `make demo [PERSONA=asha|jordan|sam|empty] [PORT=8790]` copies the application and
-a fixture ledger to a new folder under /tmp, builds the dashboard and a SQLite
-ledger there and starts the server on 127.0.0.1 with an offline fake agent: no model
+a fixture ledger to a new folder under /tmp, builds the dashboard (a release has it
+already) and a SQLite ledger there and starts the server on 127.0.0.1 with an offline fake agent: no model
 runs and nothing contacts the network. Ctrl-C stops the server and removes the
 folder. Your own ledger, dashboard build, local.json and agent sign-ins are never
 read or changed.
@@ -168,12 +168,15 @@ class Demo:
     def stage(self):
         sys.path.insert(0, str(APPLICATION / "scripts"))
         from dependencies import npm_differences
+        import release_page
 
-        if npm_differences(APPLICATION):
+        self.shipped = release_page.installed(APPLICATION)
+        differences = [] if self.shipped else npm_differences(APPLICATION)
+        if differences:
             raise RuntimeError(
                 "The dashboard packages differ from package-lock.json; run make install first."
             )
-        if npm_differences(APPLICATION) is None:
+        if differences is None:
             raise RuntimeError(
                 "The dashboard packages are not installed; run make install first."
             )
@@ -197,11 +200,16 @@ class Demo:
                 else shutil.copy2(source, self.dashboard / name)
             )
         # Installed packages are linked read-only; nothing is installed or downloaded.
-        modules = self.dashboard / "node_modules"
-        modules.mkdir()
-        for entry in (APPLICATION / "review-dashboard/node_modules").iterdir():
-            if not entry.name.startswith(".vite"):
-                (modules / entry.name).symlink_to(entry)
+        if self.shipped:
+            shutil.copytree(
+                APPLICATION / "review-dashboard/dist", self.dashboard / "dist"
+            )
+        else:
+            modules = self.dashboard / "node_modules"
+            modules.mkdir()
+            for entry in (APPLICATION / "review-dashboard/node_modules").iterdir():
+                if not entry.name.startswith(".vite"):
+                    (modules / entry.name).symlink_to(entry)
         shutil.copytree(FIXTURES / self.persona, self.ledger, ignore=ignore)
         (self.root / "tmp").mkdir()
         source = (
@@ -235,7 +243,10 @@ class Demo:
             [sys.executable, str(self.app / "scripts/ledger/build_dashboard_data.py")],
             "data.log",
         )
-        self.run(["npm", "--prefix", str(self.dashboard), "run", "build"], "build.log")
+        if not self.shipped:
+            self.run(
+                ["npm", "--prefix", str(self.dashboard), "run", "build"], "build.log"
+            )
         # The static views read the readable files, so the ledger moves into SQLite last.
         self.run(
             [

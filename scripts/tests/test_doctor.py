@@ -235,6 +235,10 @@ class DoctorTests(DoctorFixture):
         )
         self.assertEqual(rows["Agent adapter"].status, "warn")
         self.assertIn("2 blocking", doctor.render(list(rows.values())))
+        # A release has its page built already.
+        release = ("0.3.0", "v0.3.0", "commit")
+        with mock.patch.object(check_version, "shipped_page", return_value=release):
+            self.assertEqual(self.rows()["npm packages"].status, "ok")
 
     def test_rust_pin_is_optional_and_probed_without_auto_install(self):
         (self.app / "rust-toolchain.toml").write_text(

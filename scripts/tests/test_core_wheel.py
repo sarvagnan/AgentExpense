@@ -106,7 +106,7 @@ class CoreWheelTests(unittest.TestCase):
 
     def test_development_install_does_not_contact_the_release_host(self):
         (self.root / "VERSION").write_text("0.3.0\n")
-        with patch.object(core_wheel, "git", side_effect=["checkout", "tag"]):
+        with patch.object(core_wheel, "release_checkout", return_value=None):
             with patch.object(core_wheel, "fetch_release") as fetch:
                 core_wheel.install(self.root, {})
         fetch.assert_not_called()
@@ -124,7 +124,11 @@ class CoreWheelTests(unittest.TestCase):
         )
         wheel.write_bytes(b"damaged")
         with (
-            patch.object(core_wheel, "git", return_value="tag-commit"),
+            patch.object(
+                core_wheel,
+                "release_checkout",
+                return_value=("0.3.0", "v0.3.0", "tag-commit"),
+            ),
             patch.object(core_wheel, "site_packages", return_value=site),
             patch.object(core_wheel, "wheel_name", return_value=wheel.name),
             patch.object(core_wheel.subprocess, "run") as pip,

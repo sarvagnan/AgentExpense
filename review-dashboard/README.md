@@ -16,7 +16,7 @@ and redemptions contribute their recorded money value to spending.
 
 ## Routing and static builds
 
-Vite development uses `/`; production builds use `/expenses/`. `scripts/build-static-views.mjs` writes a directory index for every route because plain file servers have no SPA fallback. The browser loads the gzip JSON payloads itself; serve them as bytes without an extra Content-Encoding header. Build outputs are local artifacts.
+Vite development uses `/`; production builds use `/expenses/`. `scripts/build-static-views.mjs` writes a directory index for every route because plain file servers have no SPA fallback. The browser loads the gzip JSON payloads itself; serve them as bytes without an extra Content-Encoding header. Build outputs are local artifacts. A [release](../docs/RELEASING.md#the-dashboard-page) ships its build, made with no ledger selected. The build copies data and links evidence only for a ledger with readable files; for a SQLite ledger the server provides both.
 
 The sidebar and phone navigation return to the last place in Explorer, Atlas, Journal, Forecast, Accounts and Review without replaying one-time messages or opening forms. Live views such as Add, Queue and Trash open at their default addresses.
 
