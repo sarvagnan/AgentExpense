@@ -1,4 +1,5 @@
 import { MatchButton } from "../payment-match";
+import { ChangeTogetherButton, RecordChanges, useChangeSet } from "../change-set";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, request, upload } from "../live/api";
 import { rulesApi, type Rule } from "../live/rules-api";
@@ -46,6 +47,7 @@ export function reviewStep(item: ReviewItem) {
   if (s && s.kind !== "question-only") {
     if (s.outdated) return "Entry changed";
     if (item.alternative) return "Choose a change";
+    if (s.kind === "changes") return `Review ${s.count} changes`;
     if (s.kind === "rule") return "Review the forecast";
     return s.direct_limit ? "Review in editor" : "Review the changes";
   }
@@ -57,6 +59,8 @@ export function reviewStep(item: ReviewItem) {
   if (s?.reason) return "Edit couldn’t be prepared";
   return item.owner_answer ? "Answer recorded" : "Needs a decision";
 }
+
+const allOf = (count: number) => (count === 2 ? "both" : `all ${count}`);
 
 export function reviewEntryDetails(item: ReviewItem) {
   if (!item.entry) return "";
@@ -412,7 +416,11 @@ function ReviewFinding({
   if (current !== last) setLast(current);
   const finding = current.kind === "review-issue",
     suggestion = current.suggestion;
-  const editable = suggestion && suggestion.kind !== "question-only" ? suggestion : undefined;
+  const together = suggestion?.kind === "changes" ? suggestion : undefined;
+  const editable =
+    suggestion && suggestion.kind !== "question-only" && suggestion.kind !== "changes"
+      ? suggestion
+      : undefined;
   const alternative = current.alternative;
   const owner = useWriteOwner(`finding:${id}:${editable?.id ?? ""}`);
   const writes = useSyncExternalStore(subscribeWrites, writeSnapshot, writeSnapshot);
@@ -420,14 +428,19 @@ function ReviewFinding({
     (job) => job.owner?.id === owner.id || job.owners?.some((value) => value.id === owner.id),
   );
   const applying = !!write && ["queued", "saving", "waiting"].includes(write.state);
+  const changeSet = useChangeSet(() => {
+    onResolved([id], actionFocus.current);
+    void onChange();
+  });
   const outOfDate =
-    !!editable &&
-    (editable.outdated ||
-      alternative?.outdated ||
-      stale === editable.id ||
-      stale === alternative?.id ||
-      write?.reason === "Suggestion is out of date");
-  const blocked = busy || bulkBusy || applying;
+    !!together?.outdated ||
+    (!!editable &&
+      (editable.outdated ||
+        alternative?.outdated ||
+        stale === editable.id ||
+        stale === alternative?.id ||
+        write?.reason === "Suggestion is out of date"));
+  const blocked = busy || bulkBusy || applying || changeSet.state === "saving";
   const parked = !!current.waiting_evidence;
   const paymentFirst = checkPayment && !independent && !parked;
   const rejected = suggestion?.kind === "question-only" && !!suggestion.reason;
@@ -437,9 +450,9 @@ function ReviewFinding({
       ? editable.id + partner.id
       : "";
   useEffect(() => {
-    onWorking(id, !!(form || rule || busy || applying));
+    onWorking(id, !!(form || rule || busy || applying || changeSet.state === "saving"));
     return () => onWorking(id, false);
-  }, [id, onWorking, form, rule, busy, applying]);
+  }, [id, onWorking, form, rule, busy, applying, changeSet.state]);
   useEffect(() => {
     const saved = (event: Event) => {
       const detail = (
@@ -692,8 +705,17 @@ function ReviewFinding({
     !outcome &&
     !manual &&
     !parked &&
-    (rejected || outOfDate || current.confirmation_changed || (!!answered && !editable));
+    (rejected ||
+      outOfDate ||
+      current.confirmation_changed ||
+      (!!answered && !editable && !together));
   const active = !waiting && !parked && !paymentFirst && current.followup !== "failed";
+  const { check: checkChanges, clear: clearChanges } = changeSet;
+  const togetherId = active && !outOfDate ? together?.id : undefined;
+  useEffect(() => {
+    if (togetherId) void checkChanges({ issue: id, suggestion: togetherId });
+    else clearChanges();
+  }, [id, togetherId, checkChanges, clearChanges]);
   const editHref =
     current.heading?.kind === "entry" &&
     import.meta.env.BASE_URL +
@@ -839,6 +861,11 @@ function ReviewFinding({
                       ? "Check the changes in the editor before saving."
                       : "Check the proposed changes below. Approving saves this edit and closes the finding."}
                 </p>
+              ) : together ? (
+                <p>
+                  Check the proposed changes below. Approving saves {allOf(together.count)} together
+                  and closes the finding.
+                </p>
               ) : answered ? (
                 <p>
                   If the saved record already matches your answer, keep it and close this finding.
@@ -850,6 +877,36 @@ function ReviewFinding({
                   ledger.
                 </p>
               )}
+              {active &&
+                !editable &&
+                !together &&
+                !current.confirmation &&
+                (rejected || manual || outcome === "undecided") &&
+                current.heading?.kind === "entry" && (
+                  <>
+                    <p>
+                      To move a payment with its balance check, or give several entries the same
+                      detail, change them in one save.
+                    </p>
+                    <ChangeTogetherButton
+                      entries={[
+                        ...new Set([
+                          current.heading.id,
+                          ...(current.links || [])
+                            .filter((link) => link.kind === "entry")
+                            .map((link) => link.id),
+                        ]),
+                      ]}
+                      start="date"
+                      finding={{ id, title }}
+                      disabled={blocked}
+                      onSaved={(_, closed) => {
+                        if (closed) onResolved([id]);
+                        void onChange();
+                      }}
+                    />
+                  </>
+                )}
               {active && current.evidence_changed && (
                 <p>
                   The record or its supporting information changed while you were waiting. Check the
@@ -861,7 +918,8 @@ function ReviewFinding({
                 !current.remaining_question &&
                 !rejected &&
                 !outOfDate &&
-                !editable && (
+                !editable &&
+                !together && (
                   <ReviewerReply
                     key={current.latest_reply}
                     item={current}
@@ -905,7 +963,7 @@ function ReviewFinding({
               <h4>
                 {answered
                   ? "Still to decide"
-                  : editable
+                  : editable || together
                     ? "What this edit addresses"
                     : "What to decide"}
               </h4>
@@ -1052,6 +1110,28 @@ function ReviewFinding({
             )}
           </>
         )}
+        {active && together && !outOfDate && (
+          <>
+            {current.latest_reply && (
+              <ReviewerReply
+                key={current.latest_reply}
+                item={current}
+                text={current.latest_reply}
+                label="Why these changes"
+              />
+            )}
+            {changeSet.preview ? (
+              <RecordChanges preview={changeSet.preview} />
+            ) : (
+              !changeSet.error && <p role="status">Checking the changes…</p>
+            )}
+            {changeSet.error && (
+              <p className="live-error" role="alert">
+                {changeSet.error}
+              </p>
+            )}
+          </>
+        )}
         {finding &&
           open &&
           active &&
@@ -1059,6 +1139,7 @@ function ReviewFinding({
           !blocked &&
           !form &&
           !alternative &&
+          !together &&
           !outOfDate &&
           (!editable || editable.kind === "entry") && (
             <details>
@@ -1223,6 +1304,23 @@ function ReviewFinding({
                     : current.invoice_move
                       ? "Move to invoice numbers and close"
                       : "Approve and save"}
+              </button>
+            )}
+            {open && active && !form && together && !outOfDate && (
+              <button
+                className="button primary"
+                disabled={blocked || !!changeSet.state}
+                onClick={() => {
+                  actionFocus.current = document.activeElement;
+                  if (changeSet.preview) void changeSet.save();
+                  else void checkChanges({ issue: id, suggestion: together.id });
+                }}
+              >
+                {changeSet.state === "saving"
+                  ? "Saving…"
+                  : changeSet.error && !changeSet.preview
+                    ? "Check again"
+                    : `Approve and save ${allOf(together.count)}`}
               </button>
             )}
             {open && active && !form && !alternative && editable && !outOfDate && (

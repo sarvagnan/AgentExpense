@@ -2790,6 +2790,146 @@ def review_action_scenario(*, separate=False):
     )
 
 
+@app.post("/__test/change-sets")
+def change_sets_scenario():
+    """Payments to change together, and interest dated a day off with its balance check,
+    twice: one finding has a prepared fix, the other has none."""
+    from audit import event
+    from corrections import wire_entry
+    from replacements import entry_hash
+
+    currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
+    account = "Assets:Bank:Cedar Savings"
+    old, new = "Expenses:Learning:Willow Books", "Expenses:Learning:Willow Library"
+    declarations = stored(settings.ledger / "data/accounts.json")
+    declarations["accounts"].update(
+        {
+            account: meta(
+                account, kind="bank", currency=currency, label="Cedar Savings"
+            ),
+            old: meta(old),
+            new: meta(new),
+            "Income:Interest": meta("Income:Interest"),
+            "Equity:Opening Balances": {},
+        }
+    )
+    p = lambda a, n, **extra: posting(a, n, currency, **extra)
+    row = lambda id, date, description, *postings: store_entry(
+        id="000000000000c00" + id, date=date, description=description, postings=postings
+    )
+    opening = row(
+        "1",
+        "2026-07-31",
+        "Cedar savings opening balance",
+        p(account, "900.00", assertion=dict(amount="900.00", commodity=currency)),
+        p("Equity:Opening Balances", "-900.00"),
+    )
+    pairs = [
+        (
+            row(
+                id,
+                day,
+                "Cedar savings interest",
+                p(account, "5.00"),
+                p("Income:Interest", "-5.00"),
+            ),
+            row(
+                check_id,
+                day,
+                "Cedar savings confirmed balance",
+                p(account, "0.00", assertion=dict(amount=total, commodity=currency)),
+            ),
+            credited,
+        )
+        for id, check_id, day, credited, total in [
+            ("2", "3", "2026-09-01", "2026-08-31", "905.00"),
+            ("6", "7", "2026-09-30", "2026-10-01", "910.00"),
+        ]
+    ]
+    novel, atlas = (
+        row(id, day, words, p(old, amount), p(account, "-" + amount))
+        for id, day, words, amount in [
+            ("4", "2026-10-12", "Willow novel", "12.00"),
+            ("5", "2026-10-13", "Willow atlas", "30.00"),
+        ]
+    )
+    rule = store_rule(
+        "2026-11-13", "Willow atlas", atlas["postings"], id="f00000000000c001"
+    )
+    atlas["rule"] = dict(id=rule["id"], occurrence=atlas["date"])
+    path = settings.ledger / "data/expenses/2026.json"
+    rows = sorted(
+        [
+            *stored(path),
+            opening,
+            *(entry for pair in pairs for entry in pair[:2]),
+            novel,
+            atlas,
+        ],
+        key=lambda e: e["date"],
+    )
+    update_settings(
+        settings,
+        lambda: {
+            settings.ledger / "data/accounts.json": declarations,
+            path: rows,
+            settings.ledger / "data/forecast.json": fixture_rules([rule]),
+        },
+        {},
+        "Fictional entries to change together",
+    )
+    saved = {entry["id"]: entry for entry in stored(path)}
+    lines, ids = [], []
+    for (interest, check, credited), prepared in zip(pairs, (True, False), strict=True):
+        suggestion = dict(
+            kind="question-only", reason="The proposed edit failed its checks."
+        )
+        if prepared:
+            changes = []
+            for entry in (saved[interest["id"]], saved[check["id"]]):
+                form = wire_entry(settings, entry)
+                form["entry"]["date"] = credited
+                changes.append(
+                    dict(
+                        kind="entry",
+                        target=entry["id"],
+                        version=entry_hash(entry),
+                        form=form,
+                    )
+                )
+            suggestion = dict(kind="changes", id=secrets.token_hex(16), changes=changes)
+        source = event(
+            "draft",
+            draft_id=secrets.token_hex(16),
+            outcome="failed",
+            entry_id=interest["id"],
+            text="Cedar interest",
+            saved_at=None,
+            pieces=None,
+            files=[],
+            questions=[],
+            runs=[],
+            proposal=None,
+            doubts=[],
+            check_errors=[],
+            error=None,
+        )
+        finding = event(
+            "review",
+            line_id=source["id"],
+            verdict="issue",
+            reviewer="Offline fixture reviewer",
+            note=f"The bank credited this interest on {credited}.",
+            decide=f"Should the interest and its balance check move to {credited}?",
+            suggestion=suggestion,
+        )
+        lines += [source, finding]
+        ids.append(finding["id"])
+    save_fixture(settings, dict, {}, "Fictional weekly review findings", events=lines)
+    fixture_refresh({})
+    return dict(prepared=ids[0], unprepared=ids[1])
+
+
 @app.post("/__test/weekly-review-issue")
 def weekly_review_issue(body: dict | None = None):
     from audit import event

@@ -2912,3 +2912,40 @@ main.loading-state > div {
     content: none;
   }
 }
+
+.entries-panel .panel-header-tools > select {
+  width: auto;
+}
+/* Choosing several entries: the checkbox sits in the description cell at every width. */
+.entries-bulk {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  background: var(--surface);
+}
+.entries-bulk > .live-hint {
+  flex: 1;
+}
+.entries-table .row-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.row-pick > span {
+  flex: 1;
+  min-width: 0;
+}
+:is(.row-pick, .entries-bulk) input {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accent);
+}
+.data-table tbody tr:has(.row-pick input:focus-visible) {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.row-pick input:focus-visible {
+  outline: none;
+}

@@ -121,3 +121,60 @@
 .match-options legend {
   font-weight: 600;
 }
+.change-set > form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.change-set header,
+.change-set footer {
+  padding: 16px 20px;
+}
+.change-set h2:focus {
+  outline: none;
+}
+.change-set .weekly-prepared {
+  gap: 0;
+}
+.change-set .weekly-suggestion {
+  max-inline-size: none;
+}
+.change-set .weekly-suggestion h4 {
+  margin: 0;
+}
+.change-set .weekly-suggestion dl {
+  margin-top: 4px;
+}
+.change-set .weekly-suggestion ul {
+  margin: 4px 0;
+  padding-inline-start: 20px;
+}
+.change-set label:has(> [type="checkbox"]) {
+  align-items: flex-start;
+}
+.change-set small {
+  margin: 2px 0 0;
+}
+.match-options .change-field {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+.change-field .field {
+  width: 100%;
+  min-width: 0;
+}
+@media (max-width: 540px), (max-height: 530px) {
+  .change-set header,
+  .change-set footer {
+    padding: 12px;
+  }
+  /* The whole dialog scrolls here; Save and Back stay in reach under a long preview. */
+  .change-set footer {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
+    border-top: 1px solid var(--separator);
+  }
+}

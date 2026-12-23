@@ -14,6 +14,7 @@ import { runViewTiming } from "./view-timing.mjs";
 import { runVarying } from "./varying.mjs";
 import { runUpdateNotice } from "./update-notice.mjs";
 import { runConfirmedBalances } from "./confirmed-balances.mjs";
+import { runChangeSets } from "./change-sets.mjs";
 import { runLedgerCheck } from "./ledger-check.mjs";
 import { runLightSave } from "./light-save.mjs";
 import { runAdd } from "./add.mjs";
@@ -1349,6 +1350,25 @@ export async function runSuite({
             record,
             quiesce,
             resetDrafts,
+          });
+          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
+          record("console and page errors");
+          await context.tracing.stop();
+          await context.close();
+          await checkpoint();
+          continue;
+        }
+        if (process.env.BROWSER_FOCUS === "change-sets") {
+          await runChangeSets({
+            page,
+            base,
+            expect,
+            control,
+            go,
+            overflow,
+            snap,
+            record,
+            quiesce,
           });
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
@@ -2935,6 +2955,19 @@ export async function runSuite({
               record,
               quiesce,
               snap,
+            }),
+          );
+          await timed("runChangeSets", () =>
+            runChangeSets({
+              page,
+              base,
+              expect,
+              control,
+              go,
+              overflow,
+              snap,
+              record,
+              quiesce,
             }),
           );
           await timed("runRetention", () =>

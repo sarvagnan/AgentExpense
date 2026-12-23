@@ -1,4 +1,5 @@
 import { MatchButton } from "./payment-match";
+import { CHANGE_LIMIT, ChangeDialog } from "./change-set";
 import { showEntryChangedNotice } from "../scripts/edit-navigation.mjs";
 import { calendarDayAverage } from "../scripts/daily-average.mjs";
 import { lockModalPage, setPageNotice } from "./ui";
@@ -237,6 +238,8 @@ const formatEntryText = (
   toFull: string,
 ) =>
   `${item.description}. ${item.category}. ${item.displayType}. ${amount}. Payment account: ${paymentFull}. From ${fromFull}. To ${toFull}. ${item.status === "Pending" ? "Unclassified" : "Cleared"}`;
+/** The ledger's own ID. An entry in two currencies shows as two rows. */
+const storeEntryId = (item: Transaction) => item.storeId || item.id.split("-")[0];
 const searchText = (item: Transaction) =>
   `${item.description} ${item.ledgerAccount} ${item.paymentAccount} ${item.paymentLabel} ${item.postings.map((p) => `${p.account} ${p.label} ${displayAccountLabel(p.account)}`).join(" ")} ${item.amount.toFixed(2)}`;
 /** What ⌘C copies for a selected entry: one tab-separated line. */
@@ -793,7 +796,7 @@ function EntryDetails({
   const live = useContext(LiveDraftsContext);
   const receiptDraft = live?.drafts.find(
     (d) =>
-      d.result?.entry_id === (transaction.storeId || transaction.id.split("-")[0]) &&
+      d.result?.entry_id === storeEntryId(transaction) &&
       d.receipt_reading &&
       d.receipt_reading.state !== "cancelled",
   );
@@ -893,10 +896,7 @@ function EntryDetails({
             </p>
             <p className={`amount-hero ${amountClass(transaction)}`}>{signedAmount(transaction)}</p>
             {correctionOnline && transaction.kind === "Reimbursement" && !group && (
-              <MatchButton
-                key={transaction.id}
-                target={transaction.storeId || transaction.id.split("-")[0]}
-              />
+              <MatchButton key={transaction.id} target={storeEntryId(transaction)} />
             )}
             {reimbursable && (
               <p>
@@ -911,7 +911,7 @@ function EntryDetails({
                 className="button"
                 onClick={() =>
                   navigate(
-                    `queue/?correct=${encodeURIComponent(transaction.storeId || transaction.id.split("-")[0])}&back=${encodeURIComponent(location.pathname + location.search)}`,
+                    `queue/?correct=${encodeURIComponent(storeEntryId(transaction))}&back=${encodeURIComponent(location.pathname + location.search)}`,
                   )
                 }
               >
@@ -1074,7 +1074,7 @@ function EntryDetails({
             <Suspense fallback={null}>
               <ReviewHistory
                 key={transaction.id}
-                entry={transaction.storeId || transaction.id.split("-")[0]}
+                entry={storeEntryId(transaction)}
                 revision={live?.review?.revision}
               />
             </Suspense>
@@ -1158,10 +1158,7 @@ function EntryDetails({
           </section>
           {correctionOnline && (
             <Suspense fallback={null}>
-              <DeleteEntry
-                id={transaction.storeId || transaction.id.split("-")[0]}
-                onDeleted={onClose}
-              />
+              <DeleteEntry id={storeEntryId(transaction)} onDeleted={onClose} />
             </Suspense>
           )}
         </div>
@@ -1450,6 +1447,12 @@ export const Explorer = memo(function Explorer({
     amount: 112,
   });
   const [cursor, setCursor] = useState<string | null>(null);
+  // Entries chosen for one change. The choice survives filters and months.
+  const [selecting, setSelecting] = useState(false),
+    [picked, setPicked] = useState<ReadonlySet<string>>(new Set()),
+    [changing, setChanging] = useState(false),
+    [changed, setChanged] = useState(0);
+  const selectButton = useRef<HTMLButtonElement>(null);
   const textTooltip = useEntryTextTooltip();
   const { allMonthKeys, hasAnyExpenses } = useMemo(
     () => ({
@@ -1575,6 +1578,21 @@ export const Explorer = memo(function Explorer({
     if (id) requestAnimationFrame(() => rows.focusRow(id, true));
   }, [selectedId, setSelectedId, rows]);
   useEscape(!!selected, close);
+  const shownIds = useMemo(() => [...new Set(filtered.map(storeEntryId))], [filtered]);
+  const pick = (ids: string[], on: boolean) =>
+    setPicked((old) => {
+      const next = new Set(old);
+      for (const id of ids)
+        if (on) next.add(id);
+        else next.delete(id);
+      return next;
+    });
+  const stopSelecting = useCallback(() => {
+    setSelecting(false);
+    setPicked(new Set());
+    requestAnimationFrame(() => selectButton.current?.focus());
+  }, []);
+  useEscape(selecting && !changing, stopSelecting);
   function sortBy(key: SortKey) {
     setSort(
       `${key}-${key === sortKey ? (sortDirection === "asc" ? "desc" : "asc") : key === "amount" || key === "date" ? "desc" : "asc"}`,
@@ -1605,10 +1623,21 @@ export const Explorer = memo(function Explorer({
       entryMenu(item, () => select(item), "journal", month),
       row,
     );
+  const hidden = [...picked].filter((id) => !shownIds.includes(id)).length;
 
   return (
     <div className="split">
       {textTooltip.element}
+      {changing && (
+        <ChangeDialog
+          entries={[...picked]}
+          close={() => setChanging(false)}
+          onSaved={(total) => {
+            setChanged(total);
+            stopSelecting();
+          }}
+        />
+      )}
       <section className="page explorer">
         {typeof location !== "undefined" && showEntryChangedNotice(location.search, month) && (
           <p className="live-notice" role="status">
@@ -1717,6 +1746,20 @@ export const Explorer = memo(function Explorer({
                   Show All
                 </button>
               )}
+              <button
+                type="button"
+                className="button"
+                ref={selectButton}
+                disabled={!selecting && !filtered.length}
+                onClick={() => {
+                  if (selecting) return stopSelecting();
+                  setChanged(0);
+                  setSelectedId("");
+                  setSelecting(true);
+                }}
+              >
+                {selecting ? "Done" : "Select"}
+              </button>
               <label className="sr-only" htmlFor="explorer-category">
                 Category
               </label>
@@ -1739,6 +1782,41 @@ export const Explorer = memo(function Explorer({
                 {filtered.length} matching · <strong>{moneyTotal(matchingExpenses)}</strong> net
                 expenses <span>· transfers excluded</span>
               </p>
+            )}
+            {changed > 0 && (
+              <p className="matching-total" role="status">
+                {plural(changed, "record")} changed.
+              </p>
+            )}
+            {selecting && (
+              <div
+                className="review-action-row review-bulk entries-bulk"
+                role="group"
+                aria-label="Selected entries"
+              >
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={shownIds.length > 0 && shownIds.every((id) => picked.has(id))}
+                    disabled={!shownIds.length}
+                    onChange={(event) => pick(shownIds, event.target.checked)}
+                  />
+                  Select all shown
+                </label>
+                <span className="live-hint" role="status">
+                  {picked.size > CHANGE_LIMIT
+                    ? `${picked.size} selected. Choose up to ${CHANGE_LIMIT}.`
+                    : `${picked.size} selected${hidden ? ` · ${hidden} not shown` : ""}`}
+                </span>
+                <button
+                  type="button"
+                  className="button primary"
+                  disabled={!picked.size || picked.size > CHANGE_LIMIT}
+                  onClick={() => setChanging(true)}
+                >
+                  Change…
+                </button>
+              </div>
             )}
             <div className="table-scroll">
               <table className="data-table entries-table" role="table">
@@ -1795,58 +1873,82 @@ export const Explorer = memo(function Explorer({
                       from.full,
                       to.full,
                     );
+                    const storeId = storeEntryId(item);
+                    const text = (
+                      <>
+                        <span className="row-title" title={item.description}>
+                          {rowTitle(item.description)}
+                        </span>
+                        <span className="phone-entry-meta">
+                          {item.category} · {payment.short}
+                        </span>
+                        <span className="row-sub-line">
+                          {item.status === "Pending" && (
+                            <span className="status pending">
+                              <Icon name="pending" />
+                              Unclassified
+                            </span>
+                          )}
+                        </span>
+                      </>
+                    );
                     return (
                       <tr
                         key={item.id}
                         className="interactive"
-                        data-selected={item.id === selectedId}
+                        data-selected={selecting ? picked.has(storeId) : item.id === selectedId}
                         onClick={(event) => {
                           if (hasSelectedText(event)) return;
-                          select(item);
+                          if (selecting) pick([storeId], !picked.has(storeId));
+                          else select(item);
                           rows.focusRow(item.id);
                         }}
                         onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
                       >
                         <td className="date">{dayShort(item.date)}</td>
                         <td className="col-description">
-                          <EntryLink
-                            entryId={item.id}
-                            className="row-open"
-                            {...rows.rowProps(item)}
-                            aria-label={entryText}
-                            title={item.description}
-                            aria-current={item.id === selectedId ? "true" : undefined}
-                            aria-controls="transaction-inspector"
-                            data-copy={formatCopyLine(item, amount)}
-                            onOpen={() => {
-                              select(item);
-                              rows.focusRow(item.id);
-                            }}
-                            onFocus={(event) => {
-                              setCursor(item.id);
-                              textTooltip.show(event, entryText);
-                            }}
-                            onBlur={textTooltip.hide}
-                            onKeyDown={(event) => {
-                              if (menu.keyOpens(event))
-                                openMenu(event, item, event.currentTarget.closest("tr"));
-                            }}
-                          >
-                            <span className="row-title" title={item.description}>
-                              {rowTitle(item.description)}
-                            </span>
-                            <span className="phone-entry-meta">
-                              {item.category} · {payment.short}
-                            </span>
-                            <span className="row-sub-line">
-                              {item.status === "Pending" && (
-                                <span className="status pending">
-                                  <Icon name="pending" />
-                                  Unclassified
-                                </span>
-                              )}
-                            </span>
-                          </EntryLink>
+                          {selecting ? (
+                            <label
+                              className="row-open row-pick"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                {...rows.rowProps(item)}
+                                aria-label={entryText}
+                                checked={picked.has(storeId)}
+                                onChange={(event) => pick([storeId], event.target.checked)}
+                                onFocus={() => setCursor(item.id)}
+                              />
+                              <span>{text}</span>
+                            </label>
+                          ) : (
+                            <EntryLink
+                              entryId={item.id}
+                              className="row-open"
+                              {...rows.rowProps(item)}
+                              aria-label={entryText}
+                              title={item.description}
+                              aria-current={item.id === selectedId ? "true" : undefined}
+                              aria-controls="transaction-inspector"
+                              data-copy={formatCopyLine(item, amount)}
+                              onOpen={() => {
+                                select(item);
+                                rows.focusRow(item.id);
+                              }}
+                              onFocus={(event) => {
+                                setCursor(item.id);
+                                textTooltip.show(event, entryText);
+                              }}
+                              onBlur={textTooltip.hide}
+                              onKeyDown={(event) => {
+                                if (menu.keyOpens(event))
+                                  openMenu(event, item, event.currentTarget.closest("tr"));
+                              }}
+                            >
+                              {text}
+                            </EntryLink>
+                          )}
                         </td>
                         <td className="col-category" title={item.category}>
                           {item.category}

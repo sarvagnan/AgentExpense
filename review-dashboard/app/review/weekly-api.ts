@@ -93,6 +93,8 @@ export type ReviewSuggestion = (
   outdated?: boolean;
   direct_limit?: string | null;
 };
+/** Several records changed in one save. The card asks for its preview. */
+export type ChangesSuggestion = { kind: "changes"; id: string; count: number; outdated: boolean };
 export type ReviewItem = {
   id: string;
   kind: "review-issue" | "rule-removal" | "history-diagnostic" | "missing-actor";
@@ -132,7 +134,8 @@ export type ReviewItem = {
         reason?: string;
         outcome?: "manual" | "question" | "evidence" | "undecided";
       }
-    | ReviewSuggestion;
+    | ReviewSuggestion
+    | ChangesSuggestion;
   refreshing?: boolean;
   followup?: "waiting" | "failed" | "capped";
   reply_id?: string;

@@ -243,14 +243,17 @@ export function SuggestionDiff({
   diff,
   limit,
   heading = "Suggested fix",
+  detail,
 }: {
   diff: ReturnType<typeof suggestionDiff>;
   limit?: string | null;
   heading?: string;
+  detail?: string;
 }) {
   return (
     <section className="weekly-suggestion inset" aria-label={heading}>
       <h4>{heading}</h4>
+      {detail && <p className="live-hint">{detail}</p>}
       {!!diff.fields.length && (
         <dl>
           {diff.fields.map(([label, before, after]) => (

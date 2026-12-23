@@ -589,6 +589,10 @@ duplicate link, retained words, absent Retry, correction locks and same-day boun
 The default matrix includes it too. Its seven capture states use a disposable
 monthly bank statement in each persona's own currency; no source ledger changes.
 
+`BROWSER_FOCUS=change-sets` changes the category of two payments and their rule from
+Explorer, then moves late interest and its balance check together from two weekly
+review findings: one with a prepared fix, one without. The default matrix includes it.
+
 Step 6f B adds `varying.mjs`: amount-required estimates, explicit paid/unpaid
 choice, saved bills, unusual-amount acknowledgement, Rules history/editor and
 exact bill versus estimated Forecast rows. `BROWSER_FOCUS=varying` runs this

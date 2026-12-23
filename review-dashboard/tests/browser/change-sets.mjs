@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { expectInjectedHttp } from "./expected-errors.mjs";
+
+/** Changing several entries together from Explorer, and from weekly review findings. */
+export async function runChangeSets({
+  page,
+  base,
+  expect,
+  control,
+  go,
+  overflow,
+  snap,
+  record,
+  quiesce,
+}) {
+  await quiesce();
+  await control("reset-review", {});
+  const seed = await control("change-sets", {});
+  const dialog = page.getByRole("dialog", { name: /^(Change|Check) \d/ });
+  const saves = [];
+  const count = (request) => {
+    if (request.url().endsWith("/api/changes")) saves.push(request.postDataJSON());
+  };
+  page.on("request", count);
+  try {
+    await go("explorer/?month=2026-10&q=willow");
+    const list = page.locator(".entries-panel");
+    await list.getByRole("button", { name: "Select", exact: true }).click();
+    const bar = list.getByRole("group", { name: "Selected entries" });
+    await expect(bar.getByRole("button", { name: "Change…" })).toBeDisabled();
+    // Keyboard: arrows move between rows, Space selects.
+    const novel = list.getByRole("checkbox", { name: /Willow novel/ }),
+      atlas = list.getByRole("checkbox", { name: /Willow atlas/ });
+    await atlas.focus();
+    await page.keyboard.press("Space");
+    await expect(atlas).toBeChecked();
+    await page.keyboard.press("ArrowDown");
+    await expect(novel).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(bar.getByRole("status")).toHaveText("2 selected");
+    // A pointer anywhere on the row toggles it once.
+    await novel.locator("xpath=ancestor::tr").locator("td.num").click();
+    await expect(novel).not.toBeChecked();
+    await list.getByText("Willow novel", { exact: true }).click();
+    await expect(novel).toBeChecked();
+    await overflow("Explorer selection");
+    await snap("change-set-selection");
+
+    await bar.getByRole("button", { name: "Change…" }).click();
+    await expect(dialog.getByRole("heading")).toHaveText("Change 2 entries");
+    await expect(dialog.getByLabel("Category", { exact: true })).toBeFocused();
+    await snap("change-set-form");
+    await dialog
+      .getByLabel("Category", { exact: true })
+      .selectOption("Expenses:Learning:Willow Library");
+    await dialog.getByRole("button", { name: "Preview changes" }).click();
+    await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Check 3 changes");
+    await expect(dialog.getByRole("heading", { level: 2 })).toBeFocused();
+    await expect(
+      dialog.getByText("Learning › Willow Books → Learning › Willow Library"),
+    ).toHaveCount(3);
+    await expect(dialog.getByText("Recurring rule, future payments")).toBeVisible();
+    await expect(dialog.getByText("Amounts stay the same.")).toBeVisible();
+    assert.equal(saves.length, 0, "A preview saves nothing");
+    await snap("change-set-preview");
+    await dialog.getByRole("button", { name: "Save 3 changes" }).click();
+    await expect(dialog).toHaveCount(0, { timeout: 120000 });
+    await expect(list.getByText("3 records changed.")).toBeVisible();
+    await expect(list.getByRole("button", { name: "Select", exact: true })).toBeFocused();
+    assert.equal(saves.length, 1);
+    await quiesce();
+    await go("explorer/?month=2026-10&q=willow%20library");
+    await expect(list.locator("tbody tr")).toHaveCount(2);
+    record("change-set-explorer-category-with-its-rule");
+
+    const card = page.getByRole("article", { name: "Review item" });
+    await go("queue/?review_issue_id=" + seed.prepared);
+    await expect(card.getByRole("heading", { name: "Review 2 changes" })).toBeVisible();
+    await expect(card.getByRole("region", { name: "Cedar savings interest" })).toBeVisible();
+    await expect(
+      card.getByRole("region", { name: "Cedar savings confirmed balance" }),
+    ).toContainText("Balance check");
+    await overflow("Review changes together");
+    await snap("change-set-review");
+    await card.getByRole("button", { name: "Approve and save both" }).click();
+    await expect(card).toContainText("1 finding closed", { timeout: 120000 });
+    assert.equal(saves.at(-1).issue, seed.prepared);
+    record("change-set-review-moves-interest-and-balance-check");
+
+    await quiesce();
+    await go("queue/?review_issue_id=" + seed.unprepared);
+    await card.getByRole("button", { name: "Change together" }).click();
+    await expect(dialog.getByRole("heading")).toHaveText("Change 1 entry");
+    await dialog.getByLabel("Date", { exact: true }).fill("2026-10-01");
+    const linked = dialog.getByLabel(/Also move a balance check/);
+    await linked.uncheck();
+    expectInjectedHttp(page, base + "api/changes/preview", 409);
+    await dialog.getByRole("button", { name: "Preview changes" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("Cedar Savings was confirmed");
+    await snap("change-set-refused");
+    await linked.check();
+    await dialog.getByRole("button", { name: "Preview changes" }).click();
+    await dialog.getByRole("button", { name: "Save 2 changes" }).click();
+    await expect(card).toContainText("1 finding closed", { timeout: 120000 });
+    const queue = await (
+      await page.request.get(base + "api/drafts?include_added=true&include_review=true")
+    ).json();
+    const open = new Set(queue.review.items.map((item) => item.id));
+    assert.ok(!open.has(seed.prepared) && !open.has(seed.unprepared));
+    record("change-set-review-without-a-prepared-fix");
+  } finally {
+    page.off("request", count);
+    await quiesce();
+    await control("reset-review", {});
+  }
+}
