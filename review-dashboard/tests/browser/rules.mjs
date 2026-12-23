@@ -339,8 +339,11 @@ async function checkRules({
   const [november, december, january] = [shown(2026, 11), shown(2026, 12), shown(2027, 1)];
   const cover = async (due, next, action, shot) => {
     // From the keyboard: Safari on a Mac gives a clicked button no focus to return to.
-    await matchButton.focus();
-    await page.keyboard.press("Enter");
+    // The list may still be drawing the last change, which replaces the button.
+    await expect(async () => {
+      if (!(await matching.isVisible())) await matchButton.press("Enter");
+      await expect(matching).toBeVisible({ timeout: 2000 });
+    }).toPass({ timeout: 30000 });
     await matching.getByRole("radio", { name: /Fern rent/ }).check();
     await matching.getByRole("radio", { name: new RegExp("^" + due) }).check();
     await expect(matching.getByRole("status")).toContainText("Next due becomes " + next);
