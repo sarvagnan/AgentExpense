@@ -83,6 +83,7 @@ export async function runChangeSets({
     refuse();
     await expect(dialog.getByRole("alert")).toContainText("Fictional refusal");
     saves.length = 0;
+    await dialog.getByRole("button", { name: "Preview changes" }).click();
     await dialog.getByRole("button", { name: "Save 3 changes" }).click();
     await expect(dialog).toHaveCount(0, { timeout: 120000 });
     await expect(list.getByText("3 records changed.")).toBeVisible();

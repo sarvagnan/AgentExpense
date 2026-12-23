@@ -338,7 +338,9 @@ async function checkRules({
     );
   const [november, december, january] = [shown(2026, 11), shown(2026, 12), shown(2027, 1)];
   const cover = async (due, next, action, shot) => {
-    await matchButton.click();
+    // From the keyboard: Safari on a Mac gives a clicked button no focus to return to.
+    await matchButton.focus();
+    await page.keyboard.press("Enter");
     await matching.getByRole("radio", { name: /Fern rent/ }).check();
     await matching.getByRole("radio", { name: new RegExp("^" + due) }).check();
     await expect(matching.getByRole("status")).toContainText("Next due becomes " + next);
