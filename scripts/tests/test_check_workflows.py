@@ -45,6 +45,22 @@ class WorkflowCheckTests(unittest.TestCase):
             check_workflows.check(self.root),
         )
 
+    def test_a_name_missing_from_an_application_module_is_reported(self):
+        # The release workflow runs only for a tag, so nothing else finds a moved function.
+        (self.root / "scripts").mkdir()
+        for name in ("check_version.py", "core_wheel.py"):
+            shutil.copy2(APPLICATION / "scripts" / name, self.root / "scripts")
+        self.edit(
+            "workflows/release.yml",
+            "from core_wheel import wheel_name;",
+            "from core_wheel import wheel_name, read_version;",
+        )
+        assert check_workflows
+        self.assertIn(
+            "scripts/core_wheel.py has no read_version",
+            "\n".join(check_workflows.check(self.root)),
+        )
+
     def test_mistakes_are_reported(self):
         cases = [
             (

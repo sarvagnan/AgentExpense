@@ -83,7 +83,7 @@ jobs:
           make check-version
           set -- "$RUNNER_TEMP"/wheels/*.whl
           test "$#" -eq 1 && test -f "$1"
-          expected=$(PYTHONPATH=scripts python3 -c 'from core_wheel import wheel_name, read_version; print(wheel_name(read_version()))')
+          expected=$(PYTHONPATH=scripts python3 -c 'from core_wheel import wheel_name; from check_version import read_version; print(wheel_name(read_version()))')
           test "${1##*/}" = "$expected"
           (cd "$RUNNER_TEMP/wheels" && shasum -a 256 -- "$expected" > SHA256SUMS)
           CORE_WHEEL="$1" UV_OFFLINE=1 python3 scripts/core_wheel.py

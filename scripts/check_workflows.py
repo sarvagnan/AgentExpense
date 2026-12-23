@@ -7,6 +7,7 @@ actionlint would catch most often, without downloading anything:
 - each step has exactly one of `run` or `uses`, and every action is pinned to a commit SHA;
 - `needs`, `matrix.*` and local actions refer to things that exist;
 - every `${{ }}` expression is closed, and every `run` script passes `bash -n`;
+- names that inline Python imports from a module in `scripts/` exist there;
 - the project's rules: the personal-data scan uses an empty list made in the job,
   Playwright is pinned to the harness version, and nothing runs `npm audit`;
 - the trigger split (owner, 2026-11-07): `ci.yml` runs the scans and the offline suites
@@ -15,6 +16,7 @@ actionlint would catch most often, without downloading anything:
 """
 
 from __future__ import annotations
+import ast
 from pathlib import Path
 import re
 import subprocess
@@ -24,6 +26,7 @@ import yaml
 
 APPLICATION = Path(__file__).resolve().parents[1]
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+IMPORT = re.compile(r"\bfrom (\w+) import ([\w, ]+)")
 PLAYWRIGHT = "1.64.1"
 
 
@@ -43,6 +46,28 @@ def strings(value):
     elif isinstance(value, list):
         for item in value:
             yield from strings(item)
+
+
+def importable(module):
+    """The names a module of scripts/ defines or imports at its top level."""
+    names = set()
+    for node in ast.parse(module.read_text()).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names |= {(item.asname or item.name).split(".")[0] for item in node.names}
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            names |= {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
+    return names
+
+
+def check_imports(script, where, problems, root):
+    for name, imported in IMPORT.findall(script):
+        module = root / "scripts" / f"{name}.py"
+        if module.is_file():
+            wanted = {item.split()[0] for item in imported.split(",") if item.strip()}
+            for missing in sorted(wanted - importable(module)):
+                problems.append(f"{where}: scripts/{name}.py has no {missing}")
 
 
 def check_script(script, where, problems):
@@ -73,6 +98,7 @@ def check_steps(steps, where, problems, root, matrix=None):
                 problems.append(f"{label}: action {uses} is not pinned to a commit SHA")
         else:
             check_script(step["run"], label, problems)
+            check_imports(step["run"], label, problems, root)
         for text in strings(step):
             if text.count("${{") != text.count("}}") and "${{" in text:
                 problems.append(f"{label}: unbalanced expression")
