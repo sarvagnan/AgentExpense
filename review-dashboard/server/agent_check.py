@@ -623,6 +623,10 @@ def inspect_events(log, lookups=None):
                     if item.get("status") != "completed" or item.get("error"):
                         raise DiagnosticUnavailable("Probe ledger lookup failed")
                     calls.append(item)
+            elif kind == "tool_call":
+                # Since 0.180 Codex reports its own tools; the render check allows these.
+                if f"functions.{item.get('tool')}" not in TOP_LEVEL_TOOLS:
+                    raise PolicyFailure("Probe used a tool outside the allowlist")
             elif kind in (
                 "command_execution",
                 "web_search",

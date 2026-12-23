@@ -456,7 +456,14 @@ class AgentIsolationTests(unittest.TestCase):
 
     def test_events_reject_all_nonledger_tools_failures_and_missing_lookup(self):
         self.assertEqual(len(inspect_events(events(lookup()))), 1)
+        # Codex 0.180 reports its own script tools, which the render check allows.
+        runner = [{"type": "tool_call", "tool": name} for name in ("exec", "wait")]
+        self.assertEqual(len(inspect_events(events(*runner, lookup()))), 1)
         for bad in (
+            {"type": "tool_call", "tool": "apply_patch"},
+            {"type": "tool_call", "tool": "spawn_agent"},
+            {"type": "tool_call", "tool": ["exec"]},
+            {"type": "tool_call"},
             dict(lookup(), server="other"),
             dict(lookup(), tool="shell"),
             {"type": "command_execution"},

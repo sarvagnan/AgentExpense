@@ -32,6 +32,8 @@ that fails and keep its output.
 - When the agent program is missing or cannot be checked, Add, Queue and Settings say so
   and show how to install it.
 - Codex 0.179.0 and Claude Code 2.1.355 are tested versions, beside 0.166.0 and 2.1.316.
+- The agent safety check accepts the events in which Codex 0.180.0 reports its own script
+  tools. Add's agent was unavailable with that version.
 
 ### Changed
 
