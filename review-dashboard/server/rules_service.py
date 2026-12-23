@@ -436,8 +436,10 @@ def addition_effects(
                 if e["id"] != entry_id
                 and (batch is None or e["id"] not in batch.pending)
                 and (
-                    (e["rule"] or {}).get("id") == link["id"]
-                    or same_payment(e, link, accounts)
+                    # A late payment for an earlier due date leaves this one unpaid.
+                    e["rule"]["occurrence"] >= occurrence
+                    if (e["rule"] or {}).get("id") == link["id"]
+                    else same_payment(e, link, accounts)
                 )
             ),
             default="",
@@ -995,6 +997,47 @@ def combined_payments(lines):
     return pairs
 
 
+def chosen_links(lines):
+    """Due dates the owner chose for saved payments: each link, the rule's next due date
+    without the payment, and its next due date after the choice."""
+    chosen = {}
+    for row in lines:
+        if row["kind"] != "change":
+            continue
+        dates = {
+            r["id"]: r.get("changed_fields", {}).get("date") or {}
+            for r in row.get("rules", [])
+        }
+        for edit in row.get("entries", []):
+            field = edit.get("changed_fields", {}).get("rule")
+            if field:
+                old, link = field.get("before"), field.get("after")
+                moved = dates.get(link["id"], {}) if link else {}
+                start = moved.get("before")
+                if start and old and old["id"] == link["id"]:
+                    # Moving a payment first gives back the due date it covered.
+                    earlier = dict(id=edit["id"], rule=old)
+                    start = released_due(earlier, dict(date=start), chosen) or min(
+                        start, old["occurrence"]
+                    )
+                chosen[edit["id"]] = (link, start, moved.get("after"))
+    return chosen
+
+
+def released_due(entry, rule, chosen):
+    """The rule's next due date once a payment with a chosen due date stops counting.
+
+    None means the ordinary rule: the payment's own due date becomes due again.
+    """
+    link, start, after = chosen.get(entry["id"], (None, None, None))
+    if not link or link != entry["rule"]:
+        return None
+    if not start or link["occurrence"] < start:
+        # It covered a due date the rule had already passed.
+        return rule["date"]
+    return start if rule["date"] == after else None
+
+
 def _snapshot(root, day, documents, lines):
     accounts = documents[root / "data/accounts.json"]["accounts"]
     ignored = ignored_entries(lines)
@@ -1370,7 +1413,7 @@ def bulk_candidates(action, documents, root, actual, rules, accounts, day):
                 if (last["rule"] or {}).get("id") == old["id"]
                 else last["date"]
             )
-            yield old, advance(old, max(last["date"], occurrence))
+            yield old, advance(old, occurrence)
     else:
         raise ValueError("Select a rule operation.")
 

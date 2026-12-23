@@ -1328,14 +1328,14 @@
           ]
         },
         "evidence": {
-          "description": "Evidence carried by older rules.",
+          "description": "Sources of its amount and dates: filed paths or short texts.",
           "items": {
             "pattern": "^[^\\r\\n]+$",
             "type": "string"
           },
           "type": "array",
           "x-set-by": [
-            "history"
+            "person"
           ]
         },
         "references": {

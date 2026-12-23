@@ -143,6 +143,7 @@ fn edit(rule: &mut Value, form: &Value) -> Result<(), Refusal> {
         "status",
         "amount",
         "notes",
+        "evidence",
     ];
     let patch = form
         .as_object()
@@ -150,7 +151,7 @@ fn edit(rule: &mut Value, form: &Value) -> Result<(), Refusal> {
         .ok_or_else(|| {
             Refusal::new(
                 "rule_fields",
-                "Edit description, postings, schedule, date, status, amount or notes",
+                "Edit description, postings, schedule, date, status, amount, notes or sources",
             )
         })?;
     for (key, value) in patch {

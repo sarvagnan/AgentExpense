@@ -45,7 +45,7 @@
 }
 .match-options label,
 .payment-match footer label,
-.payment-match footer div,
+.payment-match footer .match-actions,
 .forecast-matches > div {
   display: flex;
   align-items: center;
@@ -73,14 +73,14 @@
   accent-color: var(--accent);
 }
 .match-share,
-.payment-match footer div,
+.payment-match footer .match-actions,
 .forecast-matches > div {
   flex-wrap: wrap;
 }
 .match-share input {
   max-width: 9em;
 }
-.payment-match footer div {
+.payment-match footer .match-actions {
   justify-content: flex-end;
 }
 .payment-match [role="alert"] {

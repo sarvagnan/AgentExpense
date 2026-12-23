@@ -202,7 +202,7 @@ class RuleWrites(WriteCase):
             ),
             (
                 "rule_fields",
-                "Edit description, postings, schedule, date, status, amount or notes",
+                "Edit description, postings, schedule, date, status, amount, notes or sources",
                 dict(action="edited", rule={"extra": True}),
             ),
             ("fixed_rule", "Bills need a varying rule", dict(action="bill-removed")),

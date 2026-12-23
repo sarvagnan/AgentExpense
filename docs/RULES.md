@@ -57,22 +57,47 @@ If the date, amount, paying account or categories changed, check **Possible
 payments already recorded** on Forecast or **Match saved payment** on a rule.
 Add also offers a check after a matching expense has been saved. Compare
 the due date, planned amount and account with the actual charge. Choose
-**Link payment** only if this was the payment for that occurrence.
+**Link payment** only if this was a payment for that rule.
 
-The current occurrence of an active rule without a saved bill can match a
-confirmed, unassigned payment in the same currency within 14 days of the due
-date. It must belong to that occurrence. A shared payee needs a matching
+An active rule without a saved bill can match a confirmed payment in the same
+currency that no other rule uses. A shared payee needs a matching
 destination, amount or exact day. Without a shared payee the destination and
-amount must match within three days. Varying rules also need a shared payee
-and a simple payment. Unresolved duplicates are excluded.
+amount must match within three days of the nearest due date. Varying rules also
+need a shared payee and a simple payment. Unresolved duplicates are excluded.
+Forecast and Add suggest only payments nearest to the current due date and
+within 14 days of it.
+
+### Choose which due date a payment covered
+
+**Match saved payment** also offers earlier and later due dates: the one nearest
+to the payment, and others up to two months before or after it. Payments and due
+dates stay within a year of the current due date. A due date that already has a
+payment is not offered, including one covered by a matching payment without a
+link. The dialog shows the next due date before you save.
+
+- An earlier due date records which period was paid. The next due date stays.
+- The current due date moves the rule to the next unpaid one.
+- A later due date also moves past the unpaid ones before it. The dialog lists
+  them as skipped.
+
+A payment already linked to the rule within two months of the current due date can
+be moved to another due date. The date it covered is unpaid again. A payment that
+settled a saved bill, or two rules at once, keeps its due date.
+
+A linked payment counts for the due date it names, however late it was paid. It
+does not make the rule stale, or hold back the next payment. Editing the payment's
+date keeps a due date you chose. Delete, or an edit that removes the link, returns
+the rule to where it was before the match; if later payments have moved the rule
+on, Delete makes the payment's own due date due again, as for any payment.
 
 If two eligible fixed rules have the same due date and the amounts add up
 exactly, choose whether the charge covered both or just the selected rule.
-**Link both rules** advances both schedules in one save. The actual entry
+**Link both rules** advances both schedules in one save. This is offered only for
+the current due date. The actual entry
 keeps one primary rule link. The checked change records both schedule changes
 and identifies the second link for history, Delete and Restore.
 
-A match records no new charge. Each schedule advances from its planned date.
+A match records no new charge. A schedule advances from its planned date.
 A fixed rule keeps its usual payment details. A varying rule recalculates its
 estimate. Editing a note or reference keeps the link. The server rechecks
 the current payments and rules under the ledger lock before saving.
@@ -119,7 +144,7 @@ When an agent proposal matches one rule, Queue asks the same question before
 saving. The server rechecks the answer against the proposal, rule and occurrence
 under the ledger lock. A missing payer asks for `account`. `remember_account: true` changes
 the rule's payer. The account must use the planned payment currency. Complex
-conversion changes require editing the balanced rule postings first.
+conversion changes require editing the rule's postings first.
 
 Costs are retained as planned conversions. Foreign usual payments do not ask for
 a rate; the entry note, saved result and audit mark the estimate and explain that
@@ -139,8 +164,9 @@ Operation bodies:
 - `{"action":"made","rule":{…}}`, or `entry_id` to use an owner proposal.
   A missing rule ID is allocated. Owner creation is explicit.
 - `{"action":"edited","rule_id":"…","version":"…","rule":{…}}` patches
-  description, postings, schedule, date or status. A schedule sets date to `from`;
-  date alone updates `schedule.from`.
+  description, postings, schedule, date, status, amount, notes or `evidence` (its
+  sources, in order). A schedule sets date to `from`; date alone updates
+  `schedule.from`. A new `Bills/` source must be a file already in the ledger.
 - `paused`, `resumed`, `ended`, `restored`, `removed`, `kept`: `rule_id` and
   `version`. Paused resumes; ended/removed restores. Removing retains all actuals
   and records every covered payment as suppression evidence. Keep records the
@@ -208,9 +234,13 @@ Forecast has Overview and Rules views (`forecast/?section=rules`). Rules shows
 native amounts, full payment/category, cadence, next due, last paid, lifecycle and
 weekly-review state. Live Rules keeps the previous list visible and retries while it
 refreshes after commits or at midnight. The built host snapshot is read-only.
-Simple two-posting rules have amount/account/destination fields; multi-posting rules
-and conversions retain their full balanced postings as read-only facts. The CLI
-can edit those postings. Lifecycle actions and new rules use the same checked
+Simple two-posting rules have amount/account/destination fields. **Split or convert**
+opens the full postings, and rules with several postings or a conversion open there:
+accounts, signed amounts, currencies and total or per-unit costs. The amounts must
+balance before saving. **Sources** lists where the rule's amount and dates come from:
+a file filed with one of its payments, or a short description. Attach a new file to a
+payment first. A file cited by a rule stays filed when its payment is deleted.
+Lifecycle actions and new rules use the same checked
 operation API. Dismissing a suggestion uses `removed` with its proposed `rule`
 and no `rule_id`; the server recomputes the current suggestion and retains a
 removed rule with suppression evidence, so a reload does not bring it back.
@@ -389,8 +419,7 @@ The agent answer and prompt are unchanged: the server owns the rule link.
 The Rules editor offers expense categories and investment destinations labelled
 “Invest in”. Simple contributions in the paying currency support fixed amounts,
 Varies, the median estimate and unpaid bills. An investment in units or another
-currency keeps its full balanced postings in the read-only editor; use the rules
-CLI to edit those conversions. Rules displays and sorts costed unit contributions
+currency is edited as full postings with a cost. Rules displays and sorts costed unit contributions
 by their money cost; Add as usual scales from that same money amount. Incompatible investment currencies are disabled
 when choosing a simple destination.
 

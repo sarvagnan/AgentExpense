@@ -657,7 +657,9 @@ class Rule(Strict):
         "removal", "Removal evidence; required when removed.", (P, SV)
     )
     bill: Bill | None = field("bill", "A received unpaid bill, or null.", (P, SV))
-    evidence: list[Line] = field("evidence", "Evidence carried by older rules.", (H,))
+    evidence: list[Line] = field(
+        "evidence", "Sources of its amount and dates: filed paths or short texts.", (P,)
+    )
     references: References | None = field(
         "references", "Identifiers carried by older rules, or null.", (H,)
     )

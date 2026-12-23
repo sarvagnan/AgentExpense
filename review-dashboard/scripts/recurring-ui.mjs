@@ -339,6 +339,21 @@ export const complexRule = (rule, accounts = {}) =>
   rule.postings.length !== 2 ||
   rule.postings.some((p) => p.cost) ||
   mainPostings(rule, accounts).length !== 1;
+/** What the postings leave over, by currency: a cost stands in for the amount it prices. */
+export function unbalancedAmounts(postings) {
+  const totals = /** @type {Record<string, number>} */ ({});
+  for (const p of postings) {
+    const amount = Number(p.amount),
+      code = p.cost ? p.cost.commodity : p.commodity;
+    const value = !p.cost
+      ? amount
+      : p.cost.per === "unit"
+        ? amount * Number(p.cost.amount)
+        : Math.sign(amount) * Number(p.cost.amount);
+    totals[code] = (totals[code] || 0) + value;
+  }
+  return Object.entries(totals).filter(([, total]) => Math.abs(total) > 1e-6);
+}
 const varyingIndexCache = new WeakMap();
 
 /**
@@ -482,10 +497,9 @@ export function varyingAmountCheck(rule, value) {
     : null;
 }
 export function ruleStatus(rule, today) {
+  // A linked payment counts for the due date it names, however late it was paid.
   const paid = (rule.payments || [rule.last_payment].filter(Boolean)).some(
-    (p) =>
-      (p.rule?.id === rule.id && p.rule.occurrence > p.date ? p.rule.occurrence : p.date) >=
-      rule.date,
+    (p) => (p.rule?.id === rule.id ? p.rule.occurrence : p.date) >= rule.date,
   );
   return rule.lifecycle && rule.lifecycle !== "active"
     ? rule.lifecycle
@@ -526,10 +540,15 @@ export function cadenceLabel({ every, interval = 1 }) {
 export function nextDueForPayment(rule, day, reanchor = false) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)))
     return rule.next_due || rule.date;
-  const latest = (rule.payments || []).reduce((last, p) => (p.date > last ? p.date : last), "");
+  const bucket = periodFor(rule, day);
+  // A late payment for an earlier due date leaves this one unpaid.
+  const latest = (rule.payments || []).reduce(
+    (last, p) =>
+      p.date > last && !(p.rule?.id === rule.id && p.rule.occurrence < bucket) ? p.date : last,
+    "",
+  );
   if (!reanchor && latest && day < latest) return rule.next_due || rule.date;
-  const bucket = periodFor(rule, day),
-    through = day > bucket ? day : bucket;
+  const through = day > bucket ? day : bucket;
   if (reanchor && day < bucket) return occurrenceDate(day, scheduleStep(rule.schedule));
   if (!reanchor && through < rule.date) return rule.date;
   const { from, "anchor-day": anchor } = rule.schedule;

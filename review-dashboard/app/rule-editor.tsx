@@ -10,15 +10,25 @@ import { ActionFeedback } from "./live/pending-actions";
 import { useRef, useState } from "react";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
-import { Dialog, money, dayLabel, monthLong, useDocumentScrollLock } from "./ui";
+import {
+  Dialog,
+  Icon,
+  money,
+  dayLabel,
+  evidenceHref,
+  monthLong,
+  useDocumentScrollLock,
+} from "./ui";
+import { AccountField } from "./live/account-field";
 import {
   complexRule,
   mainPostings,
   payer,
   varyingDetails,
   ruleDestinations,
+  unbalancedAmounts,
 } from "../scripts/recurring-ui.mjs";
-import { type Rule, useRuleOperation } from "./live/rules-api";
+import { type Rule, type RulePosting, useRuleOperation } from "./live/rules-api";
 import type { ReviewLink } from "./review/weekly-api";
 import { SuggestionBanner } from "./review/suggestion-diff";
 import { accountFieldLabel } from "./account-labels";
@@ -26,6 +36,19 @@ const metadata = () => dashboard.meta.accounts;
 // Match the store check's Unicode word boundaries and case folding.
 const nextOccurrenceNote =
   /(?<![\p{L}\p{N}_])(?:next (?:forecast )?(?:payment|renewal|contribution|due)|forecast starts)(?![\p{L}\p{N}_])/iu;
+const withDecimals = (amount: string) => {
+  const text = String(amount).trim();
+  return !text || text.includes(".") ? text : text + ".00";
+};
+const completePosting = (p: RulePosting) => ({
+  ...p,
+  amount: withDecimals(p.amount),
+  commodity: p.commodity.trim(),
+  cost: p.cost
+    ? { ...p.cost, amount: withDecimals(p.cost.amount), commodity: p.cost.commodity.trim() }
+    : null,
+});
+const isAmount = (text: string) => /^-?[0-9]+(\.[0-9]+)?$/.test(text) && Number(text) !== 0;
 export function RuleEditor({
   rule,
   onClose,
@@ -78,6 +101,17 @@ export function RuleEditor({
   const [notes, setNotes] = useRetainedState(formKey + "notes", originalNotes);
   const noteLines = notes === originalNotes ? (rule?.notes ?? []) : notes ? notes.split("\n") : [];
   const invalidNote = nextOccurrenceNote.test(notes.replace(/[İı]/g, "i"));
+  // The full postings replace the simple amount, account and category fields when set.
+  const [rows, setRows] = useRetainedState<RulePosting[] | null>(
+    formKey + "postings",
+    complex ? rule!.postings : null,
+  );
+  const full = !!rows,
+    postingRows = rows?.map(completePosting) ?? [];
+  const savedSources = rule?.evidence ?? [];
+  const [sources, setSources] = useRetainedState<string[]>(formKey + "sources", savedSources);
+  const [newSource, setNewSource] = useRetainedState(formKey + "new-source", "");
+  const allSources = [...new Set([...sources, newSource.trim()].filter(Boolean))];
   const fields = [
     "description",
     "amount",
@@ -89,6 +123,9 @@ export function RuleEditor({
     "anchor",
     "mode",
     "notes",
+    "postings",
+    "sources",
+    "new-source",
     "version",
   ].map((key) => formKey + key);
   const [baseVersion, setBaseVersion] = useRetainedState<string | null>(
@@ -115,9 +152,20 @@ export function RuleEditor({
     setAnchor(rule?.schedule["anchor-day"] || Number((rule?.date || localDate()).slice(8)));
     setMode(rule?.amount === "varies" ? "varies" : "fixed");
     setNotes(originalNotes);
+    setRows(complex ? rule!.postings : null);
+    setSources(savedSources);
+    setNewSource("");
     setBaseVersion(rule?.version || null);
     clearRetained(fields);
   };
+  // Buttons change these fields without a change event, so they record the edit themselves.
+  const touched =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      guard.touch();
+      setBaseVersion(baseVersion);
+      set(value);
+    };
   const saveTicket = useRef<number | null>(null);
   const op = useRuleOperation(
     () => onSaved(() => saveTicket.current !== null && guard.unchanged(saveTicket.current)),
@@ -152,16 +200,25 @@ export function RuleEditor({
     accounts[category]?.kind !== "investment" ||
     accounts[category]?.currency ===
       (accounts[account]?.currency || dashboard.meta.ledger.defaultCurrency);
+  const priced = postingRows.every(
+    (p) =>
+      isAmount(p.amount) &&
+      !!p.commodity &&
+      (!p.cost || (isAmount(p.cost.amount) && !!p.cost.commodity)),
+  );
+  const leftOver = full && priced ? unbalancedAmounts(postingRows) : [];
   const valid =
     !invalidNote &&
-    (complex || compatible) &&
+    (full
+      ? priced && !leftOver.length && postingRows.length > 1 && postingRows.every((p) => p.account)
+      : compatible) &&
     !!description.trim() &&
     !!date &&
     Number.isInteger(interval) &&
     interval > 0 &&
     anchor >= 1 &&
     anchor <= 31 &&
-    (complex || (Number(amount) > 0 && !!account && !!category));
+    (full || (Number(amount) > 0 && !!account && !!category));
   const latest = useRef("");
   latest.current = JSON.stringify([
     description,
@@ -174,6 +231,8 @@ export function RuleEditor({
     anchor,
     mode,
     notes,
+    postingRows,
+    allSources,
   ]);
   async function save() {
     const submitted = latest.current,
@@ -181,9 +240,9 @@ export function RuleEditor({
     saveTicket.current = ticket;
     if (!valid || stale) return;
     const currency = accounts[account]?.currency || dashboard.meta.ledger.defaultCurrency;
-    const quantity = String(amount).includes(".") ? String(amount) : String(amount) + ".00";
-    const postings = complex
-      ? rule!.postings
+    const quantity = withDecimals(amount);
+    const postings = full
+      ? postingRows
       : [
           { account: category, amount: quantity, commodity: currency },
           { account, amount: "-" + quantity, commodity: currency },
@@ -195,6 +254,9 @@ export function RuleEditor({
       schedule: { every, interval, from: date, "anchor-day": anchor },
       date,
       notes: noteLines,
+      ...(JSON.stringify(allSources) === JSON.stringify(savedSources)
+        ? {}
+        : { evidence: allSources }),
     };
     const reviewed =
       review &&
@@ -210,6 +272,8 @@ export function RuleEditor({
         rule.schedule["anchor-day"] || Number(rule.date.slice(8)),
         rule.amount === "varies" ? "varies" : "fixed",
         originalNotes,
+        complex ? rule.postings.map(completePosting) : [],
+        savedSources,
       ]) === submitted;
     const body = rule
       ? {
@@ -239,18 +303,20 @@ export function RuleEditor({
         every === savedRule.schedule?.every &&
         interval === savedRule.schedule?.interval &&
         anchor === savedRule.schedule?.["anchor-day"] &&
-        (complex ||
-          (savedRule.postings?.some(
-            (posting: { account: string; amount: string }) =>
-              posting.account === category && Number(posting.amount) === Number(amount),
-          ) &&
+        (full
+          ? JSON.stringify(savedRule.postings) === JSON.stringify(postingRows)
+          : savedRule.postings?.some(
+              (posting: { account: string; amount: string }) =>
+                posting.account === category && Number(posting.amount) === Number(amount),
+            ) &&
             savedRule.postings?.some(
               (posting: { account: string; amount: string }) =>
                 posting.account === account && Number(posting.amount) === -Number(amount),
-            )))
+            ))
       : !hasRetained(fields);
     const matchesNotes =
-      JSON.stringify(noteLines) === JSON.stringify(savedRule?.notes ?? rule?.notes ?? []);
+      JSON.stringify([noteLines, allSources]) ===
+      JSON.stringify([savedRule?.notes ?? rule?.notes ?? [], savedRule?.evidence ?? savedSources]);
     const ticket = guard.begin();
     saveTicket.current = ticket;
     await retryWrite(item.id);
@@ -325,7 +391,7 @@ export function RuleEditor({
                 name="rule-amount-mode"
                 checked={mode === "varies"}
                 onChange={() => setMode("varies")}
-                disabled={complex}
+                disabled={full}
               />
               Varies
             </label>
@@ -371,31 +437,13 @@ export function RuleEditor({
               </button>
             </section>
           )}
-          {complex ? (
-            <section className="rule-readonly" aria-label="Read-only postings">
-              <h3>Postings</h3>
-              <p className="live-hint">
-                This rule has several postings or a conversion. Edit its complete balanced postings
-                with the rules CLI.
-              </p>
-              <dl>
-                {rule!.postings.map((p, i) => (
-                  <div key={i}>
-                    <dt title={p.account}>{accountFieldLabel(p.account, accounts)}</dt>
-                    <dd>
-                      {money(Number(p.amount), p.commodity)}
-                      {p.cost && (
-                        <>
-                          {" "}
-                          · {p.cost.per === "unit" ? "each" : "total"}{" "}
-                          {money(Number(p.cost.amount), p.cost.commodity)}
-                        </>
-                      )}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
+          {rows ? (
+            <PostingRows
+              rows={rows}
+              leftOver={leftOver}
+              onChange={touched(setRows)}
+              onSimple={complex ? undefined : () => touched(setRows)(null)}
+            />
           ) : (
             <>
               <label>
@@ -467,10 +515,27 @@ export function RuleEditor({
                   ))}
                 </select>
               </label>
-              <p className="live-hint">
-                Investment destinations use the paying currency. For units or a conversion, edit the
-                full balanced postings with the rules CLI.
-              </p>
+              {mode === "fixed" && (
+                <div className="rule-split">
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => {
+                      const code =
+                        accounts[account]?.currency || dashboard.meta.ledger.defaultCurrency;
+                      touched(setRows)([
+                        { account: category, amount, commodity: code },
+                        { account, amount: amount && "-" + amount, commodity: code },
+                      ]);
+                    }}
+                  >
+                    Split or convert
+                  </button>
+                  <span className="live-hint">
+                    For several categories, investment units or another currency.
+                  </span>
+                </div>
+              )}
             </>
           )}
           <div className="rule-form-grid">
@@ -547,6 +612,13 @@ export function RuleEditor({
               Use Next date and Schedule for the next occurrence.
             </p>
           )}
+          <Sources
+            rule={rule}
+            sources={sources}
+            typed={newSource}
+            onType={touched(setNewSource)}
+            onChange={touched(setSources)}
+          />
           <div className="action-error-slot">
             {op.error && (
               <p role="alert" className="live-error">
@@ -628,6 +700,270 @@ export function RuleEditor({
         </footer>
       </form>
     </Dialog>
+  );
+}
+
+function PostingRows({
+  rows,
+  leftOver,
+  onChange,
+  onSimple,
+}: {
+  rows: RulePosting[];
+  leftOver: [string, number][];
+  onChange: (rows: RulePosting[]) => void;
+  onSimple?: () => void;
+}) {
+  const change = (index: number, patch: Partial<RulePosting>) =>
+    onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  return (
+    <section className="rule-postings" aria-label="Postings">
+      <h3>Postings</h3>
+      <p className="live-hint">
+        Positive amounts receive money; negative amounts pay. Use a cost for investment units or
+        another currency.
+      </p>
+      {rows.map((p, i) => {
+        const name = `Posting ${i + 1}`;
+        return (
+          <fieldset key={name} className="hand-posting">
+            <legend className="sr-only">{name}</legend>
+            <p className="hand-posting-title" aria-hidden="true">
+              {name}
+            </p>
+            <AccountField
+              existing
+              value={p.account}
+              onChange={(account) =>
+                change(i, {
+                  account,
+                  commodity: p.commodity || metadata()[account]?.currency || "",
+                })
+              }
+            />
+            <label className="hand-amount">
+              Amount
+              <input
+                className="field"
+                value={p.amount}
+                onChange={(e) => change(i, { amount: e.target.value })}
+                pattern="-?[0-9]+(\.[0-9]+)?"
+                title="A number such as 25.00, or -25.00 for the paying account"
+                required
+              />
+            </label>
+            <label className="hand-commodity">
+              Currency
+              <input
+                className="field"
+                value={p.commodity}
+                autoCapitalize="characters"
+                spellCheck={false}
+                onChange={(e) => change(i, { commodity: e.target.value })}
+                required
+              />
+            </label>
+            <button
+              type="button"
+              className="icon-button hand-remove"
+              aria-label={`Remove posting ${i + 1}`}
+              title="Remove posting"
+              disabled={rows.length <= 2}
+              onClick={() => onChange(rows.filter((_, n) => n !== i))}
+            >
+              <Icon name="close" />
+            </button>
+            <label className="hand-cost-toggle">
+              <input
+                type="checkbox"
+                checked={!!p.cost}
+                onChange={(e) =>
+                  change(i, {
+                    cost: e.target.checked ? { amount: "", commodity: "", per: "total" } : null,
+                  })
+                }
+              />
+              Cost
+            </label>
+            {p.cost && (
+              <>
+                <label className="hand-cost-per">
+                  Cost covers
+                  <select
+                    aria-label="Cost covers"
+                    className="field"
+                    value={p.cost.per}
+                    onChange={(e) =>
+                      change(i, {
+                        cost: { ...p.cost!, per: e.target.value as "unit" | "total" },
+                      })
+                    }
+                  >
+                    <option value="total">The whole amount</option>
+                    <option value="unit">Each unit</option>
+                  </select>
+                </label>
+                <label className="hand-cost-amount">
+                  Cost amount
+                  <input
+                    className="field"
+                    inputMode="decimal"
+                    pattern="[0-9]+(\.[0-9]+)?"
+                    value={p.cost.amount}
+                    onChange={(e) => change(i, { cost: { ...p.cost!, amount: e.target.value } })}
+                    required
+                  />
+                </label>
+                <label className="hand-cost-commodity">
+                  Cost currency
+                  <input
+                    className="field"
+                    value={p.cost.commodity}
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    onChange={(e) => change(i, { cost: { ...p.cost!, commodity: e.target.value } })}
+                    required
+                  />
+                </label>
+              </>
+            )}
+          </fieldset>
+        );
+      })}
+      <div className="rule-split">
+        <button
+          type="button"
+          className="button plain"
+          onClick={() =>
+            onChange([
+              ...rows,
+              { account: "", amount: "", commodity: rows[0]?.commodity || "", cost: null },
+            ])
+          }
+        >
+          <Icon name="plus" />
+          Add posting
+        </button>
+        {onSimple && (
+          <button type="button" className="button plain" onClick={onSimple}>
+            Use one category instead
+          </button>
+        )}
+      </div>
+      <p className="rule-balance" role="status">
+        {leftOver.map(([currency, total]) => (
+          <span key={currency}>
+            {total > 0 ? "Paid amounts fall short by " : "Paid amounts are over by "}
+            {money(Math.abs(total), currency)}.{" "}
+          </span>
+        ))}
+      </p>
+    </section>
+  );
+}
+
+const fileLabel = (source: string) =>
+  source.startsWith("Bills/") ? source.split("/").slice(1).join(" · ") : source;
+function Sources({
+  rule,
+  sources,
+  typed,
+  onType,
+  onChange,
+}: {
+  rule?: Rule;
+  sources: string[];
+  typed: string;
+  onType: (text: string) => void;
+  onChange: (sources: string[]) => void;
+}) {
+  // Files already filed with this rule's payments; a new file is attached to a payment first.
+  const paid = new Set(rule?.payments?.map((p) => p.id));
+  const files = [
+    ...new Set(
+      dashboard.transactions
+        .filter((t) => paid.has(t.storeId || t.id))
+        .flatMap((t) => t.sources)
+        .filter((source) => source.startsWith("Bills/") && !sources.includes(source)),
+    ),
+  ];
+  const add = () => {
+    const source = typed.trim();
+    if (!source) return;
+    if (!sources.includes(source)) onChange([...sources, source]);
+    onType("");
+  };
+  return (
+    <section className="rule-sources hand-attachments" aria-label="Sources">
+      <h3>Sources</h3>
+      <p className="live-hint">Where the amount and dates come from.</p>
+      {!!sources.length && (
+        <ul className="filed-evidence">
+          {sources.map((source) => {
+            const href = evidenceHref(source);
+            return (
+              <li key={source}>
+                {href ? (
+                  <a href={href} target="_blank" rel="noopener">
+                    {fileLabel(source)}
+                  </a>
+                ) : (
+                  <span>{source}</span>
+                )}
+                <button
+                  type="button"
+                  className="button plain"
+                  aria-label={`Remove ${fileLabel(source)}`}
+                  onClick={() => onChange(sources.filter((s) => s !== source))}
+                >
+                  Remove
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!!files.length && (
+        <label>
+          <span className="field-label">Add a file from a payment</span>
+          <select
+            aria-label="Add a file from a payment"
+            className="field"
+            value=""
+            onChange={(e) => e.target.value && onChange([...sources, e.target.value])}
+          >
+            <option value="">Choose a file</option>
+            {files.map((source) => (
+              <option key={source} value={source}>
+                {fileLabel(source)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <div>
+        <label className="field-label" htmlFor="rule-source">
+          Describe a source
+        </label>
+        <div className="rule-source-add">
+          <input
+            id="rule-source"
+            className="field"
+            value={typed}
+            placeholder="Lease, page 2"
+            onChange={(e) => onType(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              add();
+            }}
+          />
+          <button type="button" className="button" disabled={!typed.trim()} onClick={add}>
+            Add source
+          </button>
+        </div>
+      </div>
+    </section>
   );
 }
 

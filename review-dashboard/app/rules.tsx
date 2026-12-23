@@ -208,6 +208,10 @@ export default function Rules({ online }: { online: boolean | null }) {
               busy={settling.includes(rule.id)}
               onEdit={setEditing}
               settle={(action, proposal) => settle(rule, action, proposal)}
+              onMatched={async () => {
+                await refresh();
+                release();
+              }}
               retry={retry}
               owner={op.owner}
             />
@@ -289,6 +293,7 @@ export function RuleRow({
   busy,
   onEdit,
   settle,
+  onMatched,
   retry,
   owner,
 }: {
@@ -298,6 +303,7 @@ export function RuleRow({
   busy: boolean;
   onEdit: (rule: Rule) => void;
   settle: (action: string, proposal?: string) => void;
+  onMatched?: () => void;
   retry?: (item: DirectWrite) => void;
 }) {
   const life = rule.lifecycle || "active",
@@ -389,10 +395,11 @@ export function RuleRow({
         </button>
         {life === "active" && !rule.bill && (
           <MatchButton
-            key={rule.date}
+            again
             target={rule.id}
             label="Match saved payment"
             disabled={readonly || busy}
+            onSaved={onMatched}
           />
         )}
         {(life === "active" || life === "paused") && (

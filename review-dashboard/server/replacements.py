@@ -232,26 +232,32 @@ def correction_rules(documents, root, before, after):
         )
 
     varying = rule.get("amount") == "varies"
-    bill_payments = set()
-    lines = []
-    if varying:
-        from read_cache import committed_inputs
+    from read_cache import committed_inputs
+    from rules_commands import correction
+    from rules_service import chosen_links, released_due
 
-        lines = committed_inputs(root, [], audit=True)[2]
-        bill_payments = {
+    lines = committed_inputs(root, [], audit=True)[2]
+    links = chosen_links(lines)
+    chosen = {
+        e["id"]
+        for e in (before, *entries(documents))
+        if e["rule"] and links.get(e["id"], (None,))[0] == e["rule"]
+    }
+    due = released_due(before, rule, links)
+    planned = correction(root, documents, before, after, lines, chosen, due)
+    if planned is not None:
+        return planned
+    fixed_occurrence = set(chosen)
+    if varying:
+        fixed_occurrence |= {
             r.get("entry_id")
             for r in lines
             if r["kind"] == "rule" and r["rule_action"] == "bill-paid"
         }
-    from rules_commands import correction
-
-    planned = correction(root, documents, before, after, lines)
-    if planned is not None:
-        return planned
-    # A metadata-only correction preserves an explicit one-off payment match.
-    unchanged = before["date"] == after["date"] and signature(before) == signature(
-        after
-    )
+    # A correction that keeps the payment preserves an explicit one-off match.
+    unchanged = (
+        before["date"] == after["date"] or before["id"] in chosen
+    ) and signature(before) == signature(after)
     kept = (
         unchanged
         or same_payment(after, rule, accounts)
@@ -267,7 +273,7 @@ def correction_rules(documents, root, before, after):
         after["rule"] = dict(
             id=rule["id"],
             occurrence=link["occurrence"]
-            if before["date"] == after["date"] or before["id"] in bill_payments
+            if before["date"] == after["date"] or before["id"] in fixed_occurrence
             else period_for(rule, after["date"]),
         )
     else:
@@ -281,25 +287,25 @@ def correction_rules(documents, root, before, after):
     def paid_through(entry):
         return (
             entry["rule"]["occurrence"]
-            if entry["id"] in bill_payments
+            if entry["id"] in fixed_occurrence
             else max(entry["date"], entry["rule"]["occurrence"])
         )
 
-    latest_before = max(
-        [before, *actual],
-        key=lambda e: (paid_through(e) if varying else e["date"], e["id"]),
-    )
+    def order(entry):
+        ordered = varying or entry["id"] in chosen
+        return (paid_through(entry) if ordered else entry["date"], entry["id"])
+
+    latest_before = max([before, *actual], key=order)
     # An older correction never shifts the current schedule, nor does one that keeps the
     # payment's date and link: the schedule may hold a day the owner chose for this payment.
-    unmoved = kept and before["date"] == after["date"]
-    if latest_before["id"] == before["id"] and not unmoved:
+    unmoved = kept and (before["date"] == after["date"] or before["id"] in chosen)
+    if not kept and due:
+        rule["date"] = rule["schedule"]["from"] = due
+    elif latest_before["id"] == before["id"] and not unmoved:
         if kept:
             actual.append(after)
         if actual:
-            latest = max(
-                actual,
-                key=lambda e: (paid_through(e) if varying else e["date"], e["id"]),
-            )
+            latest = max(actual, key=order)
             start = deepcopy(rule)
             start["date"] = start["schedule"]["from"] = latest["rule"]["occurrence"]
             rules[rules.index(rule)] = rule = advance(start, paid_through(latest))

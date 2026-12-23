@@ -2,13 +2,13 @@ import { discardEdit } from "./edit-recovery";
 import { subscribeWrites, writeSnapshot, dismissWrite, retryWrite } from "./direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-state";
 import { ActionFeedback, PendingLabel } from "./pending-actions";
-import { useCallback, useEffect, useMemo, useRef, useState, type AriaAttributes } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BalanceNotice, balanceSource, type BalanceRefusal } from "./balance-refusal";
 import { formatCalendarDate } from "../date-time";
 import { ApiError } from "./api";
 import { dashboard } from "../data";
 import { Dialog, Icon, plural, copyAndAnnounce, dayLabel } from "../ui";
-import { accountFieldLabel } from "../account-labels";
+import { AccountField } from "./account-field";
 import { ExtensionFields } from "../extensions";
 import { SuggestionBanner } from "../review/suggestion-diff";
 import {
@@ -23,131 +23,7 @@ import {
 } from "./api";
 
 const liveEditors = new Map<string, string>();
-const NEW = "\u0000new";
 type FieldIssue = { field?: string; message: string; unchanged?: boolean };
-/** Every account the ledger knows: declared metadata and every account an entry uses. */
-function knownAccounts() {
-  const set = new Set(Object.keys(dashboard.meta.accounts));
-  for (const entry of dashboard.transactions)
-    for (const posting of entry.postings) set.add(posting.account);
-  return set;
-}
-const accountGroups = (known: Set<string>) => {
-  const meta = dashboard.meta.accounts,
-    all = [...known].sort((a, b) =>
-      accountFieldLabel(a, meta).localeCompare(accountFieldLabel(b, meta)),
-    );
-  return [
-    ["Accounts", all.filter((a) => meta[a]?.kind)],
-    ["Categories", all.filter((a) => !meta[a]?.kind && a.startsWith("Expenses:"))],
-    ["Income", all.filter((a) => !meta[a]?.kind && a.startsWith("Income:"))],
-    ["Other", all.filter((a) => !meta[a]?.kind && !/^(Expenses|Income):/.test(a))],
-  ] as const;
-};
-/** A posting's account: chosen by the name the rest of the app shows; the value stays the ledger path.
- * An account the ledger doesn't have yet is typed as an exact path. */
-function AccountField({
-  value,
-  readOnly,
-  onChange,
-  attributes,
-}: {
-  value: string;
-  readOnly: boolean;
-  onChange: (account: string) => void;
-  attributes: AriaAttributes;
-}) {
-  const known = useRef<Set<string>>(null as unknown as Set<string>);
-  known.current ??= knownAccounts();
-  const [typing, setTyping] = useState(() => !!value && !known.current.has(value));
-  const meta = dashboard.meta.accounts;
-  const options = useMemo(
-    () =>
-      readOnly || typing
-        ? null
-        : accountGroups(known.current)
-            .filter(([, list]) => list.length)
-            .map(([name, list]) => (
-              <optgroup key={name} label={name}>
-                {list.map((a) => (
-                  <option key={a} value={a}>
-                    {accountFieldLabel(a, meta)}
-                    {meta[a]?.kind && meta[a]?.currency ? ` · ${meta[a].currency}` : ""}
-                  </option>
-                ))}
-              </optgroup>
-            )),
-    [meta, readOnly, typing],
-  );
-  if (readOnly)
-    return (
-      <label>
-        Account
-        <input
-          aria-label="Account"
-          {...attributes}
-          readOnly
-          className="field"
-          value={value && known.current.has(value) ? accountFieldLabel(value, meta) : value}
-          title={value}
-        />
-      </label>
-    );
-  if (typing)
-    return (
-      <label>
-        Account
-        <span className="account-path-field">
-          <input
-            aria-label="Account"
-            {...attributes}
-            className="field"
-            value={value}
-            placeholder="Expenses:Category:Name"
-            spellCheck={false}
-            autoComplete="off"
-            onChange={(e) => onChange(e.target.value)}
-            required
-          />
-          <button
-            type="button"
-            className="button plain"
-            onClick={() => {
-              setTyping(false);
-              if (!known.current.has(value)) onChange("");
-            }}
-          >
-            Choose from list
-          </button>
-        </span>
-        <small className="live-hint">A new account: its exact ledger path.</small>
-      </label>
-    );
-  return (
-    <label>
-      Account
-      <select
-        aria-label="Account"
-        {...attributes}
-        className="field"
-        value={value}
-        title={value}
-        onChange={(e) => {
-          if (e.target.value === NEW) {
-            setTyping(true);
-            onChange("");
-          } else onChange(e.target.value);
-        }}
-        required
-      >
-        <option value="">Choose an account</option>
-        {options}
-        <option value={NEW}>New account…</option>
-      </select>
-    </label>
-  );
-}
-
 /** Edit entry opened from Ledger check › Ask the agent to fix it: what hledger found and what the agent proposes. */
 export function LedgerFixNotice({
   fix,

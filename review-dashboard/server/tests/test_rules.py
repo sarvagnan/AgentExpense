@@ -129,19 +129,18 @@ class RuleTests(Fixture):
             path = "/api/payment-matches"
             result = client.get(path, params=dict(target=first["id"])).json()
             self.assertEqual(result["candidates"][0]["also"][0]["id"], second["id"])
+            selection = dict(payment=paid["id"], due_date=first["date"])
             body = dict(
                 operation=secrets.token_hex(16),
                 target=first["id"],
                 issue="",
                 version=result["version"],
-                selection=dict(payment=paid["id"], also=second["id"]),
+                selection=dict(selection, also=second["id"]),
             )
             self.assertEqual(
                 client.post(
                     path,
-                    json=dict(
-                        body, selection=dict(payment=paid["id"], also=first["id"])
-                    ),
+                    json=dict(body, selection=dict(selection, also=first["id"])),
                 ).status_code,
                 409,
             )
@@ -200,16 +199,18 @@ class RuleTests(Fixture):
             preview = client.get(path, params=dict(target=rule["id"]))
             self.assertEqual(preview.status_code, 200, preview.text)
             self.assertIn("amount", preview.json()["candidates"][0]["changes"])
+            selection = dict(payment=paid["id"], due_date=rule["date"])
             body = dict(
                 target=rule["id"],
                 issue="",
                 operation=secrets.token_hex(16),
                 version=preview.json()["version"],
-                selection=paid["id"],
+                selection=selection,
             )
-            self.assertEqual(
-                client.post(path, json=dict(body, selection="unknown")).status_code, 409
-            )
+            for wrong in ("unknown", dict(selection, due_date="2026-10-16")):
+                self.assertEqual(
+                    client.post(path, json=dict(body, selection=wrong)).status_code, 409
+                )
             saved = client.post(path, json=body)
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertTrue(client.post(path, json=body).json()["replayed"])
@@ -234,6 +235,222 @@ class RuleTests(Fixture):
             outcome = correction_rules(updated, self.view, original, edited)
             self.assertEqual(outcome["status"], "kept")
             self.assertEqual(edited["rule"], original["rule"])
+
+    def match_ledger(self, day, *payments, rule=None):
+        """A rule and its unlinked payments, given as (id digit, payment date)."""
+        rule = rule or payment_rule(day=day)
+        self.fresh_ledger()
+        self.seed(
+            rule,
+            [as_entry(rule, id=digit * 16, date=paid) for digit, paid in payments],
+        )
+        return rule
+
+    def declare_travel(self):
+        path = self.ledger / "data/accounts.json"
+        accounts = read_json(path)
+        accounts["accounts"]["Expenses:Travel"] = {"category": None}
+        dump(path, accounts)
+
+    def due_dates(self, client, digit):
+        """The due dates offered for one payment, as {date: (next due, skipped)}."""
+        choice = client.get(
+            "/api/payment-matches", params=dict(target="f" + "0" * 14 + "1")
+        )
+        if choice.status_code != 200:
+            return {}
+        found = [c for c in choice.json()["candidates"] if c["id"] == digit * 16]
+        return {
+            d["date"]: (d["next_due"], d["skipped"])
+            for c in found
+            for d in c["due_dates"]
+        }
+
+    def settle(self, client, digit, due):
+        path = "/api/payment-matches"
+        target = "f" + "0" * 14 + "1"
+        body = dict(
+            operation=secrets.token_hex(16),
+            target=target,
+            issue="",
+            version=client.get(path, params=dict(target=target)).json()["version"],
+            selection=dict(payment=digit * 16, due_date=due),
+        )
+        return client.post(path, json=body)
+
+    def rule_state(self):
+        rule = snapshot(self.settings)["rules"][0]
+        return rule["next_due"], rule["rule_status"] == "stale"
+
+    def linked_due(self, digit):
+        entry = next(e for e in entries(load(self.view)) if e["id"] == digit * 16)
+        return (entry["rule"] or {}).get("occurrence")
+
+    def retention(self, client, **request):
+        url = "/api/retention/operations/" + secrets.token_hex(16)
+        response = client.post(url, json=request)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def delete(self, client, digit):
+        from replacements import entry_hash
+
+        entry = next(e for e in entries(load(self.view)) if e["id"] == digit * 16)
+        return self.retention(
+            client, action="delete", entry_id=entry["id"], version=entry_hash(entry)
+        )["item_id"]
+
+    def test_match_a_late_payment_to_an_earlier_due_date(self):
+        # Paid three days after the November due date, for October.
+        self.match_ledger("2026-11-15", ("2", "2026-11-14"), ("1", "2026-11-18"))
+        with self.client(worker=False) as client:
+            offered = self.due_dates(client, "1")
+            self.assertEqual(offered["2026-10-15"], ("2026-11-15", []))
+            self.assertEqual(offered["2026-11-15"], ("2026-12-15", []))
+            self.assertNotIn("2026-08-15", offered, "More than two months late")
+            saved = self.settle(client, "1", "2026-10-15")
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(self.linked_due("1"), "2026-10-15")
+            self.assertEqual(self.rule_state(), ("2026-11-15", False))
+            # The settled due date is no longer offered, and the server refuses it.
+            self.assertNotIn("2026-10-15", self.due_dates(client, "2"))
+            self.assertEqual(self.settle(client, "2", "2026-10-15").status_code, 409)
+            item = self.delete(client, "1")
+            self.assertEqual(self.rule_state()[0], "2026-11-15")
+            self.retention(client, action="restore", item_id=item)
+            self.assertEqual(self.linked_due("1"), "2026-10-15")
+            self.assertEqual(self.rule_state()[0], "2026-11-15")
+            # November is still unpaid, so its own earlier-dated payment moves the rule on.
+            self.assertEqual(self.settle(client, "2", "2026-11-15").status_code, 200)
+            self.assertEqual(self.rule_state(), ("2026-12-15", False))
+
+    def test_match_a_payment_to_a_later_due_date_and_undo_the_skip(self):
+        self.match_ledger("2026-11-15", ("1", "2026-11-14"))
+        with self.client(worker=False) as client:
+            self.assertEqual(
+                self.due_dates(client, "1")["2026-12-15"],
+                ("2027-01-15", ["2026-11-15"]),
+            )
+            self.assertEqual(self.settle(client, "1", "2026-12-15").status_code, 200)
+            self.assertEqual(self.rule_state(), ("2027-01-15", False))
+            item = self.delete(client, "1")
+            self.assertEqual(self.rule_state()[0], "2026-11-15")
+            self.retention(client, action="restore", item_id=item)
+            self.assertEqual(self.rule_state()[0], "2027-01-15")
+
+    def test_move_a_linked_payment_to_another_due_date(self):
+        self.match_ledger("2026-10-15", ("1", "2026-10-15"), ("2", "2026-10-20"))
+        with self.client(worker=False) as client:
+            self.assertEqual(self.settle(client, "1", "2026-10-15").status_code, 200)
+            self.assertEqual(self.settle(client, "2", "2026-11-15").status_code, 200)
+            self.assertEqual(self.rule_state()[0], "2026-12-15")
+            offered = self.due_dates(client, "2")
+            self.assertNotIn("2026-10-15", offered)
+            self.assertNotIn("2026-11-15", offered)
+            # Freeing November leaves it due again; October stays paid.
+            self.assertEqual(offered["2026-09-15"], ("2026-11-15", []))
+            self.assertEqual(offered["2026-12-15"], ("2027-01-15", ["2026-11-15"]))
+            self.assertEqual(self.settle(client, "2", "2026-09-15").status_code, 200)
+            self.assertEqual(self.rule_state()[0], "2026-11-15")
+            self.delete(client, "2")
+            self.assertEqual(self.rule_state()[0], "2026-11-15")
+
+    def test_delete_after_moving_a_payment_returns_the_first_unpaid_due_date(self):
+        for first, second, due in (
+            ("2026-11-15", "2026-12-15", "2027-01-15"),
+            ("2026-12-15", "2026-11-15", "2026-12-15"),
+        ):
+            with self.subTest(first=first, second=second):
+                self.match_ledger("2026-11-15", ("1", "2026-11-15"))
+                with self.client(worker=False) as client:
+                    self.assertEqual(self.settle(client, "1", first).status_code, 200)
+                    self.assertEqual(self.settle(client, "1", second).status_code, 200)
+                    self.assertEqual(self.rule_state()[0], due)
+                    self.delete(client, "1")
+                    self.assertEqual(self.rule_state()[0], "2026-11-15")
+
+    def test_matching_payment_without_a_link_already_covers_its_due_date(self):
+        self.match_ledger("2026-11-15", ("1", "2026-10-15"), ("2", "2026-11-12"))
+        with self.client(worker=False) as client:
+            self.assertIn("2026-10-15", self.due_dates(client, "1"))
+            self.assertNotIn("2026-10-15", self.due_dates(client, "2"))
+
+    def test_next_payment_advances_after_a_late_one(self):
+        self.match_ledger("2026-11-15", ("1", "2026-11-18"))
+        with self.client(worker=False) as client:
+            saved = self.settle(client, "1", "2026-10-15")
+            self.assertEqual(saved.status_code, 200, saved.text)
+        _, _, result = self.add_direct(date="2026-11-16")
+        self.assertEqual(result["rule"]["occurrence"], "2026-11-15")
+        self.assertEqual(result["next_due"], "2026-12-15")
+
+    def test_correction_keeps_or_returns_a_chosen_due_date(self):
+        from replacements import correction_rules
+
+        self.declare_travel()
+        self.match_ledger("2026-11-15", ("1", "2026-11-14"))
+        with self.client(worker=False) as client:
+            self.assertEqual(self.settle(client, "1", "2026-12-15").status_code, 200)
+        for core in ("1", "0"):
+            for change, status, link, due in (
+                (dict(date="2026-11-13"), "kept", "2026-12-15", "2027-01-15"),
+                (
+                    dict(
+                        postings=[
+                            posting("Expenses:Travel", "9.00"),
+                            posting("Assets:Cash", "-9.00"),
+                        ]
+                    ),
+                    "dropped",
+                    None,
+                    "2026-11-15",
+                ),
+            ):
+                with self.subTest(status=status, core=core):
+                    documents = load(self.view)
+                    before = entries(documents)[0]
+                    after = {**deepcopy(before), **change}
+                    with patch.dict(os.environ, EXPENSES_CORE=core):
+                        outcome = correction_rules(documents, self.view, before, after)
+                    self.assertEqual(outcome["status"], status)
+                    self.assertEqual(outcome["next_due"], due)
+                    expected = link and dict(id=before["rule"]["id"], occurrence=link)
+                    self.assertEqual(after["rule"], expected)
+
+    def test_edit_sources_and_split_postings(self):
+        self.declare_travel()
+        self.seed()
+        filed = self.ledger / "Bills/2026-10-15/lease.pdf"
+        filed.parent.mkdir(parents=True, exist_ok=True)
+        filed.write_bytes(b"%PDF-1.4 fictional lease")
+        self.checkpoint("Fictional lease")
+        rule = snapshot(self.settings)["rules"][0]
+
+        def edit(**form):
+            current = snapshot(self.settings)["rules"][0]
+            self.op("edited", rule_id=rule["id"], version=current["version"], rule=form)
+            return snapshot(self.settings)["rules"][0]
+
+        sources = ["Bills/2026-10-15/lease.pdf", "Lease, page 2"]
+        self.assertEqual(edit(evidence=sources)["evidence"], sources)
+        for bad in (
+            ["Bills/2026-10-15/missing.pdf"],
+            ["Bills/../ledger.json"],
+            ["Lease", "Lease"],
+            [" "],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                edit(evidence=bad)
+        self.assertEqual(edit(evidence=sources[1:])["evidence"], sources[1:])
+        split = [
+            posting("Expenses:Food", "60.00"),
+            posting("Expenses:Travel", "40.00"),
+            posting("Assets:Cash", "-100.00"),
+        ]
+        self.assertEqual(len(edit(postings=split)["postings"]), 3)
+        with self.assertRaisesRegex(ValueError, "balance"):
+            edit(postings=[*split[:2], posting("Assets:Cash", "-99.00")])
+        self.assertEqual(len(snapshot(self.settings)["rules"][0]["postings"]), 3)
 
     def test_usual_payment_keeps_history_on_rule(self):
         template = payment_rule()

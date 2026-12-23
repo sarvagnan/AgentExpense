@@ -282,7 +282,13 @@ pub(super) fn plan(
                 return Err(missing_facts());
             }
             let (paths_changed, entries, rules) = settings_facts(&snapshot.documents, &documents)?;
-            let repayment = !documents.contains_key(FORECAST);
+            // A late payment for an earlier due date leaves the rule's own date alone.
+            let repayment = entries.before.iter().all(|(id, old)| {
+                entries
+                    .after
+                    .get(id)
+                    .is_some_and(|new| old.get("rule") == new.get("rule"))
+            });
             let count = |rows: &ItemVersions, allowed: &[&str]| -> Result<usize, Refusal> {
                 if rows.before.keys().ne(rows.after.keys()) {
                     return Err(missing_facts());
@@ -313,10 +319,10 @@ pub(super) fn plan(
             )?;
             let schedules = count(&rules, &["date", "schedule", "postings"])?;
             if repayment {
-                if !(2..=101).contains(&charges) {
+                if !(2..=101).contains(&charges) || schedules != 0 {
                     return Err(missing_facts());
                 }
-            } else if charges != 1 || !(1..=2).contains(&schedules) || resolution.is_some() {
+            } else if charges != 1 || schedules > 2 || resolution.is_some() {
                 return Err(missing_facts());
             }
             let result = json!({"audit_id":context.audit_id});

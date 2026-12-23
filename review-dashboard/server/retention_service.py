@@ -23,7 +23,14 @@ from ledger_lock import (
 from ledger_manifest import read_manifest
 from read_cache import committed_inputs
 from replacements import entry_hash, safe_evidence, statement_locked
-from rules_service import policy, digest, ignored_entries, combined_payments
+from rules_service import (
+    chosen_links,
+    combined_payments,
+    digest,
+    ignored_entries,
+    policy,
+    released_due,
+)
 from retention import AdditionTimes, limits
 from store import load_readonly, entries
 from ledger_lock import LedgerBusy
@@ -119,7 +126,8 @@ def file_plan(documents, root, entry, reserved=(), *, evidence_root=None):
             if e["id"] != entry["id"]
         )
         others += sum(
-            source in (r["bill"] or {}).get("evidence", [])
+            (source in r["evidence"])
+            + (source in (r["bill"] or {}).get("evidence", []))
             for r in documents[root / "data/forecast.json"]
         )
         others += sum(
@@ -704,6 +712,16 @@ class Retention:
             if not any(e["rule"] == entry["rule"] for e in candidate):
                 facts["paid_bill"] = paid_bill(lines, entry["id"])
             facts["paired_rule"] = paired_rule(lines, entry)
+            rule = next(
+                (
+                    r
+                    for r in docs[root / "data/forecast.json"]
+                    if r["id"] == entry["rule"]["id"]
+                ),
+                None,
+            )
+            if rule:
+                facts["due"] = released_due(entry, rule, chosen_links(lines))
             facts["estimate"] = self.estimate_facts(docs, lines, entry, candidate)
         return facts
 

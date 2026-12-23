@@ -325,6 +325,28 @@ async function checkRules({
     row("Fern rent").getByRole("button", { name: "Move past last payment", exact: true }),
   );
   await expect(row("Fern rent").locator(".rule-status")).toHaveText("On track");
+  // The owner chooses which due date a saved payment covers, and can change it.
+  const matching = page.getByRole("dialog", { name: "Match a saved payment", exact: true });
+  const matchButton = row("Fern rent").getByRole("button", {
+    name: "Match saved payment",
+    exact: true,
+  });
+  const cover = async (due, outcome, action, shot) => {
+    await matchButton.click();
+    await matching.getByRole("radio", { name: /Fern rent/ }).check();
+    await matching.getByRole("radio", { name: due }).check();
+    await expect(matching.getByRole("status")).toContainText(outcome);
+    await page.mouse.move(1, 1);
+    await snap(shot);
+    await matching.getByRole("button", { name: action, exact: true }).click();
+    await expect(matching).toHaveCount(0, { timeout: 180000 });
+    await expect(matchButton).toBeFocused();
+  };
+  await cover(/^1 Dec 2026/, "Next due becomes 1 Jan 2027", "Link payment", "rules-match-later");
+  await expect(row("Fern rent")).toContainText("1 Jan 2027");
+  await cover(/^1 Nov 2026/, "Next due becomes 1 Dec 2026", "Move payment", "rules-match-move");
+  await expect(row("Fern rent")).toContainText("1 Dec 2026");
+  record("Saved payment matched to a later due date, then moved back");
   await clickOp(row("Juniper ended").getByRole("button", { name: "Remove", exact: true }));
   await expect(row("Juniper ended").locator(".rule-status")).toHaveText("Removed");
   record(
@@ -343,16 +365,35 @@ async function checkRules({
   await expect(editor()).toHaveCount(0);
   await expect(row("Hawthorn annual dues")).toContainText("Yearly");
   await row("Lantern journal").getByRole("button", { name: "Edit rule", exact: true }).click();
-  await expect(editor().getByRole("region", { name: "Read-only postings" })).toBeVisible();
-  await expect(editor().locator(".rule-readonly")).toContainText("total");
-  await expect(editor().getByLabel("Amount", { exact: true })).toHaveCount(0);
-  // C10: read-only postings name accounts as the rest of the app does; the path stays in the tooltip.
-  for (const term of await editor().locator(".rule-readonly dt").all()) {
-    assert.doesNotMatch(await term.textContent(), /^(Expenses|Assets|Liabilities|Income|Equity):/);
-    assert.match(await term.getAttribute("title"), /:/);
+  const posting = (n) => editor().getByRole("group", { name: "Posting " + n, exact: true });
+  await expect(posting(1).getByLabel("Cost covers", { exact: true })).toHaveValue("total");
+  // C10: accounts are named as in the rest of the app; the path stays in the tooltip.
+  for (const n of [1, 2]) {
+    const account = posting(n).getByLabel("Account", { exact: true });
+    assert.doesNotMatch(
+      await account.evaluate((select) => select.selectedOptions[0].textContent),
+      /^(Expenses|Assets|Liabilities|Income|Equity):/,
+    );
+    assert.match(await account.getAttribute("title"), /:/);
   }
-  await snap("rules-complex-readonly");
-  await editor().getByRole("button", { name: "Cancel", exact: true }).click();
+  const saveRule = editor().getByRole("button", { name: "Save rule", exact: true });
+  await posting(1).getByLabel("Cost amount", { exact: true }).fill("13");
+  await expect(editor().getByText(/Paid amounts fall short by .*1\.00/)).toBeVisible();
+  await expect(saveRule).toBeDisabled();
+  await posting(2).getByLabel("Amount", { exact: true }).fill("-13");
+  const sources = editor().getByRole("region", { name: "Sources", exact: true });
+  await sources.getByLabel("Describe a source", { exact: true }).fill("Subscription page, plan A");
+  await page.keyboard.press("Enter");
+  await expect(sources.getByRole("listitem")).toContainText("Subscription page, plan A");
+  await snap("rules-complex-edit");
+  await clickOp(saveRule);
+  await expect(editor()).toHaveCount(0);
+  const lantern = await byName("Lantern journal");
+  assert.deepEqual(lantern.evidence, ["Subscription page, plan A"]);
+  assert.deepEqual(
+    [lantern.postings[0].cost.amount, lantern.postings[1].amount],
+    ["13.00", "-13.00"],
+  );
   await page.getByRole("button", { name: "New rule", exact: true }).click();
   const newRule = page.getByRole("dialog", { name: "New rule", exact: true });
   await newRule.getByLabel("Description", { exact: true }).fill("Kestrel club");

@@ -9,7 +9,7 @@ export type RulePosting = {
   account: string;
   amount: string;
   commodity: string;
-  cost?: { amount: string; commodity: string; per: "unit" | "total" };
+  cost?: { amount: string; commodity: string; per: "unit" | "total" } | null;
 };
 export type Bill = {
   amount: string;
@@ -32,6 +32,7 @@ export type Rule = {
   status: string;
   postings: RulePosting[];
   notes?: string[];
+  evidence?: string[];
   schedule: { every: "month" | "year"; interval?: number; from: string; "anchor-day"?: number };
   lifecycle?: string;
   origin?: {

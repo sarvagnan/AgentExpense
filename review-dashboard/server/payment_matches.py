@@ -14,14 +14,26 @@ from recurring import (
     active,
     advance,
     main_postings,
+    occurrence,
     paying,
     payee_match,
     period_for,
     recompute_estimate,
     read_only_pass,
+    same_payment,
     simple_payment,
+    step_months,
 )
-from rules_service import decimal_text, digest, ignored_entries, policy, snapshot_inputs
+from rules_service import (
+    chosen_links,
+    combined_payments,
+    decimal_text,
+    digest,
+    ignored_entries,
+    policy,
+    released_due,
+    snapshot_inputs,
+)
 from setup_ledger import minor_units
 from review_checks import automatic_matches, checks_for, possible_duplicates, settled
 from store import entries
@@ -86,68 +98,192 @@ def purchases(receipt, person, actual, accounts):
                 )
 
 
-def rule_candidates(rule, actual, accounts):
-    """Require a plausible occurrence and merchant or destination. Never auto-link."""
-    if not active(rule) or rule["bill"]:
-        return []
-    due = rule["date"]
-    link = dict(id=rule["id"], occurrence=due)
-    expected = paying(rule, accounts)
+def plausible(rule, e, accounts, due):
+    """The payment's details when it could be this rule's payment for that due date."""
+    if e["reimbursement"] or e["status"] != "confirmed":
+        return None
+    paid, expected = paying(e, accounts), paying(rule, accounts)
+    if not paid or not expected or paid["commodity"] != expected["commodity"]:
+        return None
+    gap = days_apart(e["date"], due)
     main = {p["account"] for p in main_postings(rule, accounts)}
-    if not main or not expected or any(e["rule"] == link for e in actual):
+    destinations = {p["account"] for p in main_postings(e, accounts)}
+    merchant = payee_match(e, rule)
+    same_amount = Decimal(paid["amount"]) == Decimal(expected["amount"])
+    overlap = bool(main & destinations)
+    # A shared generic word or category alone is far too broad.
+    if not destinations or not (
+        merchant
+        and (overlap or same_amount or gap == 0)
+        or overlap
+        and same_amount
+        and gap <= 3
+    ):
+        return None
+    if rule["amount"] == "varies" and (not simple_payment(e, accounts) or not merchant):
+        return None
+    changes = []
+    if not same_amount:
+        changes.append("amount")
+    if paid["account"] != expected["account"]:
+        changes.append("paying account")
+    if main != destinations:
+        changes.append("categories")
+    if gap:
+        changes.append("date")
+    return dict(
+        id=e["id"],
+        description=e["description"],
+        date=e["date"],
+        amount=str(-Decimal(paid["amount"])),
+        account=paid["account"],
+        changes=changes,
+        rank=(not merchant, not overlap, gap),
+    )
+
+
+def days_apart(one, two):
+    return abs((date.fromisoformat(one) - date.fromisoformat(two)).days)
+
+
+def matchable(rule, accounts):
+    return bool(
+        active(rule)
+        and not rule["bill"]
+        and paying(rule, accounts)
+        and main_postings(rule, accounts)
+    )
+
+
+def rule_candidates(rule, actual, accounts):
+    """Payments offered without asking: near the current due date. Never auto-link."""
+    due = rule["date"]
+    if not matchable(rule, accounts) or any(
+        e["rule"] == dict(id=rule["id"], occurrence=due) for e in actual
+    ):
         return []
+    found = [
+        plausible(rule, e, accounts, due)
+        for e in actual
+        if not e["rule"]
+        and days_apart(e["date"], due) <= 14
+        and period_for(rule, e["date"]) == due
+    ]
+    return sorted((c for c in found if c), key=lambda c: c["rank"])
+
+
+# A payment can cover a due date up to two months away, within a year of the current one.
+PAYMENT_DAYS, RULE_DAYS = 62, 366
+
+
+def due_choices(rule, actual, accounts, lines):
+    """Every payment the owner can match, with the unpaid due dates each could cover."""
+    if not matchable(rule, accounts):
+        return []
+    current = rule["date"]
+    combined = combined_payments(lines)
+    chosen = chosen_links(lines)
+    paid = {}
+    for e in actual:
+        extra = combined.get(e["id"])
+        for link in (e["rule"], extra[1] if extra and extra[0] == e["rule"] else None):
+            if link and link["id"] == rule["id"]:
+                paid[e["id"]] = link["occurrence"]
+    billed = {
+        r.get("entry_id")
+        for r in lines
+        if r["kind"] == "rule" and r["rule_action"] == "bill-paid"
+    }
+    # A matching payment without a link already counts for its nearest due date.
+    unlinked = {
+        e["id"]: period_for(rule, e["date"])
+        for e in actual
+        if not e["rule"]
+        and e["status"] == "confirmed"
+        and same_payment(e, rule, accounts)
+        and payee_match(e, rule)
+    }
+    anchor = rule["schedule"]["anchor-day"] or date.fromisoformat(current).day
+    anchored = dict(rule, schedule=dict(rule["schedule"], **{"anchor-day": anchor}))
     found = []
     for e in actual:
-        if e["rule"] or e["reimbursement"] or e["status"] != "confirmed":
+        day, previous = e["date"], paid.get(e["id"])
+        if days_apart(day, current) > (PAYMENT_DAYS if previous else RULE_DAYS):
             continue
-        gap = abs((date.fromisoformat(e["date"]) - date.fromisoformat(due)).days)
-        if gap > 14 or period_for(rule, e["date"]) != due:
-            continue
-        paid = paying(e, accounts)
-        if not paid or paid["commodity"] != expected["commodity"]:
-            continue
-        destinations = {p["account"] for p in main_postings(e, accounts)}
-        merchant = payee_match(e, rule)
-        same_amount = Decimal(paid["amount"]) == Decimal(expected["amount"])
-        overlap = bool(main & destinations)
-        # A shared generic word or category alone is far too broad.
-        if not destinations or not (
-            merchant
-            and (overlap or same_amount or gap == 0)
-            or overlap
-            and same_amount
-            and gap <= 3
+        if e["rule"] and (
+            e["rule"]["id"] != rule["id"] or e["id"] in combined or e["id"] in billed
         ):
             continue
-        if rule["amount"] == "varies" and (
-            not simple_payment(e, accounts) or not merchant
-        ):
+        usual = period_for(rule, day)
+        candidate = plausible(rule, e, accounts, usual)
+        if not candidate:
             continue
-        changes = []
-        if Decimal(paid["amount"]) != Decimal(expected["amount"]):
-            changes.append("amount")
-        if paid["account"] != expected["account"]:
-            changes.append("paying account")
-        if main != destinations:
-            changes.append("categories")
-        if gap:
-            changes.append("date")
-        found.append(
-            dict(
-                id=e["id"],
-                description=e["description"],
-                date=e["date"],
-                amount=str(-Decimal(paid["amount"])),
-                account=paid["account"],
-                changes=changes,
-                rank=(not merchant, not bool(main & destinations), gap),
-            )
+        taken = {day for i, day in paid.items() if i != e["id"]}
+        # A rule whose day changed keeps its older links on the older day.
+        months = {day[:7] for day in taken}
+        counted = {day for i, day in unlinked.items() if i != e["id"]}
+
+        def unpaid(due, taken=taken, months=months):
+            return due not in taken and (due >= current or due[:7] not in months)
+
+        base = anchored
+        if previous:
+            # Moving a payment first gives back the due date it covered.
+            returned = released_due(e, rule, chosen) or min(current, previous)
+            base = at(base, returned)
+            base = at(base, occurrence(base))
+        reach = 3 // step_months(rule) + 1
+        months_away = (int(day[:4]) - int(current[:4])) * 12 + (
+            int(day[5:7]) - int(current[5:7])
         )
-    return sorted(found, key=lambda e: e["rank"])
+        nearest = months_away // step_months(rule)
+        due_dates = []
+        for index in range(nearest - reach, nearest + reach + 1):
+            due = occurrence(anchored, index)
+            if (
+                due == previous
+                or not unpaid(due)
+                or days_apart(due, current) > RULE_DAYS
+                or due != usual
+                and (days_apart(due, day) > PAYMENT_DAYS or due in counted)
+            ):
+                continue
+            after, skipped = base, []
+            if due >= base["date"]:
+                while after["date"] < due:
+                    if unpaid(after["date"]):
+                        skipped.append(after["date"])
+                    after = advance(after, after["date"])
+                after = advance(after, due)
+            if due >= base["date"] or previous:
+                while not unpaid(after["date"]):
+                    after = advance(after, after["date"])
+            due_dates.append(dict(date=due, next_due=after["date"], skipped=skipped))
+        if not due_dates:
+            continue
+        near = usual == current and days_apart(day, current) <= 14
+        candidate.update(
+            due_dates=due_dates,
+            linked=previous,
+            suggested=usual
+            if not previous and any(d["date"] == usual for d in due_dates)
+            else None,
+            rank=(
+                bool(previous),
+                not near,
+                candidate["rank"] if near else (),
+                -date.fromisoformat(day).toordinal(),
+            ),
+        )
+        found.append(candidate)
+    return sorted(found, key=lambda c: c["rank"])
 
 
-def rule_option(rule, actual, accounts):
-    candidates = rule_candidates(rule, actual, accounts)
+def at(rule, day):
+    return dict(rule, date=day, schedule=dict(rule["schedule"], **{"from": day}))
+
+
+def rule_option(rule, candidates, accounts):
     if not candidates:
         return None
     expected = paying(rule, accounts)
@@ -159,7 +295,6 @@ def rule_option(rule, actual, accounts):
         currency=expected["commodity"],
         amount=str(-Decimal(expected["amount"])),
         account=expected["account"],
-        next_due=advance(rule, rule["date"])["date"],
         candidates=candidates,
     )
 
@@ -169,6 +304,10 @@ def combined_options(choice, rule, rules, actual, accounts):
     if rule["amount"] == "varies":
         return
     for candidate in choice["candidates"]:
+        if candidate["linked"] or choice["date"] not in (
+            d["date"] for d in candidate["due_dates"]
+        ):
+            continue
         rest = Decimal(candidate["amount"]) - Decimal(choice["amount"])
         if rest <= 0:
             continue
@@ -211,7 +350,9 @@ def options(root, docs, lines, target="", issue="", payment=""):
         if payment:
             actual = [e for e in actual if e["rule"] or e["id"] == payment]
         for rule in rules:
-            choice = rule_option(rule, actual, accounts)
+            choice = rule_option(
+                rule, rule_candidates(rule, actual, accounts), accounts
+            )
             if choice and (
                 not payment or any(c["id"] == payment for c in choice["candidates"])
             ):
@@ -258,7 +399,7 @@ def options(root, docs, lines, target="", issue="", payment=""):
             candidates=list(purchases(entry, person, actual, accounts)),
         )
     elif rule and not issue:
-        result = rule_option(rule, actual, accounts)
+        result = rule_option(rule, due_choices(rule, actual, accounts, lines), accounts)
         if result:
             combined_options(result, rule, rules, actual, accounts)
     else:
@@ -358,24 +499,38 @@ def prepare(root, docs, lines, body):
     if choice["kind"] == "repayment":
         allocate(choice, body["selection"], by_id)
         return "Match repayment to earlier purchases"
-    identity = body["selection"]
-    second = None
-    if isinstance(identity, dict) and set(identity) == {"payment", "also"}:
-        second = identity["also"]
-        identity = identity["payment"]
-        if not isinstance(second, str) or not second:
-            raise ValueError(STALE)
+    selection = body["selection"]
+    if not isinstance(selection, dict) or not (
+        {"payment", "due_date"} <= set(selection) <= {"payment", "due_date", "also"}
+    ):
+        raise ValueError(STALE)
+    identity, second = selection["payment"], selection.get("also")
     candidate = next((c for c in choice["candidates"] if c["id"] == identity), None)
-    if not candidate:
+    due = next(
+        (
+            d
+            for d in (candidate or {}).get("due_dates", [])
+            if d["date"] == selection["due_date"]
+        ),
+        None,
+    )
+    if not candidate or not due:
         raise ValueError(STALE)
     rule = next(r for r in rules if r["id"] == target)
     if second:
-        if not any(r["id"] == second for r in candidate.get("also", [])):
+        if due["date"] != rule["date"] or not any(
+            r["id"] == second for r in candidate.get("also", [])
+        ):
             raise ValueError(STALE)
         other = next(r for r in rules if r["id"] == second)
         other.update(advance(other, other["date"]))
-    by_id[identity]["rule"] = dict(id=target, occurrence=rule["date"])
-    rule.update(advance(rule, rule["date"]))
+    by_id[identity]["rule"] = dict(id=target, occurrence=due["date"])
+    if due["next_due"] != rule["date"]:
+        schedule = rule["schedule"]
+        schedule["anchor-day"] = (
+            schedule["anchor-day"] or date.fromisoformat(rule["date"]).day
+        )
+        rule["date"] = schedule["from"] = due["next_due"]
     if rule["amount"] == "varies":
         ignored = ignored_entries(lines)
         recompute_estimate(
@@ -385,6 +540,8 @@ def prepare(root, docs, lines, body):
         )
     if second:
         return "Match one combined payment to two recurring expenses"
+    if candidate["linked"]:
+        return "Change which due date a saved payment covers"
     return "Link saved payment to one forecast occurrence"
 
 

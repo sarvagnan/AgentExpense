@@ -1270,7 +1270,8 @@
   gap: 16px;
 }
 /* One shrinkable track: a select's longest option must not set the field's minimum width (WebKit). */
-.hand-finish label {
+.hand-finish label,
+.rule-postings label {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
@@ -1363,7 +1364,8 @@
 .account-path-field .field {
   flex: 1;
 }
-.hand-finish .hand-cost-toggle {
+.hand-finish .hand-cost-toggle,
+.rule-postings .hand-cost-toggle {
   display: flex;
   align-items: center;
 }
@@ -1378,7 +1380,8 @@
   .hand-posting {
     grid-template-columns: minmax(0, 1fr) 88px 44px;
   }
-  .hand-posting > label:first-of-type {
+  .hand-posting > label:first-of-type,
+  .hand-posting .hand-cost-per {
     grid-column: 1 / -1;
   }
   .hand-posting .hand-cost-amount {
@@ -1666,28 +1669,26 @@
   grid-template-columns: 1fr 1fr;
   gap: 14px;
 }
-.rule-readonly {
-  padding: 14px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--separator);
-  border-radius: 8px;
+.rule-postings,
+.rule-sources {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
 }
-.rule-readonly h3 {
+.rule-editor :is(.rule-postings, .rule-sources) :is(h3, p) {
   margin: 0;
 }
-.rule-readonly dl {
-  margin: 10px 0 0;
+.rule-split,
+.rule-source-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.rule-readonly dl > div {
-  margin-top: 12px;
+.rule-split {
+  flex-wrap: wrap;
 }
-.rule-readonly dt {
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.rule-readonly dd {
-  margin: 4px 0 0;
-  font-variant-numeric: tabular-nums;
+.rule-source-add .button {
+  flex: none;
 }
 .rule-editor .field {
   width: 100%;

@@ -171,7 +171,7 @@ def addition(
     return outcome["result"]["result"]
 
 
-def correction(root, documents, before, after, lines):
+def correction(root, documents, before, after, lines, chosen=(), due=None):
     if not core_enabled():
         return None
     from rules_service import ignored_entries
@@ -190,6 +190,8 @@ def correction(root, documents, before, after, lines):
                     and r.get("entry_id")
                 ],
                 ignored=sorted(ignored_entries(lines)),
+                chosen=sorted(chosen),
+                due=due,
             )
         },
         facts,
@@ -197,6 +199,24 @@ def correction(root, documents, before, after, lines):
     if outcome is not None:
         return apply_effect(outcome, facts["rules"], after)
     return None
+
+
+def check_sources(root, rule, form):
+    """A source is a filed file or a short text; new files must already be in the ledger."""
+    from replacements import safe_evidence
+
+    sources = form.get("evidence") if isinstance(form, dict) else None
+    if not sources:
+        return
+    if not isinstance(sources, list) or not all(
+        isinstance(source, str) and source.strip() for source in sources
+    ):
+        raise ValueError("Describe each source, or remove it.")
+    if len(set(sources)) != len(sources):
+        raise ValueError("This source is listed twice. Remove one.")
+    for source in set(sources) - set(rule["evidence"] if rule else ()):
+        if source.startswith("Bills/"):
+            safe_evidence(root, source)
 
 
 def operate(
@@ -226,6 +246,7 @@ def operate(
     )
 
     root, settings, store = tx.root, tx.settings, tx.drafts
+    check_sources(root, rule, body.get("rule"))
     op_id, request_hash = tx.draft["id"], tx.draft["request_hash"]
     action, rule_id = body.get("action"), body.get("rule_id")
     stale = bool(body.get("version") and (not rule or digest(rule) != body["version"]))

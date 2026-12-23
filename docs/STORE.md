@@ -269,7 +269,7 @@ One rule in `data/forecast.json`. Its postings hold the estimate for one occurre
 | `created` | When it was made. | date | server | `null` (older rules) |
 | `removal` | Removal evidence. It is required when the rule is removed. | object | person, server | `null` |
 | `bill` | A received, unpaid bill for the current occurrence. | object | person, server | `null` |
-| `evidence` | Evidence carried by older rules. | list of line | history | `[]` |
+| `evidence` | Sources of its amount and dates: filed paths or short texts. | list of line | person | `[]` |
 | `references` | Identifiers carried by older rules. | group | history | `null` |
 | `classification` | Carried by older rules. | line | history | `null` |
 | `original-amount` | Carried by older rules. | money | history | `null` |

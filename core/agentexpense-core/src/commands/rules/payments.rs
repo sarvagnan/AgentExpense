@@ -55,6 +55,12 @@ pub struct Correction {
     pub after: Value,
     pub bill_payments: BTreeSet<String>,
     pub ignored: BTreeSet<String>,
+    /// Payments whose due date the owner chose.
+    #[serde(default)]
+    pub chosen: BTreeSet<String>,
+    /// Where the rule returns when a chosen payment stops counting for it.
+    #[serde(default)]
+    pub due: Option<String>,
 }
 
 const PAYING_KINDS: &[&str] = &["bank", "card", "cash", "wallet"];
@@ -656,13 +662,13 @@ impl Ledger {
                 && id.is_none_or(|id| r["id"] == id)
                 && selected.is_none_or(|ids| ids.contains(string(&r["id"])))
         }) {
+            // A linked payment counts for the due date it names, however late it was paid.
             let through = |e: &Value| {
-                let date = Day::parse(&e["date"])?;
-                if e["rule"]["id"] == rule["id"] {
-                    Ok(date.max(Day::parse(&e["rule"]["occurrence"])?))
+                Day::parse(if e["rule"]["id"] == rule["id"] {
+                    &e["rule"]["occurrence"]
                 } else {
-                    Ok(date)
-                }
+                    &e["date"]
+                })
             };
             let mut latest = Day::parse(&rule["date"])?;
             let mut found = false;
@@ -848,13 +854,19 @@ pub fn addition(
                     .collect::<Vec<_>>()
             );
         }
+        let paid_for = string(&entry["rule"]["occurrence"]);
         let latest = ledger
             .actual
             .iter()
             .filter(|e| {
                 e["id"] != entry["id"]
                     && !input.pending.contains(string(&e["id"]))
-                    && (e["rule"]["id"] == rule["id"] || ledger.same(e, &rule))
+                    && if e["rule"]["id"] == rule["id"] {
+                        // A late payment for an earlier due date leaves this one unpaid.
+                        string(&e["rule"]["occurrence"]) >= paid_for
+                    } else {
+                        ledger.same(e, &rule)
+                    }
             })
             .map(|e| string(&e["date"]))
             .max()
@@ -975,10 +987,13 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     };
     let mut rule = ledger.rules[index].clone();
     let varying = rule["amount"] == "varies";
-    let billed = |e: &Value| varying && input.bill_payments.contains(string(&e["id"]));
+    let chosen = |e: &Value| input.chosen.contains(string(&e["id"]));
+    let fixed_occurrence =
+        |e: &Value| chosen(e) || varying && input.bill_payments.contains(string(&e["id"]));
     // An owner can link a different actual charge to one occurrence. Editing
-    // its notes or references does not undo that decision.
-    let unchanged = before["date"] == after["date"] && same_postings(&before, &after);
+    // its date, notes or references does not undo that decision.
+    let unchanged =
+        (before["date"] == after["date"] || chosen(&before)) && same_postings(&before, &after);
     let kept = unchanged
         || ledger.same(&after, &rule)
             && if varying {
@@ -988,7 +1003,7 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
                 same_postings(&after, &rule)
             };
     after["rule"] = if kept {
-        let occurrence = if before["date"] == after["date"] || billed(&before) {
+        let occurrence = if before["date"] == after["date"] || fixed_occurrence(&before) {
             link["occurrence"].clone()
         } else {
             Schedule::from_rule(&rule)?
@@ -1005,7 +1020,7 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
         .filter(|e| e["rule"]["id"] == rule["id"] && e["id"] != after["id"])
         .collect();
     let paid_through = |e: &Value| {
-        if billed(e) {
+        if fixed_occurrence(e) {
             string(&e["rule"]["occurrence"]).to_owned()
         } else {
             string(&e["date"])
@@ -1015,7 +1030,7 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     };
     let key = |e: &&Value| {
         (
-            if varying {
+            if varying || chosen(e) {
                 paid_through(e)
             } else {
                 string(&e["date"]).to_owned()
@@ -1025,8 +1040,10 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     };
     // A correction that keeps the payment's date and link leaves the schedule alone: it may
     // hold a day the owner chose for this payment.
-    let unmoved = kept && before["date"] == after["date"];
-    if !unmoved
+    let unmoved = kept && (before["date"] == after["date"] || chosen(&before));
+    if let (false, Some(due)) = (kept, input.due) {
+        set_date(&mut rule, json!(due));
+    } else if !unmoved
         && first_max_by_key(std::iter::once(&before).chain(actual.iter().copied()), key)
             == Some(&before)
     {
@@ -1218,6 +1235,8 @@ mod tests {
                     after: noted,
                     bill_payments: BTreeSet::new(),
                     ignored: BTreeSet::new(),
+                    chosen: BTreeSet::new(),
+                    due: None,
                 },
             )
             .unwrap();

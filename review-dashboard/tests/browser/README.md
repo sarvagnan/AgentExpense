@@ -523,7 +523,7 @@ Step 6c part 2 adds `rules.mjs` to every default matrix case. It creates fiction
 rules/history only in the disposable ledger, drives Add's guessed/pick-list/
 amount/duplicate/missing-payer/conversion states, commits real usual payments,
 checks saved payments and automatic/paused follow-ups, and exercises every Rules lifecycle
-operation, simple/complex editing, New rule, suggestion confirmation/dismissal,
+operation, matching a saved payment to a chosen due date, simple/complex editing, New rule, suggestion confirmation/dismissal,
 review Keep, and built read-only mode. Every checked write waits for its actual
 HTTP/worker result; the production request deadline stays unchanged. Captures
 include each named `rule-*` and `rules-*` state. `BROWSER_FOCUS=rules` is a focused

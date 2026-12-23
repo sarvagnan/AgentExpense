@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { request } from "./live/api";
 import { requestId } from "./review/api";
@@ -18,6 +18,10 @@ type Payment = {
   parts?: Part[];
   changes?: string[];
   also?: { id: string; description: string; amount: string; next_due: string }[];
+  /** The unpaid due dates this payment could cover, and what each choice does to the rule. */
+  due_dates?: { date: string; next_due: string; skipped: string[] }[];
+  linked?: string | null;
+  suggested?: string | null;
 };
 type Match = {
   kind: "rule" | "repayment";
@@ -29,7 +33,6 @@ type Match = {
   currency: string;
   places: number;
   account: string;
-  next_due?: string;
   candidates: Payment[];
 };
 type Props = {
@@ -40,22 +43,28 @@ type Props = {
   disabled?: boolean;
   onSaved?: () => void;
   payment?: string;
+  /** Keeps the button after a match, for a rule that can have more payments to match. */
+  again?: boolean;
 };
 
 export function MatchButton(props: Props) {
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState(false);
-  if (saved) return <span role="status">Payment matched</span>;
+  if (saved && !props.again) return <span role="status">Payment matched</span>;
   return (
     <>
       <button
         type="button"
         className="button"
         disabled={props.disabled}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setSaved(false);
+          setOpen(true);
+        }}
       >
         {props.label || "Match repayment"}
       </button>
+      {saved && <span role="status">Payment matched</span>}
       {open &&
         createPortal(
           <MatchDialog
@@ -72,6 +81,7 @@ export function MatchButton(props: Props) {
   );
 }
 
+const dates = new Intl.ListFormat("en-GB");
 function units(text: string, places: number) {
   if (!/^[0-9]{1,18}(?:\.[0-9]{1,8})?$/.test(text)) return;
   const [whole, part = ""] = text.split(".");
@@ -94,14 +104,19 @@ function MatchDialog({
     [busy, setBusy] = useState(false);
   const [resolves, setResolves] = useState(false);
   const [other, setOther] = useState("");
+  const [dueDate, setDueDate] = useState("");
   const [selected, setSelected] = useState(payment || ""),
     [query, setQuery] = useState("");
   const [shares, setShares] = useState<Record<string, string>>({});
   const [limit, setLimit] = useState(20);
   const retry = useRef<{ key: string; operation: string } | null>(null);
-  useEffect(() => {
+  // Closing before the dialog leaves the page returns focus to the button that opened it.
+  useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
+    return () => node.close();
+  }, []);
+  useEffect(() => {
     let active = true;
     void request<Match>("payment-matches?" + new URLSearchParams({ target, issue }))
       .then((m) => {
@@ -112,7 +127,6 @@ function MatchDialog({
       });
     return () => {
       active = false;
-      node.close();
     };
   }, [target, issue]);
   const rule = data?.kind === "rule";
@@ -139,9 +153,14 @@ function MatchDialog({
   }
   const needed = units(data?.amount || "0", places);
   const left = (needed ?? BigInt(0)) - total;
-  const combinations = data?.candidates.find((c) => c.id === selected)?.also;
+  const picked = data?.candidates.find((c) => c.id === selected);
+  const dues = picked?.due_dates ?? [];
+  const due =
+    dues.find((d) => d.date === (dueDate || picked?.suggested)) ??
+    (dues.length === 1 ? dues[0] : undefined);
+  const combinations = due?.date === data?.date ? picked?.also : undefined;
   const ok = rule
-    ? data?.candidates.some((c) => c.id === selected) && (!combinations || !!other)
+    ? !!due && (!combinations || !!other)
     : valid && needed && left === BigInt(0) && (!issue || resolves);
   const show =
     data?.candidates.filter(
@@ -156,9 +175,11 @@ function MatchDialog({
   async function save() {
     if (!ok || busy || !data) return;
     const selection = rule
-      ? other && other !== "single"
-        ? { payment: selected, also: other }
-        : selected
+      ? {
+          payment: selected,
+          due_date: due!.date,
+          ...(combinations && other !== "single" ? { also: other } : {}),
+        }
       : chosen.map((p) => ({ id: p.id, index: p.index, amount: shares[p.key] }));
     const key = JSON.stringify(selection);
     if (retry.current?.key !== key) retry.current = { key, operation: requestId() };
@@ -201,16 +222,18 @@ function MatchDialog({
               {data.description} · {amount(data.amount)}
             </strong>
             <p>
+              {rule && "Next due "}
               {dayLabel(data.date)} · {accountFieldLabel(data.account)}
             </p>
           </>
         )}
+        {!data && !error && <p role="status">Looking for payments…</p>}
       </header>
       {data && (
         <div className="match-options">
           <p>
             {rule
-              ? "Choose the payment that covered this occurrence. This won’t record another expense."
+              ? "Choose a payment and the due date it covered. This won’t record another expense."
               : "Select only costs still counted as your spending. Enter the share they repaid for each item. If you already recorded an advance, cancel to avoid counting it twice."}
           </p>
           {!rule && (
@@ -237,7 +260,11 @@ function MatchDialog({
                 <small>
                   {dayLabel(c.date)} · {accountFieldLabel(c.account)}
                 </small>
-                {!!c.changes?.length && <small>Different {c.changes.join(", ")}</small>}
+                {c.linked ? (
+                  <small>Already covers {dayLabel(c.linked)}. You can move it.</small>
+                ) : (
+                  !!c.changes?.length && <small>Different {c.changes.join(", ")}</small>
+                )}
               </span>
             );
             return (
@@ -250,6 +277,7 @@ function MatchDialog({
                       checked={selected === c.id}
                       onChange={() => {
                         setSelected(c.id);
+                        setDueDate("");
                         setOther("");
                       }}
                     />
@@ -257,6 +285,34 @@ function MatchDialog({
                   </label>
                 ) : (
                   info
+                )}
+                {rule && selected === c.id && (dues.length > 1 || !due) && (
+                  <fieldset>
+                    <legend>Which due date did it cover?</legend>
+                    {dues.map((d) => (
+                      <label key={d.date}>
+                        <input
+                          type="radio"
+                          name="due"
+                          checked={due?.date === d.date}
+                          onChange={() => {
+                            setDueDate(d.date);
+                            setOther("");
+                          }}
+                        />
+                        <span>
+                          {dayLabel(d.date)}
+                          <small>
+                            {d.date === data.date
+                              ? "Next due"
+                              : d.date < data.date
+                                ? "Earlier, no payment yet"
+                                : "Later"}
+                          </small>
+                        </span>
+                      </label>
+                    ))}
+                  </fieldset>
                 )}
                 {selected === c.id && combinations && (
                   <fieldset>
@@ -340,7 +396,32 @@ function MatchDialog({
       <footer>
         {data &&
           (rule ? (
-            <p>Next due {dayLabel(data.next_due!)}. Keep the usual schedule and paying account.</p>
+            <div className="match-outcome" role="status">
+              {due ? (
+                <>
+                  <strong>
+                    {due.next_due === data.date ? "Next due stays " : "Next due becomes "}
+                    {dayLabel(due.next_due)}
+                  </strong>
+                  {dues.length === 1 && due.date !== data.date && (
+                    <p>It covers {dayLabel(due.date)}.</p>
+                  )}
+                  {!!due.skipped.length && (
+                    <p>
+                      {due.skipped.length > 3
+                        ? `${due.skipped.length} due dates from ${dayLabel(due.skipped[0])}`
+                        : dates.format(due.skipped.map((d) => dayLabel(d)))}{" "}
+                      will be skipped without a payment.
+                    </p>
+                  )}
+                  {picked?.linked && !due.skipped.includes(picked.linked) && (
+                    <p>{dayLabel(picked.linked)} will have no payment.</p>
+                  )}
+                </>
+              ) : (
+                <p>{picked ? "Choose the due date it covered." : "Choose a payment."}</p>
+              )}
+            </div>
           ) : (
             <>
               <strong aria-live="polite">
@@ -369,7 +450,7 @@ function MatchDialog({
           </label>
         )}
         {error && <p role="alert">{error}</p>}
-        <div>
+        <div className="match-actions">
           <button type="button" className="button" disabled={busy} onClick={close}>
             Cancel
           </button>
@@ -384,9 +465,11 @@ function MatchDialog({
               : issue
                 ? "Apply and resolve"
                 : rule
-                  ? other && other !== "single"
+                  ? combinations && other && other !== "single"
                     ? "Link both rules"
-                    : "Link payment"
+                    : picked?.linked
+                      ? "Move payment"
+                      : "Link payment"
                   : "Apply match"}
           </button>
         </div>

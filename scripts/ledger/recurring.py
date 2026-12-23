@@ -1291,11 +1291,8 @@ def stale_rules(actual, rules, accounts):
         best_date = None
         for entry in pool:
             link = entry["rule"]
-            pd = (
-                max(entry["date"], link["occurrence"])
-                if link and link["id"] == rule_id
-                else entry["date"]
-            )
+            # A linked payment counts for the due date it names, however late it was paid.
+            pd = link["occurrence"] if link and link["id"] == rule_id else entry["date"]
             if pd >= rule_date and (best_date is None or pd > best_date):
                 best = entry
                 best_date = pd

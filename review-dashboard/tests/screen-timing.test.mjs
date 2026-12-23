@@ -500,7 +500,7 @@ function handHarness(
           transactions: [],
         },
       },
-      "../account-labels": { accountFieldLabel: (account) => account },
+      "./account-field": { AccountField: "account-field" },
       "../extensions": { ExtensionFields: "extension-fields" },
       "./api": {
         api,

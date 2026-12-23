@@ -126,6 +126,9 @@ pub struct DeleteFacts {
     files: FileChecks,
     paired_rule: Option<Value>,
     paid_bill: Option<Value>,
+    /// Where the rule returns when the owner chose this payment's due date.
+    #[serde(default)]
+    due: Option<String>,
     estimate: Option<Estimate>,
     receipt_readings: Vec<Reading>,
 }
@@ -630,9 +633,12 @@ fn delete(
         };
         let before = rule.clone();
         if !other_payment {
-            let next = text(&rule["date"])?
-                .min(text(&link["occurrence"])?)
-                .to_owned();
+            let next = match &facts.due {
+                Some(due) if link == &entry["rule"] => due.clone(),
+                _ => text(&rule["date"])?
+                    .min(text(&link["occurrence"])?)
+                    .to_owned(),
+            };
             set_rule_date(rule, &next);
             let next = occurrence(rule, 0)?;
             set_rule_date(rule, &next);
@@ -770,8 +776,11 @@ fn citations(documents: &Documents, source: &str) -> Result<usize, Refusal> {
         .count();
     let bills = rules(documents)?
         .iter()
-        .filter(|rule| has_source(&rule["bill"]["evidence"], source))
-        .count();
+        .map(|rule| {
+            usize::from(has_source(&rule["evidence"], source))
+                + usize::from(has_source(&rule["bill"]["evidence"], source))
+        })
+        .sum::<usize>();
     let trashed = documents
         .get(TRASH)
         .and_then(Value::as_array)
