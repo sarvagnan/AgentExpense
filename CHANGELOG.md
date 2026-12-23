@@ -12,8 +12,44 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- In Explorer, **Select** chooses up to 100 entries and changes their category,
+  description or date, or adds a note, together. You see every change first, and all of
+  them are saved or none. A category change can also change the entries' recurring rules,
+  so future payments follow.
+- A weekly review suggestion can cover several entries and rules. The card shows them all
+  and saves them together. When the review has no fix to offer, **Change together** on the
+  card changes the records it names and can close the finding.
+- **Match saved payment** lets you choose which due date a payment covered, earlier or
+  later than the current one, and shows the next due date and any skipped ones before
+  saving. A payment already linked to the rule can be moved to another due date.
+- A rule's sources can be edited on the Rules page: files filed with its payments, or a
+  short description.
+- Each release ships its built dashboard page, `agentexpense-page-X.Y.Z.zip`, listed in
+  `SHA256SUMS` with the Rust wheels. `make install` and `make update` download and check it
+  before replacing the page that is served.
+- When the agent program is missing or cannot be checked, Add, Queue and Settings say so
+  and show how to install it.
+- Codex 0.179.0 and Claude Code 2.1.355 are tested versions, beside 0.166.0 and 2.1.316.
+
 ### Changed
 
+- AgentExpense uses the Codex, Claude Code, Pi or OpenCode program you installed and no
+  longer ships its own copies. It looks at `agentPrograms` in `local.json`, then `PATH`,
+  then the usual install folders. A version it was not tested with is used only when it
+  passes the isolation check on your computer, and is called an untested version. The check
+  runs again after the program updates itself. `make agent-upgrade` is gone.
+- The Rust core builds the dashboard's data after each save, in the server's own process.
+  The server no longer starts Node for it, and on a large ledger the build takes about a
+  third of the time. `make dashboard-data` also builds the data of a SQLite ledger.
+- A release checkout installs no npm packages and never builds the page. A failed
+  `make update` puts the previous page back from a local copy. Development checkouts still
+  build the page with npm.
+- Rules with several categories, investment units or another currency can be edited on the
+  Rules page. **Split or convert** opens the same form for a simple rule.
+- A payment linked to a rule counts for the due date it names, however late it was paid, so
+  a late payment no longer makes the rule stale or holds back the next one.
 - `make new-ledger` creates the ledger directly in SQLite, with no JSON files,
   repository or later conversion. It needs the native engine and no longer
   takes `VCS`. Setup commands save each account and opening balance themselves.
@@ -25,10 +61,21 @@ that fails and keep its output.
   (`extract_statements.py`, `organize_statement_pdfs.py`, `statement_batch.py`), which
   could not read SQLite ledgers. Add statements in Statements or during setup.
 - The server and the ledger commands read and save SQLite ledgers only. On an older
-  ledger of JSON files they stop and name the command that converts it. `make doctor`
-  warns about such a ledger.
+  ledger of JSON files they stop and say to convert it with AgentExpense 0.3.17 first;
+  `make doctor` and `make update` say the same.
+- Removed the converters from older ledger formats, with `make upgrade-ledger` options such
+  as `--to 3`, `--dry-run` and `--rollback`, `make rehearse-sqlite` and `make ledger`.
+  `make upgrade-ledger` now brings a SQLite ledger to the release's database schema. It
+  works on a copy and replaces the ledger only after the new database passes every check.
+  `make update` runs it for you.
+- Nothing needs Jujutsu (jj) any more. `make doctor` checks for git, which `make update`
+  uses.
+- Restoring a snapshot and upgrading a ledger work without hledger; they skip only
+  hledger's own check.
+- Answering **Who made this change?** for a change from before SQLite records the answer
+  without the change's diff.
 - The server always needs the native engine. `EXPENSES_STORE_READS` and
-  `make bench-reads` are gone.
+  `make bench-reads` are gone, and so is the `EXPENSES_CORE` switch.
 - `make set-default-currency`, `make set-account-currency`, `make add-account` and
   `make opening-balances` change the ledger itself and no longer work on an open hand
   edit.
@@ -39,6 +86,15 @@ that fails and keep its output.
 
 ### Fixed
 
+- A payment and the balance check that confirms it can move to another date together.
+  Before, a weekly review finding that needed both had no way through in the page.
+- Deleting a payment no longer moves a file to Trash when a rule cites it as a source.
+- The Rules list shows the new next due date straight after a payment is matched, and
+  closing the match dialog returns focus to its button.
+- `make correct` without `--file`, and the `list`, `entry` and `preview` commands of
+  `make retention`, work on SQLite ledgers. So does the statement rehearsal command.
+- Add suggests past payments to a merchant whose name is a JavaScript word such as
+  "constructor".
 - Bring in past statements works during the setup of a new ledger. SQLite ledgers
   refused it.
 - Review decisions save faster on large SQLite ledgers: each one wrote out and read
@@ -75,10 +131,22 @@ that fails and keep its output.
 
 ### Upgrade notes
 
-1. Run `make doctor`. If its Ledger row says `format 3`, the ledger needs no change.
-2. If it says `format 2`, the ledger is still JSON files, which this version no longer
-   serves. Stop the server, run `make upgrade-ledger ARGS="--dry-run --to 3 --rehearsal"`,
-   then `make upgrade-ledger ARGS="--to 3"`, and start the server again.
+1. Run `make doctor` before updating. If its Ledger row says `format 3`, the ledger needs no
+   change.
+2. If it says `format 2` or lower, the ledger is still JSON files, which this version
+   cannot convert. Stop the server and run, with AgentExpense 0.3.17,
+   `make upgrade-ledger ARGS="--dry-run --to 3 --rehearsal"`, then
+   `make upgrade-ledger ARGS="--to 3"`. If you have already updated, do this from a separate
+   clone at `v0.3.17` after `make install` there; see `migrations/README.md`.
+3. If the server uses an agent, install it there before updating, and keep your AgentExpense
+   sign-in: `curl -fsSL https://chatgpt.com/codex/install.sh | sh` for Codex, or
+   `curl -fsSL https://claude.ai/install.sh | bash` for Claude Code.
+4. Run `make update`, then `make doctor`. The first check of the agent runs one short live
+   probe.
+5. Leave the JSON files and the jj or git history that a conversion left in the ledger folder
+   where they are. They are ignored.
+6. For an offline update, set `RELEASE_PAGE` to the downloaded page file beside its
+   `SHA256SUMS`, as `CORE_WHEEL` does for the wheel.
 
 ## [0.3.17] - 2026-12-20
 
