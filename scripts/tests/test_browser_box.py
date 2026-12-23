@@ -246,6 +246,7 @@ class BrowserBoxTests(unittest.TestCase):
     def test_fixtures_and_unfilled_template_are_allowed(self):
         names = [
             "fixtures/ledgers/asha/ledger.json",
+            "fixtures/page-data/expected/fuel-log.json",
             "scripts/ledger/store.py",
             "templates/ledger/ledger.json",
             "templates/ledger/data/accounts.json",

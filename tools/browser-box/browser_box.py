@@ -306,7 +306,11 @@ def check_path(name, *, tracked=False):
         in ("id_rsa", "id_ed25519", "credentials.json", "token.json")
     ):
         raise BoxError(f"Refusing private source path: {name!r}")
-    fixture = len(parts) >= 4 and parts[:2] == ("fixtures", "ledgers")
+    # fixtures/page-data is the fictional ledger of the page data test and its output.
+    fixture = len(parts) >= 4 and parts[:2] in (
+        ("fixtures", "ledgers"),
+        ("fixtures", "page-data"),
+    )
     template = parts[:2] == ("templates", "ledger")
     lower = tuple(part.lower() for part in parts)
     ledger_stores = {
