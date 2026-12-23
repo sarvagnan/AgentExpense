@@ -176,6 +176,18 @@ a payment change with a renewal change. Set choices to null for prepared
 edits. The app shows the actual differences. This also applies to follow-ups
 when the reply schema supports these options.
 
+When one decision needs two to ten records changed together, use changes. Give
+every record its complete edit, as for a single edit: an entry with target and
+answer, or a rule with target and form. Set choices to null. The app checks them
+as one set, shows them together and saves all or none. Use only the entry of this
+source, the balance checks listed with it, and its recurring rule. balance_checks
+in review_entry names the confirmed balances that cover an entry. If a payment
+belongs to a date outside those checks, a date edit of the payment alone is
+refused. When the evidence shows that the balance was confirmed on the new date
+too, move the payment and that balance check together in changes. A balance check
+taken from a filed statement cannot move. Then ask about the statement instead.
+Never use changes for alternatives or for unrelated findings.
+
 Use text choices only for replies that require interpretation. Set choices
 to null or exactly two short replies of at most 60 characters each.
 Do not promise that a text reply saves anything.

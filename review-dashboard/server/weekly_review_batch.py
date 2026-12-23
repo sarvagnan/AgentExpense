@@ -399,6 +399,18 @@ SUGGESTION["anyOf"].append(
         purchase={"anyOf": [TARGET, {"type": "null"}]},
     )
 )
+# One decision that needs several records changed together, saved as one.
+SUGGESTION["anyOf"].append(
+    object_schema(
+        kind={"const": "changes"},
+        changes=dict(
+            type="array",
+            items={"anyOf": SUGGESTION["anyOf"][1:3]},
+            minItems=2,
+            maxItems=10,
+        ),
+    )
+)
 LINE = object_schema(line=ID, verdict={"const": "ok"}, note=TEXT)
 CHOICES = dict(type="array", items=prose(CHOICE_LENGTH), minItems=2, maxItems=2)
 CHOICE_VALIDATOR = Draft202012Validator(CHOICES)
@@ -438,9 +450,9 @@ def output_schema(root, line_limit=3):
     issue = issue_schema(schema)
     issue["properties"]["choices"] = {"anyOf": [CHOICES, {"type": "null"}]}
     issue["required"].append("choices")
-    _, entry, rule, entries_pair, rules_pair, _ = issue["properties"]["suggestion"][
-        "anyOf"
-    ]
+    _, entry, rule, entries_pair, rules_pair, _, together = issue["properties"][
+        "suggestion"
+    ]["anyOf"]
     answer = ledger_models(root).answer_schema(keep_limits=True)
     form = rule_form_schema(keep_limits=True)
     schema["$defs"] = {**answer.pop("$defs", {}), **form.pop("$defs")}
@@ -453,6 +465,7 @@ def output_schema(root, line_limit=3):
         ref = {"$ref": "#/$defs/" + name}
         single["properties"][field] = ref
         pair["properties"].update(first=ref, second=ref)
+    together["properties"]["changes"]["items"] = {"anyOf": [entry, rule]}
     return schema
 
 
@@ -618,6 +631,7 @@ def validate(
                         "entry-choices",
                         "rule-choices",
                         "confirmation",
+                        "changes",
                     )
                     and not Draft202012Validator(SUGGESTION).is_valid(proposal)
                 ):
@@ -1059,6 +1073,11 @@ def evidence_turn(
             return dict(status="failed" if failures + 1 >= 3 else "retry", error=error)
 
 
+def proposed_records(proposal):
+    """The records a proposed edit names; a repair may not swap them."""
+    return sorted(c["target"] for c in proposal.get("changes", [proposal]))
+
+
 def repair_edits(settings, lookup, state, repairs, work, deadline, cancel):
     """One optional pass over failed proposals. Never replace checked verdicts."""
     from adapters import get_adapter
@@ -1082,6 +1101,7 @@ def repair_edits(settings, lookup, state, repairs, work, deadline, cancel):
     }
     prompt = (
         "For entry-choices and rule-choices return two complete valid alternatives for the same target. "
+        "For changes return every edit in the set. They are saved together. "
         "Repair only the rejected suggestions below. The findings are already recorded for this pass. "
         "Use review_entry and the saved values as the baseline. Preserve unrelated fields. "
         "Use an empty attachment-names list. Keep the same target and decision. "
@@ -1106,9 +1126,8 @@ def repair_edits(settings, lookup, state, repairs, work, deadline, cancel):
         return
     for name, target in repairs.items():
         proposed = result[name]
-        if (proposed.get("kind"), proposed.get("target")) != (
-            target["kind"],
-            target["target"],
+        if proposed["kind"] != target["kind"] or (
+            proposed_records(proposed) != target["target"]
         ):
             continue
         item = lines[target["index"]]
@@ -1489,11 +1508,11 @@ def run_batch(
                                     repairs[f"edit{index}"] = dict(
                                         index=index,
                                         kind=proposed["kind"],
-                                        target=proposed["target"],
+                                        target=proposed_records(proposed),
                                         problem=incomplete[0],
                                     )
                                 if (
-                                    proposed["kind"] in ("entry", "rule")
+                                    proposed["kind"] in ("entry", "rule", "changes")
                                     and item["suggestion"].get("reason")
                                     and "outside the source"
                                     not in item["suggestion"]["reason"]
@@ -1501,7 +1520,7 @@ def run_batch(
                                     repairs[f"edit{index}"] = dict(
                                         index=index,
                                         kind=proposed["kind"],
-                                        target=proposed["target"],
+                                        target=proposed_records(proposed),
                                     )
                                 item["evidence_refs"] = [
                                     dict(

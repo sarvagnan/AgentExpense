@@ -17,6 +17,7 @@ import test_weekly_review_decisions as decisions
 
 class WeeklyReviewFollowupTests(Fixture):
     Decisions = decisions.WeeklyReviewDecisionTests
+    interest_and_check, moved = Decisions.interest_and_check, Decisions.moved
     add, clock, reviewer, run_batch, review_suggestions = (
         Decisions.add,
         Decisions.clock,
@@ -657,6 +658,55 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual(adapter.run.call_count, 3)
             self.assertIn(
                 "Please fix the number.", adapter.run.call_args.args[0].prompt
+            )
+
+    def test_an_answer_can_bring_changes_to_several_records(self):
+        interest, check, _ = self.interest_and_check()
+        line = self.add(entry_id=interest["id"])
+        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        suggestion = self.moved(interest, check)
+        for change in suggestion["changes"]:
+            change["answer"]["billing-period"] = None
+        adapter = Mock(
+            run=Mock(
+                return_value=Result(
+                    dict(
+                        text="The bank confirmed both on 30 September.",
+                        outcome="edit",
+                        suggestion=suggestion,
+                    )
+                )
+            )
+        )
+        with (
+            self.client(worker=False, timeout=30) as client,
+            patch("adapters.get_adapter", return_value=adapter),
+        ):
+            weekly = client.app.state.worker.weekly
+            weekly.gate = Mock()
+            response = client.post(
+                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
+                json={"text": "The statement says 30 September."},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+
+            def finding():
+                queue = client.get("/api/drafts?include_review=true").json()
+                return next(i for i in queue["review"]["items"] if i["id"] == issue)
+
+            for _ in range(5):
+                weekly.tick()
+                if finding().get("followup") != "waiting":
+                    break
+            card = finding()["suggestion"]
+            self.assertEqual((card["kind"], card["count"]), ("changes", 2))
+            shown = client.post(
+                "/api/changes/preview", json=dict(issue=issue, suggestion=card["id"])
+            )
+            self.assertEqual(shown.status_code, 200, shown.text)
+            self.assertEqual(
+                [c["id"] for c in shown.json()["changes"]],
+                [interest["id"], check["id"]],
             )
 
     def test_refresh_unrelated_edit_never_forges_an_answer(self):

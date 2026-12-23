@@ -641,6 +641,12 @@ the model request.
   `review_issue_id` and `review_suggestion_id` with the version when saving in the
   normal entry or rule editor. Pass `review_proposal_id` to the rule operation
   when keeping or removing a rule with a weekly removal proposal.
+- `POST /api/changes/preview` accepts `issue` and `suggestion`, or `entries`, `field`
+  (`category`, `date`, `description` or `note`), `value`, `linked` and `issue` (empty
+  when no finding closes). It returns `changes` with each record before and after,
+  `skipped` entries with a reason, and a `version`. `POST /api/changes` repeats that body
+  with the `version` and a 32-hex `operation` and saves all of it once. See
+  `docs/SAVES.md`.
 - `POST /api/review/issues/{issue_id}/keep/{operation_id}` accepts an optional
   `note` up to 2,000 characters. `POST /api/review/unattributed/{commit}` accepts
   `actor` as `user` or `agent` for an eligible full commit ID.

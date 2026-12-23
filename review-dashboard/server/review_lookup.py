@@ -927,6 +927,7 @@ class ReviewLookup:
                     if (settlement := self.settlement(item))
                     else {}
                 ),
+                **self.balance_checks(item),
                 cycle=self.entry_cycle(item),
             )
         )[1:-1]
@@ -949,6 +950,21 @@ class ReviewLookup:
             return snapshot.review_reply(wire_id, *(page or (None, None)))
 
         return self.core.read(query, lambda: None)
+
+    def balance_checks(self, item):
+        """Confirmed balances that cover this entry; a date change must move them too."""
+        from confirmed_balances import correction_locks
+
+        if not item:
+            return {}
+        checks = {
+            lock["entry_id"]: lock["end"]
+            for lock in correction_locks(self.documents, self.ledger, item)
+            if lock["entry_id"] != item["id"]
+        }
+        if not checks:
+            return {}
+        return {"balance_checks": [dict(id=i, date=d) for i, d in checks.items()]}
 
     def settlement(self, item):
         from review_checks import settled_group
@@ -1012,6 +1028,7 @@ class ReviewLookup:
                     if (settlement := self.settlement(item))
                     else {}
                 ),
+                **self.balance_checks(item),
                 cycle=self.entry_cycle(item),
             ),
             cursor,

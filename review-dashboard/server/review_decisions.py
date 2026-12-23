@@ -506,7 +506,7 @@ def current_suggestion(rows, link, *, kind=None, target=None, baseline=None, roo
         suggestion["kind"] == "question-only"
         or suggestion["id"] != link.get("review_suggestion_id")
         or kind is not None
-        and (suggestion["kind"], suggestion["target"]) != (kind, target)
+        and (suggestion["kind"], suggestion.get("target")) != (kind, target)
     ):
         raise ValueError(STALE)
     return suggestion
@@ -644,6 +644,16 @@ def issue_target(source, suggestion):
     entry_ids, rule_ids = targets(source)
     if not entry_ids:
         entry_ids = context_entries(source)
+    if suggestion["kind"] == "changes":
+        # The card belongs to the first record that this source names.
+        return next(
+            (
+                (change["kind"], change["target"])
+                for change in suggestion["changes"]
+                if change["target"] in entry_ids | rule_ids
+            ),
+            None,
+        )
     for kind, identities in [("entry", entry_ids), ("rule", rule_ids)]:
         if (
             suggestion["kind"].removesuffix("-choices") == kind
@@ -704,20 +714,62 @@ def preview(settings, kind, target, form, *, check_source=safe_evidence):
 VARIABLE_ESTIMATE = "Saving recalculates this estimate from payment history. Use the calculated amount or ask about the payment history."
 
 
-def frozen_preview(settings, review, suggestion, form):
-    def committed_source(root, path):
+def committed_source(review):
+    def check(root, path):
         try:
             review.source(path, None)
         except (OSError, ValueError):
             raise ValueError("A saved evidence file is unavailable") from None
 
+    return check
+
+
+def frozen_preview(settings, review, suggestion, form):
     return preview(
         replace(settings, ledger=review.ledger),
         suggestion["kind"],
         suggestion["target"],
         form,
-        check_source=committed_source,
+        check_source=committed_source(review),
     )
+
+
+def saved_record(documents, root, kind, target):
+    """An entry or rule that a suggestion names, with the version it is checked against."""
+    rows = (
+        entries(documents)
+        if kind == "entry"
+        else documents[root / "data/forecast.json"]
+    )
+    row = next(r for r in rows if r["id"] == target and r.get("lifecycle") != "removed")
+    return row, entry_hash(row) if kind == "entry" else digest(row)
+
+
+def frozen_changes(settings, review, changes):
+    """Check a set of changes against the reviewer's frozen ledger, without saving."""
+    from change_sets import plan
+
+    plan(
+        replace(settings, ledger=review.ledger),
+        review.documents,
+        review.audit_rows,
+        changes,
+        check_source=committed_source(review),
+        move=False,
+    )
+
+
+def closing_checks(review, entry_ids):
+    """Balance checks that cover these entries and so must move with them."""
+    from confirmed_balances import correction_locks
+
+    return {
+        lock["entry_id"]
+        for identity in entry_ids & review.entries_by_id.keys()
+        for lock in correction_locks(
+            review.documents, review.ledger, review.entries_by_id[identity]
+        )
+    }
 
 
 def rule_form_schema(*, keep_limits=False):
@@ -833,25 +885,51 @@ def check_suggestion(settings, review, item, *, incomplete=None):
             return dict(QUESTION, reason="The proposed choices could not be prepared.")
     try:
         entry_ids, rule_ids = targets(review.lines[item["line"]])
-        if kind == "entry":
-            allowed = entry_ids
-            answers.check(proposal["answer"], review.ledger, form=False)
-            form = answers.to_form(proposal["answer"], review.ledger)
-        else:
-            related = (
-                e["rule"]["id"]
-                for e in entries(review.documents)
-                if e["id"] in entry_ids and e["rule"]
-            )
-            allowed = rule_ids.union(related)
-            form = proposal["form"]
-            if not Draft202012Validator(rule_form_schema()).is_valid(form):
+        rule_ids = rule_ids.union(
+            e["rule"]["id"]
+            for e in entries(review.documents)
+            if e["id"] in entry_ids and e["rule"]
+        )
+        outside = dict(
+            QUESTION,
+            reason="The proposed edit is outside the source of this question.",
+        )
+
+        def checked_form(change):
+            if change["kind"] == "entry":
+                answers.check(change["answer"], review.ledger, form=False)
+                return answers.to_form(change["answer"], review.ledger)
+            if not Draft202012Validator(rule_form_schema()).is_valid(change["form"]):
                 raise ValueError("Invalid rule form")
-        if proposal["target"] not in allowed:
-            return dict(
-                QUESTION,
-                reason="The proposed edit is outside the source of this question.",
-            )
+            return change["form"]
+
+        if kind == "changes":
+            entry_ids = entry_ids | closing_checks(review, entry_ids)
+            changes = []
+            for change in proposal["changes"]:
+                if change["target"] not in (
+                    entry_ids if change["kind"] == "entry" else rule_ids
+                ):
+                    return outside
+                row, version = saved_record(
+                    review.documents, review.ledger, change["kind"], change["target"]
+                )
+                change = dict(
+                    kind=change["kind"],
+                    target=change["target"],
+                    version=version,
+                    form=checked_form(change),
+                )
+                if change["kind"] == "entry" and conflicting_suggestion(
+                    item, change, wire_entry(settings, row)
+                ):
+                    return dict(QUESTION, reason=CONFLICT)
+                changes.append(change)
+            frozen_changes(settings, review, changes)
+            return dict(kind=kind, id=secrets.token_hex(16), changes=changes)
+        form = checked_form(proposal)
+        if proposal["target"] not in (entry_ids if kind == "entry" else rule_ids):
+            return outside
         version, baseline = frozen_preview(settings, review, proposal, form)
         if conflicting_suggestion(item, dict(proposal, form=form), baseline):
             return dict(QUESTION, reason=CONFLICT)
@@ -870,6 +948,8 @@ def check_suggestion(settings, review, item, *, incomplete=None):
                 if str(exc) == VARIABLE_ESTIMATE
                 else "The proposed rule did not pass the forecast checks."
             )
+        elif kind == "changes":
+            reason = "The proposed changes did not pass the checks together."
         elif str(exc) == "attachment-names must have one name per attachment":
             reason = "Keep existing evidence on the entry. Do not include new attachment names."
         elif str(exc) == "A complete ready entry is required":
@@ -898,6 +978,9 @@ def suggestions_current(settings, review, answer):
         if suggestion["kind"] == "question-only":
             continue
         try:
+            if suggestion["kind"] == "changes":
+                frozen_changes(settings, review, suggestion["changes"])
+                continue
             for choice in (suggestion, second_choice(settings.ledger, suggestion)):
                 if choice is None:
                     continue
@@ -984,6 +1067,23 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
         rules, actual, accounts, statements = {}, {}, {}, []
 
     def describe(suggestion, row, stale_evidence):
+        if suggestion["kind"] == "changes":
+            # The card reads the before and after from the shared preview.
+            saved = dict(entry=(actual, entry_hash), rule=(rules, digest))
+            return dict(
+                kind="changes",
+                id=suggestion["id"],
+                count=len(suggestion["changes"]),
+                outdated=stale_evidence
+                or any(
+                    change["target"] not in saved[change["kind"]][0]
+                    or saved[change["kind"]][1](
+                        saved[change["kind"]][0][change["target"]]
+                    )
+                    != change["version"]
+                    for change in suggestion["changes"]
+                ),
+            )
         suggested_target = suggestion.get("target")
         if suggestion["kind"] == "entry" and suggested_target in actual:
             entry = actual[suggested_target]
@@ -1032,6 +1132,7 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                 kind="entry",
                 id=i,
                 label=actual[i]["description"],
+                date=actual[i]["date"],
                 balance_check=any(p["assert"] for p in actual[i]["postings"]),
             )
             for i in sorted(entry_ids & actual.keys())

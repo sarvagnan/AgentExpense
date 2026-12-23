@@ -234,11 +234,18 @@ def prepare_replacement(
     documents[root / "data/forecast.json"] = deepcopy(
         documents[root / "data/forecast.json"]
     )
-    after = replace_entry(documents, root, before, after, expected=info["version"])
-    rule_result = correction_rules(documents, root, before, after)
-    check_documents(
-        documents, root, candidate=after, manifest=documents.get(root / "ledger.json")
+    together = info.get("together", False)
+    after = replace_entry(
+        documents, root, before, after, expected=info["version"], together=together
     )
+    rule_result = correction_rules(documents, root, before, after)
+    if not together:
+        check_documents(
+            documents,
+            root,
+            candidate=after,
+            manifest=documents.get(root / "ledger.json"),
+        )
     return documents, before, after, rule_result
 
 

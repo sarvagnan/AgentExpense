@@ -154,6 +154,31 @@ class AuditTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.add(draft(client_zone="UTC"))
 
+    def test_a_suggestion_for_several_records_keeps_every_complete_edit(self):
+        change = dict(kind="entry", target="b" * 16, version="c" * 64, form={})
+        rule = dict(change, kind="rule", target="d" * 16)
+
+        def finding(*changes, **fields):
+            suggestion = dict(kind="changes", id="e" * 32, changes=list(changes))
+            return {
+                **verdict("a" * 32),
+                "verdict": "issue",
+                "suggestion": {**suggestion, **fields},
+            }
+
+        self.add(finding(change, rule))
+        for wrong in (
+            finding(change),
+            finding(*[change] * 11),
+            finding(change, dict(rule, kind="entry-choices")),
+            finding(change, dict(rule, version="1")),
+            finding(change, {k: v for k, v in rule.items() if k != "form"}),
+            finding(change, rule, target="b" * 16),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(ValidationError):
+                self.add(wrong)
+        self.assertEqual(len(records(self.root)), 1)
+
     def test_review_since_calendar_date_uses_server_local_midnight(self):
         import subprocess
 

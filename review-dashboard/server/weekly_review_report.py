@@ -414,6 +414,8 @@ def display_report(report, rows, base):
                 ]
             )
             if proposed
+            else f"{len(suggestion['changes'])} records change together"
+            if suggestion.get("kind") == "changes"
             else None
         )
         decision = dict(

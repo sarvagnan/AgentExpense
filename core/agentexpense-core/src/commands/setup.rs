@@ -5,7 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Context, MANIFEST, Plan, Receipt, Refusal, Snapshot, missing_facts, settings_plan};
+use super::add_edit::Move;
+use super::{
+    Context, EvidenceOperation, MANIFEST, Plan, Receipt, Refusal, Snapshot, missing_facts,
+    settings_plan,
+};
 use crate::documents::scalars::whitespace;
 use crate::money::{DEFAULT_PRECISION, Decimal};
 
@@ -79,6 +83,12 @@ pub enum Command {
         documents: Map<String, Value>,
         result: Map<String, Value>,
         audit_note: Option<String>,
+        /// Evidence that follows an entry to its new date.
+        #[serde(default)]
+        moves: Vec<Move>,
+        /// The weekly review finding that these changes settle.
+        #[serde(default)]
+        resolution: Option<MatchResolution>,
     },
 }
 
@@ -88,6 +98,16 @@ pub struct MatchResolution {
     review_issue_id: String,
     time: String,
     note: String,
+}
+
+impl MatchResolution {
+    fn row(self, context: &Context) -> Value {
+        json!({
+            "version": 1, "id": self.id, "time": self.time, "kind": "review-resolution",
+            "actor": "user", "review_issue_id": self.review_issue_id,
+            "operation_id": context.operation_id, "note": self.note,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -300,13 +320,7 @@ pub(super) fn plan(
                 return Err(missing_facts());
             }
             let result = json!({"audit_id":context.audit_id});
-            let close = resolution.map(|item| {
-                json!({
-                    "version":1, "id":item.id, "time": item.time, "kind":"review-resolution",
-                    "actor":"user", "review_issue_id":item.review_issue_id,
-                    "operation_id":context.operation_id,"note":item.note,
-                })
-            });
+            let close = resolution.map(|item| item.row(&context));
             let note = (schedules == 2).then(|| "Combined recurring payment".into());
             let changes = (paths_changed, entries, rules);
             let mut plan = audited(snapshot, context, description, changes, note);
@@ -320,13 +334,28 @@ pub(super) fn plan(
             documents,
             result,
             audit_note,
+            moves,
+            resolution,
         } => {
-            let (paths_changed, entries, rules) = settings_facts(&snapshot.documents, &documents)?;
+            let (mut paths_changed, entries, rules) =
+                settings_facts(&snapshot.documents, &documents)?;
+            paths_changed.extend(moves.iter().map(
+                |item| json!({"path": item.target, "status": "renamed", "source": item.source}),
+            ));
+            let close = resolution.map(|item| item.row(&context));
             let message = format!("{description}\n\nDraft: {}", context.operation_id);
             let note = audit_note.unwrap_or_else(|| "Settings via dashboard".into());
             let changes = (paths_changed, entries, rules);
             let mut plan = audited(snapshot, context, message, changes, Some(note));
+            plan.audit.extend(close);
             plan.documents = documents;
+            plan.evidence = moves
+                .into_iter()
+                .map(|item| EvidenceOperation::Move {
+                    source: item.source,
+                    target: item.target,
+                })
+                .collect();
             plan.receipt.result = Value::Object(result);
             return Ok(plan);
         }
@@ -1032,6 +1061,35 @@ mod tests {
             plan.audit[0]["entries"],
             json!([{"id": "0123456789abcdef", "action": "added", "entry": document[0]}])
         );
+    }
+
+    #[test]
+    fn commit_settings_moves_evidence_and_settles_a_finding_with_one_change_line() {
+        let snapshot =
+            serde_json::from_value(json!({"versions": {"ledger": "v1"}, "documents": {}})).unwrap();
+        let (source, target) = ("Bills/2026-10-01/slip.pdf", "Bills/2026-09-30/slip.pdf");
+        let command =
+            serde_json::from_value(json!({"action": "commit_settings", "description": "Move",
+            "documents": {}, "result": {}, "moves": [{"source": source, "target": target}],
+            "resolution": {"id": "c".repeat(32), "review_issue_id": "d".repeat(32),
+                "time": "2026-10-01T12:00:00Z", "note": "Settled."}}))
+            .unwrap();
+        let context =
+            serde_json::from_value(json!({"time": "2026-10-01T12:00:00Z", "actor": "user",
+            "operation_id": "a".repeat(32), "audit_id": "b".repeat(32)}))
+            .unwrap();
+        let plan = plan(command, snapshot, context).unwrap();
+        assert_eq!(
+            json!(plan.evidence),
+            json!([{"action": "move", "source": source, "target": target}])
+        );
+        assert_eq!(
+            plan.audit[0]["paths"],
+            json!([{"path": target, "status": "renamed", "source": source}])
+        );
+        assert_eq!(plan.audit[1]["kind"], "review-resolution");
+        assert_eq!(plan.audit[1]["operation_id"], json!("a".repeat(32)));
+        assert_eq!(plan.audit.len(), 2);
     }
 
     #[test]

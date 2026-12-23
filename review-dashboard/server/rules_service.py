@@ -1262,7 +1262,7 @@ def prepare_edit(documents, root, rule, form, actual, accounts):
     from store import commodities
     from strict_check import check_forecast
 
-    validate(documents, root)
+    validate(documents, root, manifest=documents.get(root / "ledger.json"))
     check_forecast(
         [rule], set(accounts), commodities(documents[root / "data/accounts.json"])
     )

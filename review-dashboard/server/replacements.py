@@ -53,9 +53,20 @@ def enforce_statement(before, after, documents, root):
 
 
 def replace_entry(
-    documents, root, before, after, *, expected, remove=None, removed_expected=None
+    documents,
+    root,
+    before,
+    after,
+    *,
+    expected,
+    remove=None,
+    removed_expected=None,
+    together=False,
 ):
-    """Pure replacement, retaining identity and checking both sides of a merge."""
+    """Pure replacement, retaining identity and checking both sides of a merge.
+
+    ``together``: one of several changes in a save; its confirmed balances are checked
+    after all of them (confirmed_balances.enforce_together)."""
     current = next((e for e in entries(documents) if e["id"] == before["id"]), None)
     require_version(current, expected)
     if remove:
@@ -65,7 +76,7 @@ def replace_entry(
         )
     after = deepcopy(after)
     after["id"] = before["id"]
-    locks = enforce_locks(before, after, documents, root)
+    locks = [] if together else enforce_locks(before, after, documents, root)
     enforce_statement(before, after, documents, root)
     old_rows = documents[root / "data/expenses" / f"{before['date'][:4]}.json"]
     old_index = next(i for i, e in enumerate(old_rows) if e["id"] == before["id"])
@@ -155,10 +166,11 @@ def cited(value, source):
     return False
 
 
-def move_evidence(documents, root, before, after):
-    """Plan exclusive old-date evidence moves; publication journals both ends."""
+def move_evidence(documents, root, before, after, used=None):
+    """Plan exclusive old-date evidence moves; publication journals both ends.
+    ``used`` holds the targets of other entries in the same save."""
     moves = []
-    used = set()
+    used = set() if used is None else used
     if before["date"] == after["date"]:
         return moves
     old_folder = Path("Bills") / before["date"]

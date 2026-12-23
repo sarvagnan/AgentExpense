@@ -217,25 +217,29 @@ def refuse_lock(before, after, documents, root, lock, restriction, detail):
     raise BalanceRefusal(refusal)
 
 
+def enforce_posting(before, after, documents, root, lock):
+    index = lock["posting"]
+    old = before["postings"][index]
+    new = after["postings"][index] if len(after["postings"]) > index else {}
+    if any(
+        old.get(k) != new.get(k)
+        for k in ("account", "amount", "commodity", "cost", "assert")
+    ):
+        refuse_lock(
+            before,
+            after,
+            documents,
+            root,
+            lock,
+            "locked_posting",
+            "Amount and paying account are locked by a confirmed balance; reopen the correction form.",
+        )
+
+
 def enforce_locks(before, after, documents, root):
     locks = correction_locks(documents, root, before)
     for lock in locks:
-        index = lock["posting"]
-        old = before["postings"][index]
-        new = after["postings"][index] if len(after["postings"]) > index else {}
-        if any(
-            old.get(k) != new.get(k)
-            for k in ("account", "amount", "commodity", "cost", "assert")
-        ):
-            refuse_lock(
-                before,
-                after,
-                documents,
-                root,
-                lock,
-                "locked_posting",
-                "Amount and paying account are locked by a confirmed balance; reopen the correction form.",
-            )
+        enforce_posting(before, after, documents, root, lock)
         if (
             after["date"] > lock["end"]
             or lock["start"]
@@ -270,3 +274,53 @@ def enforce_order(before, after, documents, root, locks):
                 "same_day_order",
                 "The date must keep this entry between its neighbouring confirmed balances, including same-day order.",
             )
+
+
+def covered_entries(documents, posting, entry_id):
+    """The entries one balance check covers: those since the previous check of its account."""
+    key = posting["account"], posting["assert"]["commodity"]
+    covered = set()
+    for row in entries(documents):
+        matching = [p for p in row["postings"] if (p["account"], p["commodity"]) == key]
+        if matching:
+            covered.add(row["id"])
+        if row["id"] == entry_id:
+            break
+        if any(p.get("assert") for p in matching):
+            covered.clear()
+    return covered
+
+
+def enforce_together(changed, documents, proposed, root):
+    """enforce_locks and enforce_order for several entries that change in one save.
+
+    A balance check may move with the payments it covers, so positions are compared once
+    every change is in place: each payment stays between its neighbouring checks, and a
+    moved check covers exactly the payments it covered before."""
+    order = {row["id"]: i for i, row in enumerate(entries(proposed))}
+    for before, after in changed:
+        for lock in correction_locks(documents, root, before):
+            enforce_posting(before, after, documents, root, lock)
+            if (
+                order[after["id"]] > order[lock["entry_id"]]
+                or lock["previous_id"]
+                and order[after["id"]] <= order[lock["previous_id"]]
+            ):
+                refuse_lock(
+                    before,
+                    after,
+                    documents,
+                    root,
+                    lock,
+                    "date_window",
+                    "The date must stay between the neighbouring confirmed balances.",
+                )
+        if before["date"] == after["date"]:
+            continue
+        for posting in before["postings"]:
+            if posting.get("assert") and covered_entries(
+                documents, posting, before["id"]
+            ) != covered_entries(proposed, posting, before["id"]):
+                raise ValueError(
+                    f"The balance check on {before['date']} would no longer cover the same payments."
+                )

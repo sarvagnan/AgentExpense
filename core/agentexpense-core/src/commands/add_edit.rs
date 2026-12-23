@@ -102,9 +102,9 @@ struct Copy {
 }
 
 #[derive(Debug, Deserialize)]
-struct Move {
-    source: String,
-    target: String,
+pub struct Move {
+    pub(super) source: String,
+    pub(super) target: String,
 }
 
 #[derive(Debug, Deserialize)]

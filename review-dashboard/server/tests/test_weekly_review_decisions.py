@@ -20,7 +20,7 @@ class WeeklyReviewDecisionTests(Fixture):
     reviewer = batch_tests.WeeklyReviewBatchTests.reviewer
     run_batch = batch_tests.WeeklyReviewBatchTests.run_batch
 
-    def review_suggestions(self, *items, rules=(), questions=None):
+    def review_suggestions(self, *items, rules=(), questions=None, decide=()):
         from weekly_review_batch import freeze_run
 
         def review(task):
@@ -48,12 +48,15 @@ class WeeklyReviewDecisionTests(Fixture):
                             title="Check the saved details",
                             points=["Check the saved details"],
                             decide=(questions or {}).get(
-                                line, "Should the saved details change?"
+                                line,
+                                decide[index]
+                                if decide
+                                else "Should the saved details change?",
                             ),
                             evidence=evidence[line],
                             suggestion=suggestion,
                         )
-                        for line, suggestion in items
+                        for index, (line, suggestion) in enumerate(items)
                     ],
                     rules=list(rules),
                 )
@@ -842,6 +845,171 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertIn("forecast", findings[rule_id]["reason"])
         self.assertEqual(findings[entry_id]["form"], entry_form)
         self.assertRegex(findings[entry_id]["id"], "^[0-9a-f]{32}$")
+
+    def interest_and_check(self):
+        """Interest dated a day late, and the balance check recorded with it."""
+        from support import entry, metadata
+
+        accounts = self.stored("data/accounts.json")
+        accounts["accounts"]["Income:Interest"] = metadata("Income:Interest")
+        dump(self.ledger / "data/accounts.json", accounts)
+        interest = entry(
+            "1" * 16,
+            "2026-10-01",
+            "Interest credit",
+            [posting("Assets:Cash", "5.00"), posting("Income:Interest", "-5.00")],
+        )
+        check = entry(
+            "2" * 16,
+            "2026-10-01",
+            "Confirmed balance",
+            [posting("Assets:Cash", "0.00")],
+        )
+        check["postings"][0]["assert"] = dict(amount="5.00", commodity="INR")
+        other = entry(
+            "3" * 16,
+            "2026-10-20",
+            "Willow lunch",
+            [posting("Expenses:Food", "1.00"), posting("Assets:Cash", "-1.00")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [interest, check, other])
+        return interest, check, other
+
+    def moved(self, *items, day="2026-09-30"):
+        changes = []
+        for item in items:
+            form = wire_entry(self.reader, item)
+            form["entry"]["date"] = day
+            changes.append(dict(kind="entry", target=item["id"], answer=form))
+        return dict(kind="changes", changes=changes)
+
+    def test_interest_and_its_balance_check_move_together_from_the_card(self):
+        interest, check, other = self.interest_and_check()
+        source = self.add(entry_id=interest["id"])
+        issue = self.review_suggestions((source, self.moved(interest, check)))[source]
+        self.assertEqual(issue["suggestion"]["kind"], "changes")
+        queue = "/api/drafts?include_added=true&include_review=true"
+        with self.client(worker=False) as client:
+
+            def cards():
+                items = client.get(queue).json()["review"]["items"]
+                return {i["id"]: i for i in items}
+
+            card = cards()[issue["id"]]
+            self.assertEqual(
+                card["suggestion"],
+                dict(
+                    kind="changes",
+                    id=issue["suggestion"]["id"],
+                    count=2,
+                    outdated=False,
+                ),
+            )
+            request = dict(issue=issue["id"], suggestion=issue["suggestion"]["id"])
+            shown = client.post("/api/changes/preview", json=request)
+            self.assertEqual(shown.status_code, 200, shown.text)
+            self.assertEqual(
+                [
+                    (c["id"], c["balance_check"], c["after"]["entry"]["date"])
+                    for c in shown.json()["changes"]
+                ],
+                [
+                    (interest["id"], False, "2026-09-30"),
+                    (check["id"], True, "2026-09-30"),
+                ],
+            )
+            body = dict(
+                request, version=shown.json()["version"], operation=token_hex(16)
+            )
+            saved = client.post("/api/changes", json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertNotIn(issue["id"], cards())
+            self.assertTrue(client.post("/api/changes", json=body).json()["replayed"])
+            late = client.post("/api/changes/preview", json=request)
+            self.assertEqual(late.status_code, 409)
+        rows = self.stored("data/expenses/2026.json")
+        self.assertEqual(
+            [(e["id"], e["date"]) for e in rows],
+            [
+                (interest["id"], "2026-09-30"),
+                (check["id"], "2026-09-30"),
+                (other["id"], other["date"]),
+            ],
+        )
+        closed = [
+            r["kind"]
+            for r in audit.records(self.view)
+            if r.get("review_issue_id") == issue["id"]
+        ]
+        self.assertEqual(closed, ["review-resolution"])
+
+    def test_changes_together_must_pass_their_checks_and_stay_in_the_source(self):
+        interest, check, other = self.interest_and_check()
+        apart, outside, good = (self.add(entry_id=interest["id"]) for _ in range(3))
+        broken = self.moved(interest, check)
+        broken["changes"][0]["answer"]["entry"]["date"] = "2026-10-10"
+        rows = self.review_suggestions(
+            (apart, broken),
+            (outside, self.moved(interest, other)),
+            (good, self.moved(interest, check)),
+            decide=["Is the interest late?", "Which date?", "Move both?"],
+        )
+        found = {line: row["suggestion"] for line, row in rows.items()}
+        self.assertEqual(found[apart]["kind"], "question-only")
+        self.assertIn("checks together", found[apart]["reason"])
+        self.assertEqual(found[outside]["kind"], "question-only")
+        self.assertIn("outside the source", found[outside]["reason"])
+        self.assertEqual(found[good]["kind"], "changes")
+        # The owner's own edit makes the prepared set out of date.
+        with self.client(worker=False) as client:
+            form = wire_entry(self.reader, interest)
+            form["entry"]["description"] = "Quarterly interest"
+            from replacements import entry_hash
+
+            saved = client.post(
+                f"/api/entries/{interest['id']}/corrections/{token_hex(16)}",
+                json=dict(
+                    version=entry_hash(interest),
+                    proposal=form,
+                    sources=[],
+                    approved_accounts=[],
+                    reason="",
+                ),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            queue = "/api/drafts?include_added=true&include_review=true"
+            cards = {i["id"]: i for i in client.get(queue).json()["review"]["items"]}
+            self.assertTrue(cards[rows[good]["id"]]["suggestion"]["outdated"])
+            stale = client.post(
+                "/api/changes/preview",
+                json=dict(issue=rows[good]["id"], suggestion=found[good]["id"]),
+            )
+            self.assertEqual(stale.status_code, 409)
+
+    def test_the_owner_closes_a_finding_by_changing_its_records_together(self):
+        interest, check, other = self.interest_and_check()
+        source = self.add(entry_id=interest["id"])
+        issue = self.review_suggestions((source, {"kind": "question-only"}))[source]
+        request = dict(
+            entries=[interest["id"]],
+            field="date",
+            value="2026-09-30",
+            linked=True,
+            issue=issue["id"],
+        )
+        with self.client(worker=False) as client:
+            wrong = client.post(
+                "/api/changes/preview", json=dict(request, entries=[other["id"]])
+            )
+            self.assertEqual(wrong.status_code, 409)
+            shown = client.post("/api/changes/preview", json=request).json()
+            self.assertEqual(len(shown["changes"]), 2)
+            body = dict(request, version=shown["version"], operation=token_hex(16))
+            saved = client.post("/api/changes", json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            queue = "/api/drafts?include_added=true&include_review=true"
+            left = client.get(queue).json()["review"]["items"]
+            self.assertNotIn(issue["id"], [i["id"] for i in left])
 
     def test_prepared_choices_apply_only_the_checked_alternative_once(self):
         from review_decisions import current_suggestion, second_choice, prune_choices

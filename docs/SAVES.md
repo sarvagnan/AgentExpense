@@ -44,13 +44,24 @@ and a build publishes only while its revision is still wanted).
   account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
   (with statement files), draft outcomes, Edit, Cancel edit, receipt readings
   and choices, Delete, Restore, permanent removal, Queue discard and restore,
-  recurring rule changes, unpaid bills, card and bank statement Apply, Review decisions,
+  recurring rule changes, several changes together, unpaid bills, card and bank statement
+  Apply, Review decisions,
   Keep as is, owner messages and Retry, reviewer replies, weekly review batches and finishes,
   missing-actor attributions (without a diff), Ledger check
   fixes, and reviewer suggestions applied through Edit or rules.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change.
+- **Several changes together.** `change_sets.py` plans a set of entry and rule changes as
+  one save: one detail of up to 100 entries chosen in Explorer, or a weekly review suggestion
+  that covers two to ten records. Each record goes through the planning of a single edit, rules
+  before entries, so statement, currency, evidence and rule limits are the same. Only confirmed
+  balances and the strict check wait until every change is in place: a payment stays between
+  its neighbouring balance checks, and a balance check that moves must cover exactly the
+  payments it covered before. `POST /api/changes/preview` returns each record before and after
+  with a version of everything it shows. `POST /api/changes` plans again inside the save and
+  refuses the whole set when that version differs. It writes one `change` line, and a
+  `review-resolution` line when it closes a finding. Its operation ID replays like any other.
 - **Retention.** Delete uses committed addition times and statement coverage from SQLite.
   Runtime changes to Queue drafts and statement sessions use a durable intent in
   `drafts/format3-settle/`. Settlement checks the recorded item versions and the

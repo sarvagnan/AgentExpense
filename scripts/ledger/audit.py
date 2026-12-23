@@ -970,15 +970,35 @@ def _valid_suggestion(value):
         return value.keys() <= {"kind", "reason"} and (
             "reason" not in value or _is_review_text(value["reason"])
         )
+    if k == "changes":
+        return (
+            value.keys() == {"kind", "id", "changes"}
+            and _is_hex32(value["id"])
+            and type(value["changes"]) is list
+            and 2 <= len(value["changes"]) <= 10
+            and all(
+                type(c) is dict
+                and c.keys() == {"kind", "target", "version", "form"}
+                and c["kind"] in ("entry", "rule")
+                and _is_record_form(c)
+                for c in value["changes"]
+            )
+        )
     if k in ("entry", "rule"):
         return (
             value.keys() == {"kind", "id", "target", "version", "form"}
             and _is_hex32(value["id"])
-            and _is_hex16(value["target"])
-            and _is_hex64(value["version"])
-            and type(value["form"]) is dict
+            and _is_record_form(value)
         )
     return False
+
+
+def _is_record_form(value):
+    return (
+        _is_hex16(value["target"])
+        and _is_hex64(value["version"])
+        and type(value["form"]) is dict
+    )
 
 
 def _valid_evidence_refs(value):

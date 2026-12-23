@@ -297,6 +297,7 @@ RESERVED = "This attachment is being saved with a review message"
 # Format 3: routes that save one user action, and routes that change no ledger data.
 FORMAT3_ROUTES = {
     "/api/payment-matches": "payment-match",
+    "/api/changes": "change-set",
     "/api/settings/owner": "owner-settings",
     "/api/settings/name": "rename",
     "/api/settings/weekly-review": "weekly-schedule",
@@ -338,6 +339,7 @@ FORMAT3_READS = frozenset(
         "/api/settings/retention-preview",
         "/api/add/interpret",
         "/api/review/import-preview",
+        "/api/changes/preview",
     }
 )
 
@@ -1496,6 +1498,24 @@ def create_app(
 
         try:
             return worker.call(lambda: apply(settings, body), kind="payment-match")
+        except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+            raise HTTPException(409, error_detail(exc)) from exc
+
+    @app.post("/api/changes/preview")
+    def preview_changes(body: dict):
+        from change_sets import preview
+
+        try:
+            return preview(settings, body)
+        except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+            raise HTTPException(409, error_detail(exc)) from exc
+
+    @app.post("/api/changes")
+    def save_changes(body: dict):
+        from change_sets import apply
+
+        try:
+            return worker.call(lambda: apply(settings, body), kind="change-set")
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
             raise HTTPException(409, error_detail(exc)) from exc
 

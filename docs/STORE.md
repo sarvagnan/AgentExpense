@@ -834,7 +834,8 @@ Other lines covered by that finding record a `covered` verdict with its
 `review_issue_id` in the same batch. `evidence_refs` keeps the server-issued
 ID, relative evidence path and pinned revision for each citation.
 An entry or rule suggestion holds its server-assigned ID, target ID, target
-version and checked editor form. A question-only suggestion may include a reason
+version and checked editor form. A `changes` suggestion holds an ID and two to ten
+such edits that are saved together. A question-only suggestion may include a reason
 why its proposed form could not be used.
 
 The owner can close an issue with a verified `review-resolution` record holding

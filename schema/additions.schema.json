@@ -98,7 +98,13 @@
       {"type": "object", "required": ["kind", "id", "target", "version", "form"], "additionalProperties": false,
        "properties": {"kind": {"enum": ["entry", "rule"]}, "id": {"$ref": "#/properties/id"},
                       "target": {"$ref": "#/properties/rule_id"}, "version": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                      "form": {"type": "object"}}}
+                      "form": {"type": "object"}}},
+      {"type": "object", "required": ["kind", "id", "changes"], "additionalProperties": false,
+       "properties": {"kind": {"const": "changes"}, "id": {"$ref": "#/properties/id"},
+                      "changes": {"type": "array", "minItems": 2, "maxItems": 10, "items": {
+                        "type": "object", "required": ["kind", "target", "version", "form"], "additionalProperties": false,
+                        "properties": {"kind": {"enum": ["entry", "rule"]}, "target": {"$ref": "#/properties/rule_id"},
+                                       "version": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "form": {"type": "object"}}}}}}
     ]},
     "draft_id": {
       "type": "string"

@@ -155,6 +155,12 @@ numbers before saving. This manual edit leaves the finding open.
   current record. This closes the finding without an agent call. An option
   that needs more checks opens in the editor. After a new answer or a change
   to the evidence, check the latest proposal before saving.
+- **Approve and save both**, or all, saves a change that covers several records, such as a
+  payment and the balance check recorded with it. The card shows each record
+  before and after. All of them are saved together or none are.
+- **Change together** appears when the reviewer could not prepare an edit. Choose
+  one detail for the records of the finding, check the preview and save. For a
+  date it can also move the balance check recorded on the same day.
 - **Approve and close both** is optional when two findings propose the same
   checked change on the same version using the same evidence. The app saves
   once, then verifies the match before closing the second finding. If this

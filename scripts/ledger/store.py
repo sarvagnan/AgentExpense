@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from decimal import Decimal
 from functools import lru_cache
 import json
@@ -61,6 +63,9 @@ _READONLY_CACHE: OrderedDict[tuple[Path, Path], tuple[tuple, dict[Path, Any]]] =
     OrderedDict()
 )
 _READONLY_MAX = 8
+_HELD: ContextVar[tuple[Path, m.LedgerModels] | None] = ContextVar(
+    "held_models", default=None
+)
 
 
 def _invalidate_readonly(resolved_root: Path) -> None:
@@ -180,8 +185,21 @@ def extensions_of(root: Path = ROOT) -> tuple[m.LedgerExtension, ...]:
     )
 
 
+@contextmanager
+def held_models(root: Path):
+    """Read this ledger's models once for a block that prepares many records of one snapshot."""
+    token = _HELD.set((root, ledger_models(root)))
+    try:
+        yield
+    finally:
+        _HELD.reset(token)
+
+
 def ledger_models(root: Path = ROOT) -> m.LedgerModels:
     """The models of one ledger: the core composed with its listed extensions."""
+    held = _HELD.get()
+    if held and held[0] == root:
+        return held[1]
     if activated(root):
         from ledger_writer import store
 
