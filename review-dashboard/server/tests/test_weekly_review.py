@@ -58,7 +58,10 @@ class WeeklyReviewTests(Fixture):
         dump(self.ledger / "ledger.json", manifest)
         (self.ledger / "older.ledger").write_text("; fictional archive\n")
         self.checkpoint("Fictional older ledger beside this one")
-        with self.client(worker=False), patch.multiple(CLI, **offline):
+        program = self.base / "fixture-program"
+        program.touch()
+        found = patch("agent_programs.find", return_value=str(program))
+        with self.client(worker=False), patch.multiple(CLI, **offline), found:
             self.assertTrue(activated(self.ledger))
             for adapter in ("claude", "pi", "opencode"):
                 with self.subTest(adapter=adapter, role="add"):

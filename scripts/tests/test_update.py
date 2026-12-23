@@ -747,9 +747,10 @@ class UpdateScenario(unittest.TestCase):
         self.assertEqual(
             f"Update AgentExpense {self.installed} to {NEXT}? [y/N]" in output, prompt
         )
-        self.assertIn(
-            f"AgentExpense updated from {self.installed} to {NEXT}. The server was restarted.",
+        self.assertRegex(  # The updater of 0.3.17 names the ledger format in between.
             output,
+            re.escape(f"AgentExpense updated from {self.installed} to {NEXT}.")
+            + r"( Ledger format 3\.)? The server was restarted\.",
         )
         self.assertIn(f"Ledger checkpoint: {self.checkpoint}", output)
         self.assert_frontend_version(NEXT)
