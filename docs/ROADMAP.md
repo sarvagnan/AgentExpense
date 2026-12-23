@@ -112,7 +112,7 @@ checkpoint for rollback. Test old and new findings,
 interrupted saves, conflicting edits and a second weekly review on both ledger
 formats. A resolved question must stay closed when unrelated entries change.
 
-## Planned for 0.4.0
+## Released in 0.4.0
 
 - **SQLite only.** The app creates, reads and saves ledgers only in SQLite. The JSON
   ledger format, its converters and Jujutsu are gone; version 0.3.17 is the last that
