@@ -687,6 +687,39 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
         self.assertFalse(any(e["date"] < "2026-01-02" for e in entries(self.load())))
         self.check_statements()
 
+    def test_payment_dated_after_the_statement_names_the_entry_to_change(self):
+        sessions = self.setup_bank(
+            options={**OPTIONS, "period": dict(start="2026-01-01", end="2026-01-03")}
+        )
+        path = self.ledger / "data/expenses/2026.json"
+        late = store_entry(
+            "b" * 16,
+            "2026-01-04",
+            "Fable refund",
+            [posting(BANK, "2.00"), posting("Expenses:Food", "-2.00")],
+        )
+        dump(path, [*self.load()[path], late])
+        self.checkpoint("Fictional refund dated a day late")
+        session = self.read_bank(sessions)
+        refund = session["plan"]["items"][1]
+        self.assertEqual((refund["rule"], refund["entry_id"]), ("exact", late["id"]))
+        self.queue_bank(sessions, session)
+        sessions.work(threading.Event())
+        failed = sessions.get(session["id"])
+        self.assertEqual(
+            (failed["state"], failed["error"]),
+            (
+                "failed",
+                "Fable refund is dated 2026-01-04, after this statement ends on 2026-01-03. "
+                "The statement dates it 2026-01-03. Change its date in Edit entry, then try again.",
+            ),
+        )
+        dump(path, [*self.load()[path][:-1], {**late, "date": "2026-01-03"}])
+        self.checkpoint("Fictional refund date corrected")
+        applied = self.apply_bank(sessions, self.read_bank(sessions))
+        self.assertEqual(applied["result"]["changed"], 1)
+        self.check_statements()
+
     def test_generic_card_export_uses_signed_balance_continuity(self):
         sessions = self.setup_bank()
         declarations = self.load()[self.ledger / "data/accounts.json"]

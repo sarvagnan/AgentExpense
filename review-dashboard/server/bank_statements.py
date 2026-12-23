@@ -1,7 +1,21 @@
 """Balance-style statement Apply through the one save path."""
 
 from reconcile_statement import reconciliation_path
-from statement_commands import apply_plan
+from statement_commands import apply_plan, matched_id
+from statement_readers import card_debt
+from store import entries
+
+
+def dated_after(documents, checklist, end):
+    """The closing balance counts payments up to the statement's end, so none may be dated later."""
+    actual = {e["id"]: e for e in entries(documents)}
+    for item in checklist:
+        entry = actual.get(matched_id(item))
+        if entry and entry["date"] > end:
+            raise ValueError(
+                f"{entry['description']} is dated {entry['date']}, after this statement ends on {end}. "
+                f"The statement dates it {item['row']['date']}. Change its date in Edit entry, then try again."
+            )
 
 
 def apply_bank(transaction, documents, *, upload):
@@ -18,6 +32,8 @@ def apply_bank(transaction, documents, *, upload):
         raise ValueError(
             "This statement is entirely covered by opening balances. No entries should be applied."
         )
+    if not card_debt(statement):
+        dated_after(documents, checklist, end)
     target = root / "Bills" / end / session["original_name"]
     if not target.resolve().is_relative_to((root / "Bills").resolve()) or not (
         root / "Bills"

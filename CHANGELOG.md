@@ -92,6 +92,8 @@ that fails and keep its output.
 
 ### Fixed
 
+- When a bank statement matches a payment dated after the statement ends, Save names the
+  payment and the date to give it. Before, it only reported a failed balance check.
 - Approving a new account no longer fails with "Account consent does not match the exact
   proposal" when the agent also left a note for the weekly review. Retry now works for such items:
   it drops the approval of an earlier answer.
