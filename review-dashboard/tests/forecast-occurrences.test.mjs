@@ -17,7 +17,17 @@ test("every forecast occurrence matches hledger in date, description and posted 
   const expected = JSON.parse(
     execFileSync(
       process.env.HLEDGER_BIN || "hledger",
-      ["-f", ledger, "print", `--forecast=${start}..${end}`, `date:${start}..${end}`, "-O", "json"],
+      // --cost: a payment in another currency counts at what it cost, as in the forecast.
+      [
+        "-f",
+        ledger,
+        "print",
+        "--cost",
+        `--forecast=${start}..${end}`,
+        `date:${start}..${end}`,
+        "-O",
+        "json",
+      ],
       { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
     ),
   )
