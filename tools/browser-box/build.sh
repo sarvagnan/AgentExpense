@@ -63,7 +63,7 @@ cd /opt/agentexpense
 rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" \
   --profile minimal --component clippy --component rustfmt
 # Cargo wants a source file in each crate even to download what the lock file names.
-touch core/agentexpense-{core,store,py}/src/lib.rs
+touch core/agentexpense-{core,store,dashboard,py}/src/lib.rs
 cargo fetch --locked --manifest-path core/Cargo.toml
 test "${BOX_PYTHON%.*}" = "$(cat review-dashboard/server/.python-version)"
 uv python install "$BOX_PYTHON"

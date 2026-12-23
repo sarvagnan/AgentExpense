@@ -1150,7 +1150,7 @@ class Incus:
                 "/opt/agentexpense/scripts",
                 *[
                     f"/opt/agentexpense/core/agentexpense-{crate}/src"
-                    for crate in ("core", "store", "py")
+                    for crate in ("core", "store", "dashboard", "py")
                 ],
                 "/opt/browser-box",
             )
