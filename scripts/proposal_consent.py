@@ -19,7 +19,13 @@ def proposal_hash(proposal):
 def validate_consent(record):
     consent = record.get("account_consent")
     if consent:
-        if consent["proposal_hash"] != proposal_hash(record.get("proposal")):
+        # The save adds the reviewer's checks to the audit copy, after the person approved.
+        approved = {
+            key: value
+            for key, value in (record.get("proposal") or {}).items()
+            if key != "review-checks"
+        }
+        if consent["proposal_hash"] != proposal_hash(approved):
             raise ValueError("Account consent does not match the exact proposal")
         # Older audit lines carry the format 1 answer (new_accounts); newer ones the kebab-case answer.
         accounts = set(

@@ -385,6 +385,31 @@ class FinishTests(Fixture):
                 "wallet",
             )
 
+    def test_approved_account_saves_with_a_note_for_the_weekly_review(self):
+        form = ready()
+        form["entry"]["postings"][0]["account"] = "Income:Refunds"
+        form["new-accounts"] = ["Income:Refunds"]
+        form["doubts"] = [dict(kind="repayment", memo="Lunch", waiting=0)]
+        self.set_answers(form)
+        with self.client() as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            draft = self.wait(client, identity, "question")
+            response = client.post(
+                f"/api/drafts/{identity}/approve-accounts",
+                json={"proposal_hash": draft["account_question"]["proposal_hash"]},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.wait(client, identity, "added")
+        line = records(self.view)[0]
+        self.assertEqual(line["proposal"]["review-checks"][0]["kind"], "repayment")
+        from proposal_consent import validate_consent
+
+        validate_consent(line)
+        line["proposal"]["doubts"] = []
+        with self.assertRaises(ValueError):
+            validate_consent(line)
+
     def test_new_root_question_exact_approval_no_second_agent_and_free_text_clears(
         self,
     ):
