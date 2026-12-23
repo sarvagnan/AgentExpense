@@ -30,7 +30,7 @@ passes `make verify-data`, builds, and opens in a browser.
 These steps stand in for things only the person can do. Record each one in the log
 as "needs the person" rather than as a doc problem.
 
-1. Export the tracked files: `jj file list > files.txt` in the checkout, then
+1. Export the tracked files: `git ls-files > files.txt` in the checkout, then
    `rsync -a --files-from=files.txt <checkout>/ <run>/app/`. Optionally `git init`
    and commit the export so SETUP's final `git status` check means something.
 2. `make install` downloads, so link the installed packages read-only instead:

@@ -5,7 +5,7 @@
   filesystem access, global state or Python types.
 - `core/agentexpense-store` keeps the ledger in SQLite: it opens the database,
   reads committed revisions and applies plans. It also reads the same documents
-  as files (an export, a hand edit or an older ledger to convert) with the
+  as files (an export or a hand edit) with the
   application's built-in definitions and currency catalog.
 - `core/agentexpense-py` builds the wheel with PyO3 and maturin.
   CI exercises it on macOS arm64 and Linux x86_64.
@@ -155,12 +155,6 @@ The server cannot open a ledger without a wheel. A failed update restores
 the prior native installation from disk. On a development checkout, use
 `make core` to select the development wheel.
 
-## SQLite rehearsal
-
-On a disposable copy of an older JSON ledger, run
-`make rehearse-sqlite LEDGER_DIR=/path/to/copy` to build a SQLite copy of it, export
-the documents and compare their bytes. The command prints counts and timings.
-
 ## Save checks
 
 Python composes the checks of a save: the typed models, identities and references,
@@ -205,8 +199,8 @@ hard-link verified filed and historical evidence on the same filesystem. App
 writers replace or remove evidence paths and treat the bytes as immutable.
 Readers hold a lease on their generation, and publication prunes older
 generations once their readers finish. Offline snapshots keep independent
-evidence bytes. Schema 2 stores are refused, not migrated, with a message that
-names the rebuild: activate a fresh disposable copy from format 2.
+evidence bytes. A store with another schema is refused; `make upgrade-ledger` takes an
+older one to this release's schema ([migrations](../migrations/README.md)).
 
 ### Write inventory
 
@@ -236,7 +230,7 @@ durable write or drive a later one.
 | W4 Time limits through retention route or CLI | `ledger.json`, audit `retention:settings-changed`. The approved sweep uses the W4 commands above | `Change time limits via dashboard` with saved context, reason and operation | Invalid choices, missing or stale affected-item approval, replay mismatch |
 | W5 Review Actions route → `review.apply` (resolve/followup, acknowledge, import, separate/merge) | Entry years, optional accounts/rules and moved evidence and audit `review-action` | `Review: <action>`, Review operation ID, Audit and decision count | Stale decision/merge candidates, replay mismatch, account/evidence/statement and balance guards |
 | W5 Weekly issue Keep → `review_decisions.keep` | Audit `review-resolution` | `Keep as is after weekly review` | Closed or unavailable issue, invalid note/ID, replay mismatch |
-| W5 Review attribution route | Audit `change` for a hand change of the older ledger that has no author | `Record earlier hand changes in the audit log` | Unavailable or already recorded change, invalid attribution |
+| W5 Review attribution route | Audit `change`, without a diff, for a hand change imported from a ledger of JSON files that has no author | `Record earlier hand changes in the audit log` | Unavailable or already recorded change, invalid attribution |
 | W5 Owner Explain/Reply → `review_followup.owner_message` | Audit `review-message`, optional `Bills/Reviews/` uploads, draft receipt | `Record owner message for weekly review` | Closed issue, invalid message/ID, missing/unsafe upload or replay mismatch |
 | W5 Reviewer follow-up worker → `review_followup.turn` | Audit `review-message`. Retry/wait state stays in drafts | `Record weekly reviewer reply` | Stale/closed issue, duplicate/mismatched turn, review limit, invalid response, busy ledger |
 | W5 Manual or scheduled weekly batches → `weekly_review_batch` and `audit.review` | Audit `review`/`rule-review`. Weekly also records carry events and `weekly-review-run:batch` | `Weekly review batch` | Stale scopes/suggestions, invalid/duplicate verdict, missing target/reviewer |

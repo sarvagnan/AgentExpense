@@ -17,7 +17,6 @@ from daily_refresh import local_today
 from format3_store import RevisionMoved, at_latest
 from ledger_lock import ledger_lock
 from ledger_manifest import module_settings, read_manifest
-from read_cache import main_commit
 from review_lookup import committed_snapshot
 from review_decisions import safe_review_diagnostics
 from ledger_writer import revision as committed_revision
@@ -118,19 +117,17 @@ class WeeklyReview:
         return at_latest(self._published)
 
     def _published(self):
-        from format3_store import revision as sqlite_revision
+        from ledger_writer import revision as committed_revision
         from review_decisions import _remember_published
 
-        revision = sqlite_revision(self.root) or main_commit(self.root)
+        revision = committed_revision(self.root)
         cached = self.cached
         if cached and cached[0] == revision:
             return cached
         with TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp")
         ) as folder:
-            snapshot = committed_snapshot(
-                self.root, Path(folder), revision, audit_only=True
-            )
+            snapshot = committed_snapshot(self.root, Path(folder), revision)
             modules, rows = read_manifest(snapshot)["modules"], audit.records(snapshot)
         _remember_published(self.root, revision, rows)
         published = revision, modules, rows
@@ -143,7 +140,7 @@ class WeeklyReview:
     def diagnostics(self, run):
         path = self.plan_path(run)
         plan = read_json(path) if path.exists() else {}
-        return {key: plan.get(key, []) for key in ("missing_actors", "history_errors")}
+        return dict(missing_actors=plan.get("missing_actors", []))
 
     @staticmethod
     def progress(run, rows):

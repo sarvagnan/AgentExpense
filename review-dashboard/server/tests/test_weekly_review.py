@@ -623,7 +623,6 @@ class WeeklyReviewTests(Fixture):
             (finish["run_id"], finish["status"], finish["checked"]),
             (run_id, "completed", 2),
         )
-        self.assertEqual(finish["history_errors"], [])
 
     def test_review_starts_after_the_idle_agent_lane_held_the_slot(self):
         self.add()
@@ -807,7 +806,7 @@ class WeeklyReviewTests(Fixture):
                 self.assertNotIn("error", run)
             self.assertIsNone(self.state(weekly))
             self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
-        for place in ("_published", "freeze_run", "_run_batch", "issue_grant"):
+        for place in ("_published", "freeze_run", "run_batch", "issue_grant"):
             self.assertTrue(any(place in names for names in moved), place)
         self.assertEqual(adapter.run.call_count, 2)  # One batch and one report.
 

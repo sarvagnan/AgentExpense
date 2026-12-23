@@ -1,4 +1,5 @@
-//! The format 2 directory adapter. It owns file discovery and reading.
+//! Ledger storage: the SQLite store, and a reader for a folder of the ledger's documents
+//! (an export, an open hand edit or a review's frozen copy).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -16,8 +17,6 @@ use serde_json::Value;
 mod evidence;
 pub mod sqlite;
 pub mod write;
-
-pub use evidence::check_evidence;
 
 /// Read and validate the selected directory. Callers coordinate with writers
 /// before publishing the resulting immutable snapshot under a revision key.
@@ -45,7 +44,7 @@ fn load_inner(
     if !root.join(MANIFEST).exists() {
         return Err(DocumentError::new(
             MANIFEST,
-            FieldError::new("This ledger uses format 0; run make upgrade-ledger.").at("format"),
+            FieldError::new("This ledger uses format 0. Convert it with AgentExpense 0.3.17 first (docs/VERSIONS.md).").at("format"),
         ));
     }
     let manifest: Manifest = typed(MANIFEST, read(root, MANIFEST)?, &Definitions::new())?;
@@ -296,19 +295,4 @@ fn typed<T: Decode>(
 
 fn io_error(path: &str, error: std::io::Error) -> DocumentError {
     DocumentError::new(path, FieldError::new(error.to_string()))
-}
-
-/// Decode the same candidate documents that the save checked in Python.
-/// Neither the shadow nor a later reread of the candidate is an input here.
-pub fn save_documents(
-    root: &Path,
-    application: &Path,
-    raw: serde_json::Map<String, Value>,
-    start_date: Option<String>,
-    previous: Option<&agentexpense_core::save::Documents>,
-) -> Result<agentexpense_core::save::Documents, DocumentError> {
-    let manifest = typed(MANIFEST, read(root, MANIFEST)?, &Definitions::new())?;
-    let extensions = load_extensions(root, application, &manifest)?;
-    agentexpense_core::save::Documents::decode(raw, &extensions, start_date, previous)
-        .map_err(|error| DocumentError::new("Save candidate", error))
 }

@@ -11,9 +11,7 @@ The ledger holds several accounts in two currencies, recurring rules (fixed and
 varying) with linked payments, monthly card statements with explicit membership,
 monthly confirmed balances, receipts as small placeholder files, audit lines,
 fund prices and an investment. The last card statement periods stay unfiled, so
-`make bench-save` can apply them. The folder becomes its own colocated jj
-repository with one commit (``--no-repository`` skips it), and the store passes
-`make verify-data`.
+`make bench-save` can apply them. The files pass `make verify-data`.
 """
 
 from __future__ import annotations
@@ -27,7 +25,6 @@ import os
 from pathlib import Path
 import random
 import shutil
-import subprocess
 import sys
 import uuid
 
@@ -1262,30 +1259,6 @@ def write(root: Path, data: dict, *, seed: int, entries: int, end: date) -> None
     )
 
 
-def init_repository(root: Path) -> None:
-    def jj(*args, cwd=root):
-        subprocess.run(
-            [
-                "jj",
-                "--config",
-                "snapshot.max-new-file-size=0",
-                "--config",
-                'user.name="Large Fixture"',
-                "--config",
-                'user.email="fixture@example.invalid"',
-                *args,
-            ],
-            cwd=cwd,
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-
-    jj("git", "init", "--colocate", str(root), cwd=root.parent)
-    jj("-R", str(root), "commit", "-m", "Generated large fictional ledger")
-    jj("-R", str(root), "bookmark", "set", "main", "-r", "@-")
-
-
 def main(argv=None) -> Path:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1313,11 +1286,6 @@ def main(argv=None) -> Path:
         default=DEFAULT_END,
         help=f"last ledger day (default {DEFAULT_END})",
     )
-    parser.add_argument(
-        "--no-repository",
-        action="store_true",
-        help="write the files only, without a jj repository",
-    )
     args = parser.parse_args(argv)
     if args.entries < 600:
         parser.error("--entries must be at least 600 for five years of statements")
@@ -1335,8 +1303,6 @@ def main(argv=None) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     data = generate(root, entries=args.entries, seed=args.seed, end=args.end)
     write(root, data, seed=args.seed, entries=args.entries, end=args.end)
-    if not args.no_repository:
-        init_repository(root)
     print(
         f"Wrote {len(data['actual'])} entries, {len(data['forecast'])} rules, {len(data['statements'])} filed card statements "
         f"and {len(data['files'])} evidence files to {root}"

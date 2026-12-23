@@ -46,13 +46,13 @@ class CommittedReadTests(Fixture):
 
     def revise(self, *, documents=None, rows=()):
         from audit import stamp
-        from format3_replay import Host
+        from sqlite_ledger import Callbacks
         from format3_store import connect
         from ledger_lock import ledger_lock
 
         operation = token_hex(16)
         with ledger_lock(self.ledger):
-            store = connect(self.ledger, callbacks=Host())
+            store = connect(self.ledger, callbacks=Callbacks())
             store.replay_plan(
                 json.dumps(
                     dict(

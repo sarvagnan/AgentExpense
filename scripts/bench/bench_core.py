@@ -86,9 +86,7 @@ def main():
         describe(APPLICATION / "fixtures/ledgers/asha", "Asha", args.repeats)
     if args.fixture in ("large", "both"):
         with TemporaryDirectory(prefix="agentexpense-bench-core-") as directory:
-            root = generate_large(
-                ["--dir", directory, "--entries", str(args.entries), "--no-repository"]
-            )
+            root = generate_large(["--dir", directory, "--entries", str(args.entries)])
             describe(root, f"Generated (target {args.entries})", args.repeats)
 
 

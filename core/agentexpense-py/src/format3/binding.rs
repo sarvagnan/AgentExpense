@@ -278,7 +278,7 @@ impl SqliteCandidate {
         self.write(py, plan)
     }
 
-    /// Maintenance only (`scripts/ledger/format3_replay.py`): apply an already
+    /// Fixtures only (`scripts/fixtures/sqlite_ledger.py`): apply an already
     /// planned write through the same checked writer as `apply`. The server and
     /// its routes never call this; a raw plan carries its own request fingerprint.
     fn replay_plan<'py>(&mut self, py: Python<'py>, plan: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -337,12 +337,6 @@ impl SqliteCandidate {
     fn drain_writer(&mut self, py: Python<'_>) -> PyResult<()> {
         let store = &mut self.0;
         py.detach(move || store.drain_writer()).map_err(value_error)
-    }
-
-    fn check_switch_back(&mut self, py: Python<'_>, expected_uuid: &str) -> PyResult<()> {
-        let store = &mut self.0;
-        py.detach(move || store.check_switch_back(expected_uuid))
-            .map_err(store_error)
     }
 
     fn review_revision<'py>(&self, py: Python<'py>, audit_id: &str) -> PyResult<Bound<'py, PyAny>> {

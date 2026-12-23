@@ -221,7 +221,7 @@ def generate(folder, *args):
     import generate_large
 
     with redirect_stdout(io.StringIO()):
-        return generate_large.main(["--dir", str(folder), *args, "--no-repository"])
+        return generate_large.main(["--dir", str(folder), *args])
 
 
 class Ledger:

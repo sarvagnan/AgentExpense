@@ -45,7 +45,7 @@ class RecoveryTests(Fixture):
             self.assertEqual(response.json()["detail"], "Ledger in maintenance")
 
     def test_retention_restart_clears_uncommitted_marker_and_intent(self):
-        from format3_activation import atomic_write
+        from format3_store import atomic_write
 
         class Interrupted(BaseException):
             pass
@@ -66,7 +66,7 @@ class RecoveryTests(Fixture):
 
                     with (
                         patch(
-                            "format3_activation.atomic_write",
+                            "format3_store.atomic_write",
                             side_effect=write_then_stop,
                         ),
                         self.assertRaises(Interrupted),

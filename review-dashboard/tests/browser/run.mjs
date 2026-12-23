@@ -112,7 +112,7 @@ async function staging(persona) {
     "Makefile",
     ".node-version",
     "VERSION",
-    "core/agentexpense-store/src/sqlite/schema_v3.sql",
+    "core/agentexpense-store/src/sqlite/schema.sql",
   ])
     await cp(join(source, path), join(app, path), {
       recursive: true,
@@ -149,7 +149,6 @@ async function staging(persona) {
         join(source, "scripts/fixtures/generate_large.py"),
         "--dir",
         ledger,
-        "--no-repository",
         "--entries",
         process.env.BROWSER_LARGE_ENTRIES || "4500",
       ],

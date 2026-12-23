@@ -63,7 +63,7 @@ class ReviewLookupTests(Fixture):
         from review_lookup import issue_grant
 
         with patch("review_lookup.committed_snapshot", return_value=self.view):
-            return issue_grant(self.ledger, self.work, "a" * 40, [line], {})
+            return issue_grant(self.ledger, self.work, self.head(), [line], {})
 
     def test_history_pages_read_one_diff_and_require_the_complete_cursor(self):
         from audit import records
@@ -77,7 +77,6 @@ class ReviewLookupTests(Fixture):
         info = dict(commit="b" * 40, parents=["a" * 40, "c" * 40])
         with (
             patch("review_lookup.recorded_revision", return_value=info),
-            patch("review_lookup.archive.activated", return_value=True),
             patch(
                 "review_lookup.archive.parent_diff", return_value="x" * (PAGE * 3)
             ) as diff,
@@ -324,8 +323,6 @@ class ReviewLookupTests(Fixture):
         self.assertEqual(
             bool(review_fingerprint["review_core"]), core_loader() is not None
         )
-        with patch.dict(os.environ, EXPENSES_CORE="0"):
-            self.assertIsNone(fingerprint(review, "fixture")["review_core"])
         self.assertIn(
             "review_evidence",
             {tool["name"] for tool in review_fingerprint["review_inventory"]},
@@ -363,6 +360,14 @@ class ReviewLookupTests(Fixture):
 
 
 class CommittedReviewTests(Fixture):
+    def lookup(self, evidence):
+        """A lookup that may read these sources, once the ledger holds their files."""
+        from review_lookup import ReviewLookup, probe_grant
+
+        self.checkpoint("File fictional evidence")
+        grant = replace(probe_grant(self.view), revision=self.head(), evidence=evidence)
+        return ReviewLookup(self.ledger, grant)
+
     def test_review_transports_use_the_same_committed_batch(self):
         from audit import event
         from PIL import Image
@@ -537,12 +542,10 @@ class CommittedReviewTests(Fixture):
 
     def test_review_refuses_decompression_bomb(self):
         from PIL import Image
-        from review_lookup import ReviewLookup, probe_grant
 
         path = "Bills/fictional.png"
         Image.new("1", (2001, 2000)).save(self.ledger / path)
-        grant = replace(probe_grant(self.ledger), evidence={"receipt": {"path": path}})
-        lookup = ReviewLookup(self.ledger, grant)
+        lookup = self.lookup({"receipt": {"path": path}})
         # Lower Pillow's threshold so a small generated file exercises its hard limit.
         with patch.object(Image, "MAX_IMAGE_PIXELS", 1_000_000):
             self.assertEqual(lookup.images(self.base), ())
@@ -551,18 +554,13 @@ class CommittedReviewTests(Fixture):
 
     def test_unfiled_workbooks_use_cited_cells(self):
         from cited_statement_fixtures import file_bytes
-        from review_lookup import ReviewLookup, probe_grant
         from weekly_review_batch import evidence_passes
 
         for suffix in ("xls", "xlsx"):
             with self.subTest(suffix=suffix):
                 name = "Bills/ledger." + suffix
                 (self.ledger / name).write_bytes(file_bytes("USD", suffix))
-                grant = replace(
-                    probe_grant(self.ledger),
-                    evidence={"book": {"path": name, "revision": None}},
-                )
-                lookup = ReviewLookup(self.ledger, grant)
+                lookup = self.lookup({"book": {"path": name, "revision": None}})
                 self.assertEqual(lookup.evidence_pages("book"), {1})
                 self.assertEqual(evidence_passes(lookup), [[["book", 1]]])
                 text = json.loads(lookup.evidence("book")["data"])["text"]
@@ -573,7 +571,6 @@ class CommittedReviewTests(Fixture):
 
     def test_workbook_passes_cover_every_cell_and_refresh_after_source_change(self):
         import openpyxl
-        from review_lookup import ReviewLookup, probe_grant
         from weekly_review_batch import evidence_passes, TEXT_PAGE_CHARS
 
         name = "Bills/sheets.xlsx"
@@ -585,9 +582,7 @@ class CommittedReviewTests(Fixture):
         book.create_sheet("Last")["B2"] = "Final payment"
         book.save(self.ledger / name)
         source = {"path": name, "revision": None, "text_page_chars": TEXT_PAGE_CHARS}
-        lookup = ReviewLookup(
-            self.ledger, replace(probe_grant(self.ledger), evidence={"sheet": source})
-        )
+        lookup = self.lookup({"sheet": source})
         slices = evidence_passes(lookup)
         self.assertGreater(len(slices), 1)
         chunks = []
@@ -602,11 +597,10 @@ class CommittedReviewTests(Fixture):
         self.assertEqual(len(cells), 1801)
         self.assertEqual(cells["Last!B2"], "Final payment")
         self.assertEqual(cells["Sheet!A900"], "Subscription renewal 899")
-        (self.ledger / name).write_bytes(b"unreadable")
-        self.assertEqual(lookup.evidence("sheet")["status"], "unsupported")
+        (self.ledger / name).write_bytes(b"changed outside the app")
+        self.assertEqual(lookup.evidence("sheet")["status"], "evidence_unavailable")
 
     def test_text_evidence_validation_and_filed_workbook_status(self):
-        from review_lookup import ReviewLookup, probe_grant
 
         files = {
             "statement.xlsx": b"Fictional export",
@@ -618,11 +612,7 @@ class CommittedReviewTests(Fixture):
         }
         for name, data in files.items():
             (self.ledger / "Bills" / name).write_bytes(data)
-        grant = replace(
-            probe_grant(self.ledger),
-            evidence={name: {"path": f"Bills/{name}"} for name in files},
-        )
-        lookup = ReviewLookup(self.ledger, grant)
+        lookup = self.lookup({name: {"path": f"Bills/{name}"} for name in files})
         self.assertEqual(lookup.images(self.base), ())
         self.assertEqual(lookup.evidence_pages("proof.txt"), {1})
         self.assertEqual(
@@ -639,7 +629,7 @@ class CommittedReviewTests(Fixture):
                     lookup.evidence(name)["status"], "evidence_unavailable"
                 )
         summary = dict(id="1" * 16, kind="bank", source="Bills/statement.xlsx")
-        lookup.documents = {self.ledger / "data/card-statements.json": [summary]}
+        lookup.documents = {lookup.ledger / "data/card-statements.json": [summary]}
         self.assertEqual(lookup.evidence_pages("statement.xlsx"), set())
         export = lookup.evidence("statement.xlsx")
         self.assertEqual(
@@ -650,24 +640,19 @@ class CommittedReviewTests(Fixture):
         self.assertEqual(lookup.evidence("unfiled.xls")["status"], "unsupported")
 
     def test_reviewer_reads_sources_through_the_upload_cap(self):
-        from review_lookup import ReviewLookup, probe_grant
 
         limit = 25 * 1024 * 1024
         path, over = "Bills/fictional-large.txt", "Bills/fictional-too-large.txt"
         for name, size in ((path, limit), (over, limit + 1)):
             with (self.ledger / name).open("wb") as file:
                 file.truncate(size)
-        self.checkpoint("File fictional evidence at the upload cap")
-        revision = self.head()
-        grant = replace(probe_grant(self.ledger), revision=revision)
-        lookup = ReviewLookup(self.ledger, grant)
-        for pinned in (None, revision):
+        lookup = self.lookup({})
+        for pinned in (None, self.head()):
             with self.subTest(revision=pinned):
                 self.assertEqual(len(lookup.source(path, pinned) or b""), limit)
         self.assertIsNone(lookup.source(over, None))
 
     def test_review_keeps_required_image_when_owner_file_exceeds_byte_budget(self):
-        from review_lookup import ReviewLookup, probe_grant
         from support import png
 
         proof = png()
@@ -677,9 +662,7 @@ class CommittedReviewTests(Fixture):
         }
         for source in sources.values():
             (self.ledger / source["path"]).write_bytes(proof)
-        lookup = ReviewLookup(
-            self.ledger, replace(probe_grant(self.ledger), evidence=sources)
-        )
+        lookup = self.lookup(sources)
         with patch("review_lookup.VISUAL_BYTES", len(proof)):
             self.assertEqual(len(lookup.images(self.base)), 1)
             self.assertEqual(
@@ -693,7 +676,6 @@ class CommittedReviewTests(Fixture):
 
     def test_wide_image_tiles_follow_exif_orientation(self):
         from PIL import Image
-        from review_lookup import ReviewLookup, probe_grant
 
         image = Image.new("RGB", (500, 120), "black")
         image.paste("white", (250, 0, 500, 120))
@@ -701,12 +683,9 @@ class CommittedReviewTests(Fixture):
             with self.subTest(rotation=rotation):
                 orientation = Image.Exif()
                 orientation[274] = rotation
-                image.save(self.ledger / "Bills/sideways.jpg", exif=orientation)
-                grant = replace(
-                    probe_grant(self.ledger),
-                    evidence={"receipt": {"path": "Bills/sideways.jpg"}},
-                )
-                lookup = ReviewLookup(self.ledger, grant)
+                path = f"Bills/sideways-{rotation}.jpg"
+                image.save(self.ledger / path, exif=orientation)
+                lookup = self.lookup({"receipt": {"path": path}})
                 images = lookup.images(self.base)
                 self.assertEqual(lookup.evidence_pages("receipt"), {1, 2, 3})
                 with Image.open(images[0]) as first, Image.open(images[-1]) as last:
@@ -718,7 +697,6 @@ class CommittedReviewTests(Fixture):
 
     def test_pdf_visual_overflow_keeps_searchable_pages_available(self):
         from PIL import Image
-        from review_lookup import ReviewLookup, probe_grant
         from test_agent import pdf_bytes
 
         with Image.new("RGB", (100, 100), "white") as scan:
@@ -731,9 +709,7 @@ class CommittedReviewTests(Fixture):
         sources = {
             name: {"path": f"Bills/{name}.pdf"} for name in ("scan", "searchable")
         }
-        lookup = ReviewLookup(
-            self.ledger, replace(probe_grant(self.ledger), evidence=sources)
-        )
+        lookup = self.lookup(sources)
         with patch("review_lookup.VISUAL_LIMIT", 1):
             self.assertEqual(len(lookup.images(self.base)), 1)
         self.assertEqual(lookup.evidence_pages("scan"), set())
@@ -743,12 +719,10 @@ class CommittedReviewTests(Fixture):
 
     def test_tile_render_failure_leaves_the_source_unavailable(self):
         from PIL import Image
-        from review_lookup import ReviewLookup, probe_grant
 
         path = "Bills/scroll.png"
         Image.new("RGB", (100, 350)).save(self.ledger / path)
-        grant = replace(probe_grant(self.ledger), evidence={"receipt": {"path": path}})
-        lookup = ReviewLookup(self.ledger, grant)
+        lookup = self.lookup({"receipt": {"path": path}})
         with patch(
             "review_lookup.resize_receipt",
             side_effect=[(b"fictional image", "jpg"), OSError("Render failed")],
@@ -756,60 +730,3 @@ class CommittedReviewTests(Fixture):
             self.assertEqual(lookup.images(self.base), ())
         self.assertIsNone(lookup.evidence_pages("receipt"))
         self.assertEqual(lookup.evidence("receipt")["status"], "visual_unavailable")
-
-    def test_git_cat_blobs_avoids_pipe_deadlock_and_enforces_deadline(self):
-        from audit_changes import HistoryUnavailable, read_deadline
-        from review_lookup import git_cat_blobs
-
-        # Write a 4 KiB blob into the ledger's git object store and fetch it 600 times
-        # (24.6 KiB stdin > 16 KiB pipe buffer, 2.4 MiB stdout) to prove no pipe deadlock.
-        subprocess.run(
-            ["jj", "git", "init", "--quiet", "--colocate", str(self.ledger)],
-            check=True,
-        )
-        payload = b"ledger-blob-" * 342  # 4104 bytes
-        hashed = subprocess.run(
-            [
-                "git",
-                "--git-dir=" + str(self.ledger / ".git"),
-                "hash-object",
-                "-w",
-                "--stdin",
-            ],
-            input=payload,
-            check=True,
-            capture_output=True,
-        )
-        oid = hashed.stdout.decode().strip()
-        blobs = git_cat_blobs(self.ledger, [oid] * 600)
-        self.assertEqual(len(blobs), 600)
-        self.assertTrue(all(blob == payload for blob in blobs))
-
-        # A hanging subprocess that never reads stdin or writes stdout must hit the deadline
-        # even when stdin query exceeds the OS pipe buffer, and must be killed & reaped.
-        spawned = []
-        real_popen = subprocess.Popen
-
-        def hanging_popen(_command, **kwargs):
-            proc = real_popen(
-                [sys.executable, "-c", "import time; time.sleep(30)"], **kwargs
-            )
-            spawned.append(proc)
-            return proc
-
-        token = read_deadline.set(time.monotonic() + 0.15)
-        try:
-            started = time.monotonic()
-            with (
-                patch("review_lookup.subprocess.Popen", side_effect=hanging_popen),
-                self.assertRaises(HistoryUnavailable) as exc,
-            ):
-                git_cat_blobs(self.ledger, [oid] * 600)
-            elapsed = time.monotonic() - started
-        finally:
-            read_deadline.reset(token)
-
-        self.assertEqual(str(exc.exception), "history_limit")
-        self.assertLess(elapsed, 2.0)
-        self.assertEqual(len(spawned), 1)
-        self.assertIsNotNone(spawned[0].poll())

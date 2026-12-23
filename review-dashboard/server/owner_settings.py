@@ -19,7 +19,7 @@ from fastapi import HTTPException, Response
 
 from bookkeeping_policy import entry_rules
 from currency_settings import update_settings
-from format3_documents import ACCOUNTS, FUEL, PRICE_OPTIONS, PRICES, SETTINGS
+from format3_store import ACCOUNTS, FUEL, PRICE_OPTIONS, PRICES, SETTINGS
 from ledger_manifest import manifest_schema, validate_manifest
 from setup_ledger import account_changes, opening_changes
 from statement_readers import Registry

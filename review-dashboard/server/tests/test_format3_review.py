@@ -4,11 +4,11 @@ from contextlib import redirect_stdout
 import io
 import json
 import secrets
-import subprocess
-import sys
+import sqlite3
 from unittest.mock import patch
 
 import audit
+from ledger_manifest import SQLITE_DATABASE
 from store import dump, read_json
 from test_ledger_writer import WriterFixture, needs_core
 import test_review
@@ -42,16 +42,8 @@ class Format3ReviewTests(WriterFixture):
     )
 
     def seed_review(self):
-        """Pending entries, one open issue and one hand commit with no actor, then activation."""
-        from audit_changes import identity
-
-        self.repository()
-        manifest = self.stored("ledger.json")
-        manifest["auditStart"] = {"after": identity(self.ledger, "main")["commit"]}
-        dump(self.ledger / "ledger.json", manifest)
-        self.checkpoint("Begin checking fictional history")
+        """Pending entries, one open issue and an imported hand commit with no actor."""
         rows = self.seed()
-        hand = identity(self.ledger, "main")["commit"]
         issue = audit.event(
             "review",
             line_id=self.add(),
@@ -61,7 +53,6 @@ class Format3ReviewTests(WriterFixture):
         )
         audit.append(self.ledger, issue)
         self.unreviewed = self.add()
-        self.checkpoint("Fictional issue")
         first = rows[0]["id"]
         confirm = self.body(
             "confirm-pending",
@@ -74,6 +65,15 @@ class Format3ReviewTests(WriterFixture):
             ),
         )
         self.activate_format3()
+        hand = "a" * 40
+        db = sqlite3.connect(self.ledger / SQLITE_DATABASE)
+        with db:
+            db.execute(
+                "INSERT INTO legacy_revisions VALUES (?,0,?,?,'Hand change',0)",
+                (hand, "k" * 32, "2026-10-01T00:00:00Z"),
+            )
+            db.execute("INSERT INTO unrecorded_revisions VALUES (?)", (hand,))
+        db.close()
         return rows, hand, issue["id"], confirm
 
     def published(self):
@@ -136,26 +136,12 @@ class Format3ReviewTests(WriterFixture):
         self.assertEqual(
             info["message"], "Record earlier hand changes in the audit log"
         )
-        from format3_review import parent_diff, revision_info, source
 
-        change = next(r for r in lines if r["kind"] == "change")
-        self.assertEqual(revision_info(self.ledger, change["id"])["commit"], hand)
-        # The attribution kept the diff and evidence its recovery copy had.
-        self.assertIn(
-            "+++ b/Bills/receipt-1.md", parent_diff(self.ledger, change["id"], 0)
-        )
-        self.assertEqual(
-            source(self.ledger, hand, "Bills/receipt-1.md"), b"Fictional evidence"
-        )
-
-    def test_who_made_this_change_without_the_recovery_copy(self):
-        """A ledger restored from the sync snapshot records the answer without the diff."""
-        import shutil
-        from format3_review import parent_diff
-        from review_decisions import NO_RECOVERY_COPY
+    def test_who_made_an_imported_change_is_recorded_without_its_diff(self):
+        from format3_review import parent_diff, revision_info
+        from review_decisions import WITHOUT_DIFF
 
         _, hand, _, _ = self.seed_review()
-        shutil.rmtree(self.ledger / ".format3/recovery")
         with self.client(worker=False) as client:
             queue = client.get("/api/drafts?include_review=true").json()["review"]
             self.assertIn(hand, [item["id"] for item in queue["items"]])
@@ -183,8 +169,9 @@ class Format3ReviewTests(WriterFixture):
         change = next(r for r in audit.records(self.view) if r["kind"] == "change")
         self.assertEqual(
             (change["actor"], change["note"], change["paths"]),
-            ("user", NO_RECOVERY_COPY, []),
+            ("user", WITHOUT_DIFF, []),
         )
+        self.assertEqual(revision_info(self.ledger, change["id"])["commit"], hand)
         self.assertIsNone(parent_diff(self.ledger, change["id"], 0))
 
     def change_messages(self):
@@ -318,26 +305,9 @@ class Format3ReviewTests(WriterFixture):
         ]
         self.assertEqual(len(markers), 1)
 
-    def test_old_schema_is_refused_readably_and_history_reads_a_change(self):
-        from ledger_manifest import OLD_SCHEMA, sqlite_identity
-
+    def test_history_reads_a_change(self):
         self.seed_review()
         self.assertEqual(json.loads(self.history(1))["number"], 1)
-        self.format3_leases.close()
-        # A separate process keeps CPython's and the native library's SQLite locks apart.
-        subprocess.check_call(
-            [
-                sys.executable,
-                "-I",
-                "-c",
-                "import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute('PRAGMA user_version=2')",
-                str(self.ledger / "ledger.sqlite3"),
-            ]
-        )
-        for standalone in (False, True):
-            with self.assertRaisesRegex(ValueError, "make upgrade-ledger"):
-                sqlite_identity(self.ledger, standalone=standalone)
-        self.assertIn("schema 2", OLD_SCHEMA)
 
     def stopped_edit(self, drafts, url, body):
         """Save an Edit as its route does, stopping after the commit and before the draft update."""

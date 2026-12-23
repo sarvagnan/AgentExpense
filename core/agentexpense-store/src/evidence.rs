@@ -31,14 +31,6 @@ fn safe_file(root: &Path, path: &str) -> bool {
 }
 
 /// Check the evidence of one already model-validated document in store order.
-pub fn check_evidence<'a>(
-    root: &Path,
-    path: &str,
-    document: &'a Value,
-) -> Result<Vec<String>, EvidenceError<'a>> {
-    check_evidence_with(root, path, document, Path::is_file)
-}
-
 pub(crate) fn check_evidence_with<'a>(
     root: &Path,
     path: &str,

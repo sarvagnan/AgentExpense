@@ -10,8 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "review-dashboard/s
 from settings import Settings
 from corrections import apply, wire_entry
 from replacements import entry_hash
-from store import load, entries
-from ledger_lock import ledger_lock
+from read_cache import committed_inputs
+from store import entries
 from project_paths import ledger_root
 
 
@@ -36,17 +36,17 @@ def main():
             json.loads(args.file.read_text()),
         )
     else:
-        with ledger_lock(settings.ledger):
-            entry = next(
-                e for e in entries(load(settings.ledger)) if e["id"] == args.entry_id
-            )
-            result = dict(
-                version=entry_hash(entry),
-                proposal=wire_entry(settings, entry),
-                sources=entry["evidence"],
-                reason="",
-                approved_accounts=[],
-            )
+        _, documents, *_ = committed_inputs(settings.ledger)
+        entry = next((e for e in entries(documents) if e["id"] == args.entry_id), None)
+        if entry is None:
+            parser.exit(1, f"No entry {args.entry_id}.\n")
+        result = dict(
+            version=entry_hash(entry),
+            proposal=wire_entry(settings, entry),
+            sources=entry["evidence"],
+            reason="",
+            approved_accounts=[],
+        )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

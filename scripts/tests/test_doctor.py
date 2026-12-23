@@ -127,7 +127,6 @@ class DoctorFixture(unittest.TestCase):
             self.tools / "hledger",
             'echo "hledger ${HLEDGER_STUB_VERSION:-1.52.4}, fictional"\n',
         )
-        executable(self.tools / "jj", 'echo "jj 0.47.1"\n')
         executable(self.tools / "git", 'echo "git version 2.54.0"\n')
         self.environ = {"PATH": str(self.tools)}
 
@@ -144,11 +143,9 @@ class DoctorFixture(unittest.TestCase):
     def statuses(self, **environ):
         return {name: row.status for name, row in self.rows(**environ).items()}
 
-    def ledger(self, manifest=None, repository=".jj"):
+    def ledger(self, manifest=None):
         root = self.base / "ledger-folder"
         root.mkdir()
-        if repository:
-            (root / repository).mkdir()
         if manifest is not None:
             (root / "ledger.json").write_text(
                 manifest if isinstance(manifest, str) else json.dumps(manifest)
@@ -185,7 +182,7 @@ class DoctorTests(DoctorFixture):
                 "hledger": "ok",
                 "jpegtran": "ok",
                 "oxipng": "ok",
-                "jj / git": "ok",
+                "git": "ok",
                 "Ledger": "info",
                 "npm packages": "ok",
                 "Python packages": "ok",
@@ -315,26 +312,10 @@ class DoctorTests(DoctorFixture):
                 "not found (optional): no hledger reports and no second check of each save",
             ),
         )
-        (self.tools / "jj").unlink()
-        row = self.rows()["jj / git"]
-        self.assertEqual(
-            (row.status, row.detail, row.fix),
-            (
-                "warn",
-                "git 2.54.0; jj not found. Only converting an older JSON ledger needs it",
-                "Install Jujutsu (jj).",
-            ),
-        )
         (self.tools / "git").unlink()
-        self.assertEqual(self.statuses()["jj / git"], "FAIL")
+        self.assertEqual(self.statuses()["git"], "FAIL")
         (self.tools / "uv").unlink()
         self.assertEqual(self.statuses()["uv"], "FAIL")
-
-    def test_jj_template_minimum(self):
-        executable(self.tools / "jj", 'echo "jj 0.46.0"\n')
-        row = self.rows()["jj / git"]
-        self.assertEqual(row.status, "FAIL")
-        self.assertIn("0.47.1", row.fix)
 
     def test_node_selection(self):
         executable(
@@ -371,7 +352,7 @@ class DoctorTests(DoctorFixture):
     def test_ledger_formats(self):
         for manifest, status, words in [
             (None, "warn", "format 0"),
-            (dict(format=CURRENT_FORMAT), "warn", "this app saves to SQLite"),
+            (dict(format=CURRENT_FORMAT), "warn", "reads only SQLite ledgers"),
             (dict(format=CURRENT_FORMAT + 2), "warn", f"format {CURRENT_FORMAT + 2}"),
             ('{"format": ', "FAIL", "unreadable"),
             ('{"format": "1"}', "FAIL", "unreadable"),
@@ -383,16 +364,7 @@ class DoctorTests(DoctorFixture):
                 self.assertIn(words, row.detail)
                 shutil.rmtree(root)
         row = self.rows(LEDGER_DIR=self.ledger(None))["Ledger"]
-        self.assertEqual(
-            row.fix, 'make upgrade-ledger ARGS="--dry-run", then make upgrade-ledger'
-        )
-        shutil.rmtree(self.base / "ledger-folder")
-        root = self.ledger(dict(format=CURRENT_FORMAT), repository=None)
-        self.assertEqual(
-            self.rows(LEDGER_DIR=root)["Ledger"].fix,
-            'make upgrade-ledger ARGS="--to 3"',
-        )
-        shutil.rmtree(root)
+        self.assertIn("Convert it with AgentExpense 0.3.17 first", row.fix)
         self.assertEqual(
             self.rows(LEDGER_DIR=str(self.base / "absent"))["Ledger"].status, "FAIL"
         )
@@ -406,10 +378,10 @@ class DoctorTests(DoctorFixture):
             "3f0c9a52-7d1e-4b8a-9c6f-2e5d8b1a4c70",
             "9b2e6d14-5a3c-4f7e-8d1b-6c0a2f9e3b58",
         )
-        root = Path(self.ledger(dict(format=3, id=ledger)))
+        root = Path(self.ledger(dict(format=3, id=ledger))).resolve()
         row = self.rows(LEDGER_DIR=str(root))["Ledger"]
         self.assertEqual(row.status, "warn")
-        self.assertIn("format 3 at", row.detail)
+        self.assertIn("SQLite ledger at", row.detail)
         with closing(sqlite3.connect(root / "ledger.sqlite3")) as db:
             db.execute(f"PRAGMA application_id={SQLITE_APPLICATION_ID}")
             db.execute(f"PRAGMA user_version={SQLITE_SCHEMA_VERSION}")
@@ -425,13 +397,19 @@ class DoctorTests(DoctorFixture):
         row = self.rows(LEDGER_DIR=str(root))["Ledger"]
         self.assertEqual(
             (row.status, row.detail, row.fix),
-            ("ok", f"format 3 at {root}, jj repository, SQLite store", ""),
+            ("ok", f"SQLite ledger at {root}", ""),
         )
+        # make update runs doctor before the step that changes the schema: warn, never block.
+        with closing(sqlite3.connect(root / "ledger.sqlite3")) as db:
+            db.execute(f"PRAGMA user_version={SQLITE_SCHEMA_VERSION - 1}")
+        row = self.rows(LEDGER_DIR=str(root))["Ledger"]
+        self.assertEqual(row.status, "warn")
+        self.assertIn("run make upgrade-ledger", row.detail)
         (root / ".format3").mkdir()
         (root / ".format3/pending").write_text("restore\n")
         row = self.rows(LEDGER_DIR=str(root))["Ledger"]
         self.assertEqual(row.status, "warn")
-        self.assertIn("activation or restore is incomplete", row.detail)
+        self.assertIn("restore of this ledger did not finish", row.detail)
 
     def test_old_format_ledger_alone_does_not_block(self):
         rows = list(

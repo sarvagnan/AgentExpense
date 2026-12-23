@@ -317,10 +317,6 @@ def _check(
     root: Path,
     *,
     loaded=None,
-    strict_checker=None,
-    membership_checker=None,
-    price_checker=None,
-    evidence_checker=None,
     emit=print,
 ) -> None:
     print = emit
@@ -367,9 +363,6 @@ def _check(
             raise ValueError(
                 f"{path.relative_to(root)} is not canonical; run make format"
             )
-        if evidence_checker is not None:
-            evidence.update(evidence_checker(documents, root, path))
-            continue
         if path.name in ("accounts.json", "recurring-settings.json"):
             continue
         if path.name == "trash.json":
@@ -414,7 +407,7 @@ def _check(
                             f"{entry['id']}: missing or invalid evidence path {source!r}"
                         )
                     evidence.add(source)
-    membership = (membership_checker or check_card_statements)(documents, root)
+    membership = check_card_statements(documents, root)
     print(
         f"Verified {len(membership['statements'])} account statements by membership ({sum(s['rows'] for s in membership['statements'])} rows)"
     )
@@ -425,11 +418,11 @@ def _check(
         print(
             f"  unbilled {entry['date']} {entry['id']} {entry['amount']} {entry['currency']} — {entry['description']}"
         )
-    (price_checker or check_price_coverage)(documents, root)
+    check_price_coverage(documents, root)
     from strict_check import check as strict_check
 
     with timed("strict_check"):
-        (strict_checker or strict_check)(documents, root)
+        strict_check(documents, root)
     print(
         f"Verified {len(entry_ids)} actual entries, {len(documents[root / 'data/forecast.json'])} forecast rules, {len(evidence)} Bills paths and {len(documents) + 1} canonical files"
     )

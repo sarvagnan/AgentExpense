@@ -53,9 +53,9 @@ SQLite, in `ledger.sqlite3`, and requires the native engine. A small `ledger.jso
 identifies it. Use the app to edit records and a [snapshot](docs/deploy/snapshots.md) to
 back up the database and evidence.
 
-An older ledger of JSON files (format 2) has to be converted before this version serves
-it: `make upgrade-ledger ARGS="--to 3"`. Read the
-[conversion and recovery notes](migrations/README.md#format-3-rehearsals) first.
+An older ledger of JSON files (format 2) has to be
+[converted with AgentExpense 0.3.17](migrations/README.md#an-older-ledger-of-json-files)
+before this version serves it.
 
 ## Documentation
 
@@ -99,7 +99,7 @@ PATH. To change Node, run `fnm install <v>`, change `.node-version`, and run
 relative paths resolve from the caller's working directory, so pass an absolute path
 across commands that change directories. Ledger Python CLIs also accept `--root`.
 Schemas stay in the application's `schema/`. See [extensions](docs/EXTENSIONS.md)
-for custom fields and [ledger migrations](migrations/README.md) for older ledgers.
+for custom fields and [ledger upgrades](migrations/README.md) for older ledgers.
 
 `make hand-edit` opens an editable copy of the ledger's documents, and `make commit m="…"
 by=user|agent` checks and saves it. That check, `make verify-data` and `make verify` also

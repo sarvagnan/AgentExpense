@@ -35,7 +35,7 @@ impl Decode for Manifest {
         let version = format.as_i64();
         if version.is_some_and(|n| (0..FORMAT).contains(&n)) {
             return Err(FieldError::new(format!(
-                "This ledger uses format {format}; run make upgrade-ledger."
+                "This ledger uses format {format}. Convert it with AgentExpense 0.3.17 first (docs/VERSIONS.md)."
             ))
             .at("format"));
         }

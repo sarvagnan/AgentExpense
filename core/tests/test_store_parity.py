@@ -1,6 +1,5 @@
 """Differential checks against the current Python format 2 reader."""
 
-from contextlib import closing
 from copy import deepcopy
 from decimal import InvalidOperation
 import json
@@ -149,7 +148,6 @@ class StoreParityTests(unittest.TestCase):
                 str(cls.work / "large"),
                 "--entries",
                 str(size),
-                "--no-repository",
             ]
         )
         cls.roots = [
@@ -322,11 +320,6 @@ class StoreParityTests(unittest.TestCase):
                 for path, content in store.load(root).items()
             },
         )
-        self.rust.sqlite_refresh(root)
-        with closing(self.rust.sqlite_read(root)) as view:
-            exported = view.export()
-        for path in (statements, trash):
-            self.assertEqual(exported[str(path.relative_to(root))], path.read_bytes())
 
     def test_snapshot_isolated_from_callers_and_replacements(self):
         root = self.work / "snapshot"
@@ -1051,7 +1044,7 @@ class RefusalParityTests(unittest.TestCase):
                     set_field(["format"], True),
                     r"ledger format",
                 ),
-                ("old format", "format", set_field(["format"], 1), r"upgrade-ledger"),
+                ("old format", "format", set_field(["format"], 1), r"0\.3\.17"),
                 (
                     "new format",
                     "format",

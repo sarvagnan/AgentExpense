@@ -19,17 +19,12 @@ agree. Installations update between release tags with `make update`.
    to the same version. Run `make check-version`.
 4. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and start a
    new empty `## [Unreleased]` above it. The section must have **Upgrade notes**: numbered
-   steps an agent can follow. A release that raises the ledger format says so there.
-5. A release that raises the ledger format also:
-   - adds `migrations/NNNN_name.py` with `SOURCE_FORMAT`, `TARGET_FORMAT`, `plan()`,
-     `apply()` and, for intended dashboard changes, `OUTPUT_CHANGES` (see
-     [migrations/README.md](../migrations/README.md));
-   - raises `CURRENT_FORMAT` in `scripts/ledger_manifest.py` and
-     `review-dashboard/scripts/ledger-manifest.mjs`, and `format.const` in
-     `schema/ledger.schema.json`;
-   - migrates the fixture ledgers in `fixtures/ledgers/`.
-   `make test-update` builds exactly such a release (the current format plus one) in a temporary
-   repository, so it shows the steps a real one needs.
+   steps an agent can follow. A release that raises the database schema says so there.
+5. A release that raises the database schema also changes `schema.sql` and its two version
+   constants and adds a step, `migrations/NNNN_what_changes.sql`
+   ([migrations/README.md](../migrations/README.md) says how). `make test-update` builds
+   exactly such a release (the current schema plus one) in a temporary repository, so it
+   shows the steps a real one needs.
 6. Run `make personas`, `make test-update` and `make doctor`, and run **Browsers and update**
    by hand on the release branch (`gh workflow run browsers.yml --ref <branch>`); it must pass
    before tagging. Then commit "Release X.Y.Z" on `main`.
@@ -76,15 +71,16 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
 3. fetches tags from the remote (`updates.remote` in `local.json`, default `origin`),
    picks the newest release above `VERSION` and shows the changelog sections in between;
 4. asks for confirmation unless `--yes`; refuses when the release needs a Node version
-   that fnm hasn't installed, or the ledger has uncommitted changes;
-5. records where the checkout is and the ledger's checkpoint, then checks out the release
+   that fnm hasn't installed, or the ledger is not a SQLite ledger;
+5. records where the checkout is, stops the server, seals a checkpoint of the ledger, then checks out the release
    **detached at its tag**: `jj new <tag>` in a jj clone colocated with git,
    `git switch --detach <tag>` in a git clone. Detached checkouts work the same in both
    and never move a branch you keep;
 6. runs `make install` to bring the installed dependencies and the server Python
    interpreter in line with the release's lockfiles and interpreter pin, and to
    install the verified Rust wheel for this release and platform;
-7. runs the release's `make doctor`, then `make upgrade-ledger` for the selected ledger;
+7. runs the release's `make doctor`, then `make upgrade-ledger` for the selected ledger, which
+   brings its database to the release's schema;
 8. runs `make update-checks` to check version agreement (`make check-version`),
    rebuild the frontend and check its built version stamp against `VERSION`.
    With a ledger, it first runs `make verify-data` (journal generation, strict
@@ -101,13 +97,11 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    `launchctl kickstart -k gui/<uid>/<label>`. Without `service`, no service is touched.
 
 If any step after checkout fails or you press Ctrl-C, `make update` rolls back.
-For an older JSON ledger or an installation without a ledger, it returns the checkout to
-where it was (your branch, if you were on one), reinstalls that
+It returns the checkout to where it was (your branch, if you were on one), reinstalls that
 release's dependencies where they differ, restores the prior Rust installation from
-its local checkpoint, restores the ledger to its checkpoint
-(`jj op restore` or `git reset --keep`) if nothing else has committed since the upgrade,
-rebuilds the previous frontend and, when a ledger is selected, its journal and
-dashboard data, and restarts a configured service. It then prints
+its local checkpoint, restores the ledger's checkpoint if nothing has saved since,
+rebuilds the previous frontend and, when a ledger is selected, its dashboard data, and
+restarts a configured service. It then prints
 the step that failed and each part it restored, or each part it couldn't.
 
 `make doctor` warns if the installed frontend is unstamped or its version differs
@@ -118,7 +112,7 @@ local wheel method in [CORE.md](CORE.md#release-wheels). With a local Git remote
 has the release tags and cached or installed dependencies, that method also works
 for an offline update.
 
-For an activated format 3 ledger, the updater stops the configured service,
+With a ledger, the updater stops the configured service,
 fences SQLite writes, and seals a database and evidence checkpoint before changing
 releases. It builds the dashboard from a sealed generation. Once the installed
 release passes its checks, the updater records the live revision and lifts the
@@ -146,26 +140,15 @@ or earlier with an activated format 3 ledger and a configured service:
 3. Run `LEDGER_DIR=/path/to/ledger make update`.
 4. Put the original `local.json` back, then start the service.
 
-The format switch-back command restores the activation checkpoint before
-format 3 has recorded any changes. Release rollback uses its own SQLite
-checkpoint and may reopen an activated ledger at a later change number. See
-[format 3 rehearsals](../migrations/README.md#format-3-rehearsals).
-
 ### Going back by hand
 
 `make update` never downgrades. Stop the server and check out the earlier
 application tag (`jj new vX.Y.Z` or `git switch --detach vX.Y.Z`).
 
-- **JSON files (format 2).** Restore the ledger to the checkpoint that `make update` printed
-  using `jj op restore` to the operation before the upgrade, or
-  `git reset --keep <checkpoint>`. Copy out any entries saved after the update
-  before restoring the checkpoint. Run `make install`, `make ledger` and
-  `make build-dashboard`, then restart the server.
-- **SQLite (format 3).** Choose a release that supports the live SQLite ledger and keep
-  the live database and evidence. The printed revision identifies a SQLite
-  state and has no corresponding jj or git checkpoint. A successful update
-  removes its sealed checkpoint. With `LEDGER_DIR` set, run `make install`,
-  `make verify-data` and `make build-frontend`. Then start the service.
+Choose a release that supports the live database's schema, or restore a snapshot from
+before the update ([snapshots](deploy/snapshots.md)). A successful update removes its
+sealed checkpoint. With `LEDGER_DIR` set, run `make install`, `make verify-data` and
+`make build-frontend`. Then start the service.
 
 ### Finishing an incomplete format 3 rollback
 

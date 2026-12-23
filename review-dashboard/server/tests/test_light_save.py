@@ -364,10 +364,10 @@ class LightSaveTests(Fixture):
 
 
 class MixedSaveAgreementTests(unittest.TestCase):
-    def test_mixed_server_saves_match_full_journal_reports_and_dashboard(self):
+    def test_mixed_server_saves_match_full_journal_and_dashboard(self):
         import tempfile
         from bench_save import Bench
-        from compare_outputs import normalize, snapshot, strip_header
+        from built_dashboard import dashboard_data
         from format3_store import pinned_export
         from generate_ledger import render
 
@@ -392,19 +392,11 @@ class MixedSaveAgreementTests(unittest.TestCase):
                 result = super().rename(rep)
                 if rep == self.reps:
                     with pinned_export(self.ledger) as view:
-                        full = snapshot(view)
-                        journal = (view / "expense_ledger.ledger").read_text()
-                    case.assertEqual(full["journal"], strip_header(journal))
-                    for key, expected in normalize(full, ()).items():
-                        if not key.startswith("dashboard/"):
-                            continue
-                        actual = json.loads(
-                            (
-                                self.settings.dashboard_data
-                                / "app/data"
-                                / key.split("/", 1)[1]
-                            ).read_text()
-                        )
+                        full = dashboard_data(view)
+                    published = self.settings.dashboard_data
+                    assert published
+                    for key, expected in full.items():
+                        actual = json.loads((published / "app/data" / key).read_text())
                         if "meta" in actual:
                             actual["meta"].pop("generatedAt", None)
                         case.assertEqual(actual, expected, key)

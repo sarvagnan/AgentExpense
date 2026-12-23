@@ -47,7 +47,6 @@ export type Run = Reviewer & {
   carried: number;
   rule_proposals: number;
   period: [string | null, string | null];
-  history_errors?: string[];
   missing_actors?: string[];
 };
 export type ActiveRun = Run & {

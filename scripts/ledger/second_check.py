@@ -5,11 +5,11 @@ optional. When it is installed it checks the exported journal a second time:
 
 - `make verify`, `make verify-data` and `make commit` run it at once (`verify` below) and
   stop on a failure, unless EXPENSES_HLEDGER_CHECK=background;
-- the server checks each save in the background (`snapshot`, called by
+- the server checks each save in the background (`check_committed`, called by
   `review-dashboard/server/ledger_check.py`).
 
 `finding()` reads hledger's error text and says what it found in plain words, with the
-entry and accounts it names. `verify_format3` checks a leased export of the store.
+entry and accounts it names. `verify_store` checks a leased export of the store.
 """
 
 from __future__ import annotations
@@ -256,15 +256,32 @@ def verify(root: Path, hledger: str | None) -> int:
     return 1
 
 
-def verify_format3(root: Path, hledger: str | None) -> int:
-    """`make verify-data` on format 3: the store's own validation, then the full JSON checks and
+def verify_files(root: Path, hledger: str | None) -> int:
+    """The full JSON checks and hledger on a folder of store files: an export, a hand edit
+    or a fixture."""
+    from check_store import check
+    from generate_ledger import render
+    from store import entries, load
+
+    documents = load(root)
+    (root / JOURNAL).write_text(render(documents, root), encoding="utf-8")
+    forecast = documents[root / "data/forecast.json"]
+    print(
+        f"Generated {len(entries(documents))} entries and {len(forecast)} forecast rules"
+    )
+    check(root)
+    return verify(root, hledger)
+
+
+def verify_store(root: Path, hledger: str | None) -> int:
+    """`make verify-data` on a ledger: the store's own validation, then the full JSON checks and
     hledger on a leased export of the committed store, never the frozen root files."""
     from check_store import check
     from format3_store import connect, pinned_export
     from store import entries, load
 
     store = connect(root)
-    # The store refuses a missing filed file without naming it: say what format 2 says first.
+    # The store refuses a missing filed file without naming it: name it first.
     for path, document in store.snapshot()[1].items():
         if path.startswith("data/expenses/") or path == "data/card-statements.json":
             for entry in document:
@@ -292,132 +309,11 @@ def verify_format3(root: Path, hledger: str | None) -> int:
         return verify(export, hledger)
 
 
-# The snapshot: the store at one commit, read without the working copy or the ledger lock.
-
-SNAPSHOT_FILES = re.compile(
-    r"^(ledger\.json|extensions/[^/]+\.json|data/(accounts|forecast|card-statements|recurring-settings|trash)\.json"
-    r"|data/expenses/[^/]+\.json|data/prices/[^/]+\.prices)$"
-)
-
-
-def jj(root: Path, *args: str) -> str:
-    """A read-only jj command: it never snapshots the working copy or waits for a save."""
-    from store import require_jj_history
-
-    require_jj_history(root)
-    # Run from the ledger root: jj prints paths relative to the working directory.
-    return subprocess.check_output(
-        ["jj", "--ignore-working-copy", "--color=never", "-R", str(root), *args],
-        cwd=root,
-        text=True,
-        stderr=subprocess.PIPE,
-    )
-
-
 def committed(root: Path) -> str | None:
-    """The commit the ledger's main bookmark names (or the working copy's parent), or None."""
-    from format3_store import revision as sqlite_revision
+    """The ledger's committed revision, or None for a folder of files."""
+    from format3_store import revision
 
-    if revision := sqlite_revision(root):
-        return revision
-    for revision in ("main", "@-"):
-        try:
-            value = jj(
-                root, "log", "-r", revision, "--no-graph", "-T", "commit_id"
-            ).strip()
-        except (OSError, subprocess.CalledProcessError):
-            continue
-        if re.fullmatch(r"[0-9a-f]{40}", value):
-            return value
-    return None
-
-
-def show(root: Path, commit: str, path: str) -> bytes:
-    return subprocess.check_output(
-        [
-            "jj",
-            "--ignore-working-copy",
-            "-R",
-            str(root),
-            "file",
-            "show",
-            "-r",
-            commit,
-            "root-file:" + json.dumps(path),
-        ],
-        cwd=root,
-        stderr=subprocess.PIPE,
-    )
-
-
-def export(root: Path, commit: str, target: Path) -> list[str]:
-    """Write the store files of one commit under target (no Bills, audit or drafts)."""
-    paths = [
-        p
-        for p in jj(root, "file", "list", "-r", commit).splitlines()
-        if SNAPSHOT_FILES.match(p)
-    ]
-    for path in paths:
-        destination = target / path
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(show(root, commit, path))
-    return paths
-
-
-class BaseMissing(LookupError):
-    """The last good check's commit is no longer in the ledger's history."""
-
-
-def changed_entries(
-    root: Path, base: str | None, commit: str, target: Path
-) -> list[dict] | None:
-    """Entries added or changed between the last good check and this commit, newest first;
-    None before any good check. Raises BaseMissing when that commit has left the history."""
-    if not base or base == commit:
-        return None if not base else []
-    try:
-        names = [
-            p
-            for p in jj(
-                root, "diff", "--from", base, "--to", commit, "--name-only"
-            ).splitlines()
-            if re.fullmatch(r"data/expenses/[^/]+\.json", p)
-        ]
-    except subprocess.CalledProcessError:
-        raise BaseMissing(base) from None
-    before, after = {}, {}
-    for name in names:
-        try:
-            for entry in json.loads(show(root, base, name)):
-                before[entry["id"]] = entry
-        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
-            pass
-        path = target / name
-        if path.is_file():
-            for entry in json.loads(path.read_text(encoding="utf-8")):
-                after[entry["id"]] = entry
-    changed = [
-        dict(
-            id=e["id"],
-            date=e["date"],
-            description=e["description"],
-            accounts=sorted({p["account"] for p in e["postings"]}),
-            added=e["id"] not in before,
-        )
-        for identity, e in after.items()
-        if before.get(identity) != e
-    ]
-    return sorted(changed, key=lambda e: (e["date"], e["id"]), reverse=True)
-
-
-def changes(root: Path, base: str | None, commit: str, target: Path) -> dict:
-    """`changed` (list, or None when unknown) and `base_missing` for a failure's record."""
-    try:
-        return dict(
-            changed=changed_entries(root, base, commit, target), base_missing=False
-        )
-    except BaseMissing:
-        return dict(changed=None, base_missing=True)
+    return revision(root)
 
 
 def json_check(target: Path) -> str | None:
@@ -430,70 +326,6 @@ def json_check(target: Path) -> str | None:
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
     return None
-
-
-def snapshot(
-    root: Path,
-    commit: str,
-    base: str | None,
-    hledger: str,
-    work: Path,
-    *,
-    hledger_result=None,
-) -> dict:
-    """Export the store at `commit`, render its journal and run hledger on it.
-
-    `hledger_result(journal_path, journal_text)` replaces the hledger run (a test hook
-    that feeds a result). On a failure the JSON strict check runs on the same snapshot:
-    when it passes, the app and hledger disagree (an app problem)."""
-    import time
-
-    started = time.perf_counter()
-    target = work / "ledger"
-    target.mkdir(parents=True)
-    export(root, commit, target)
-    from generate_ledger import render
-    from store import load
-
-    journal = target / JOURNAL
-    try:
-        text = render(load(target), target)
-    except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
-        # The models refused the committed store: the JSON check fails too, so it's the data.
-        reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
-        return dict(
-            commit=commit,
-            ok=False,
-            output=reason,
-            finding=dict(
-                finding(""),
-                kind="other",
-                title="The ledger’s data can’t be read",
-                summary=f"The committed data doesn’t pass AgentExpense’s own checks: {reason}",
-            ),
-            json_check=reason,
-            app_problem=False,
-            seconds=round(time.perf_counter() - started, 3),
-            **changes(root, base, commit, target),
-        )
-    journal.write_text(text, encoding="utf-8")
-    ok, output = (
-        hledger_result(journal, text)
-        if hledger_result
-        else run_hledger(hledger, journal)
-    )
-    result = dict(commit=commit, ok=ok, output=output, seconds=None)
-    if not ok:
-        found = finding(output, text, str(journal))
-        reason = json_check(target)
-        result.update(
-            finding=found,
-            json_check=reason,
-            app_problem=reason is None,
-            **changes(root, base, commit, target),
-        )
-    result["seconds"] = round(time.perf_counter() - started, 3)
-    return result
 
 
 def sqlite_changed_entries(target, base):
@@ -540,74 +372,42 @@ def sqlite_changed_entries(target, base):
     return sorted(changed, key=lambda e: (e["date"], e["id"]), reverse=True)
 
 
-def sqlite_snapshot(root, base, hledger, *, hledger_result=None, work=None):
-    from contextlib import ExitStack
-    import tempfile
-    from format3_store import connect, pinned_export
+def check_committed(
+    root: Path, base: str | None, hledger: str, work: Path, *, hledger_result=None
+) -> dict:
+    """Export the committed store and run hledger on its journal.
+
+    `hledger_result(journal_path, journal_text)` replaces the hledger run (a test hook
+    that feeds a result). On a failure the JSON strict check runs on the same export:
+    when it passes, the app and hledger disagree (an app problem)."""
+    from format3_store import connect
     from time import perf_counter
 
     start = perf_counter()
-    with ExitStack() as stack:
-        export_dir = (
-            Path(work) / "export"
-            if work is not None
-            else Path(
-                stack.enter_context(
-                    tempfile.TemporaryDirectory(
-                        prefix="expense-second-check-f3-",
-                        dir=os.environ.get("EXPENSES_TEST_TMP"),
-                    )
-                )
-            )
+    target = Path(connect(root).publish(work / "export", include_evidence=False))
+    journal = target / JOURNAL
+    ok, output = (
+        hledger_result(journal, journal.read_text())
+        if hledger_result
+        else run_hledger(hledger, journal)
+    )
+    result = dict(
+        commit=target.name,
+        ok=ok,
+        output=output,
+        seconds=round(perf_counter() - start, 3),
+    )
+    if not ok:
+        changed = sqlite_changed_entries(target, base)
+        reason = json_check(target)
+        result.update(
+            finding=finding(output, journal.read_text(), str(journal)),
+            json_check=reason,
+            app_problem=reason is None,
+            changed=changed,
+            base_missing=base is not None and changed is None,
         )
-        try:
-            target = Path(connect(root).publish(export_dir, include_evidence=False))
-        except TypeError:
-            # Compatibility fallback for older agentexpense_core wheels.
-            target = stack.enter_context(pinned_export(root))
-        journal = target / JOURNAL
-        ok, output = (
-            hledger_result(journal, journal.read_text())
-            if hledger_result
-            else run_hledger(hledger, journal)
-        )
-        result = dict(
-            commit=target.name,
-            ok=ok,
-            output=output,
-            seconds=round(perf_counter() - start, 3),
-        )
-        if not ok:
-            changed = sqlite_changed_entries(target, base)
-            reason = json_check(target)
-            result.update(
-                finding=finding(output, journal.read_text(), str(journal)),
-                json_check=reason,
-                app_problem=reason is None,
-                changed=changed,
-                base_missing=base is not None and changed is None,
-            )
-        return result
-
-
-def check_committed(
-    root: Path,
-    commit: str,
-    base: str | None,
-    hledger: str,
-    work: Path,
-    *,
-    hledger_result=None,
-) -> dict:
-    """One second check of the committed ledger in its own format: a format 3 ledger checks
-    its current export, a format 2 ledger the commit's snapshot."""
-    from ledger_manifest import sqlite_identity
-
-    if sqlite_identity(root):
-        return sqlite_snapshot(
-            root, base, hledger, hledger_result=hledger_result, work=work
-        )
-    return snapshot(root, commit, base, hledger, work, hledger_result=hledger_result)
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -622,10 +422,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--root", type=Path)
     check.add_argument("--hledger")
     snap = commands.add_parser(
-        "snapshot", help="check one commit from a snapshot; prints the result as JSON"
+        "snapshot", help="check the committed store; prints the result as JSON"
     )
     snap.add_argument("--root", type=Path, required=True)
-    snap.add_argument("--commit", required=True)
     snap.add_argument("--base")
     snap.add_argument("--hledger", required=True)
     snap.add_argument("--work", type=Path, required=True)
@@ -636,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         from project_paths import ledger_root
 
         root = (args.root or ledger_root()).resolve()
-        return (verify_format3 if activated(root) else verify)(
+        return (verify_store if activated(root) else verify_files)(
             root,
             find_hledger(
                 {
@@ -647,9 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     print(
         json.dumps(
-            check_committed(
-                args.root.resolve(), args.commit, args.base, args.hledger, args.work
-            )
+            check_committed(args.root.resolve(), args.base, args.hledger, args.work)
         )
     )
     return 0

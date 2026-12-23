@@ -1,6 +1,7 @@
 import { moduleSettings } from "./ledger-modules.mjs";
 export { moduleSettings, hasExtension, priceSource } from "./ledger-modules.mjs";
 // Shared format gate; validate the application-owned manifest schema before defaults.
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { ledgerRoot, applicationRoot } from "../../scripts/project-paths.mjs";
 import path from "node:path";
@@ -408,18 +409,10 @@ const readAppJson = (relativePath) => {
 };
 
 export async function readManifest(root = ledgerRoot()) {
-  try {
-    const pending = await readFile(path.join(root, ".format3/pending"), "utf8");
-    if (pending.startsWith("switch-back-"))
-      throw new Error(
-        'SQLite switch-back is incomplete. Resume with make upgrade-ledger ARGS="--to 2 --from-recovery".',
-      );
+  if (existsSync(path.join(root, ".format3/pending")))
     throw new Error(
-      "SQLite activation or restore is incomplete. Resume or roll it back before opening the ledger.",
+      "A restore of this ledger did not finish. Run the restore again before opening the ledger.",
     );
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
   let value;
   try {
     value = JSON.parse(await readFile(path.join(root, "ledger.json"), "utf8"));
@@ -430,7 +423,9 @@ export async function readManifest(root = ledgerRoot()) {
   const version = value?.format;
   if (!Number.isInteger(version) || version < 0) throw new Error("Invalid ledger format.");
   if (version < CURRENT_FORMAT)
-    throw new Error(`This ledger uses format ${version}; run make upgrade-ledger.`);
+    throw new Error(
+      `This ledger uses format ${version}. Convert it with AgentExpense 0.3.17 first (docs/VERSIONS.md).`,
+    );
   if (version > CURRENT_FORMAT)
     throw new Error(
       `This app reads format ${CURRENT_FORMAT}; this ledger uses format ${version}; a newer AgentExpense is needed.`,

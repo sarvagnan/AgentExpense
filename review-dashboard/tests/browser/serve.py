@@ -2602,7 +2602,6 @@ def ledger_check_control(body: dict):
             try:
                 return second_check.check_committed(
                     root,
-                    commit,
                     base,
                     "hledger",
                     work,

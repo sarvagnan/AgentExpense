@@ -17,7 +17,6 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
 import audit
-import audit_changes
 from format3_review import unattributed
 from ledger_writer import revision as committed_revision
 from review_lookup import (
@@ -174,10 +173,6 @@ def freeze_run(
             audit.unreviewed(records),
             key=lambda r: (datetime.fromisoformat(r["time"]), r["id"]),
         )
-        try:
-            history = [dict(commit=row[0]) for row in unattributed(root)]
-        except audit_changes.HistoryUnavailable as exc:
-            history = [dict(reason=str(exc))]
         documents = load(snapshot)
         rules = documents[snapshot / "data/forecast.json"]
         entry_rules = {
@@ -189,8 +184,7 @@ def freeze_run(
         slot=slot,
         started=started or audit.stamp(),
         period=period([r["time"] for r in pending]),
-        missing_actors=[r["commit"] for r in history if not r.get("reason")],
-        history_errors=[r["reason"] for r in history if r.get("reason")],
+        missing_actors=[row[0] for row in unattributed(root)],
         batches=carry_plan(
             list(batches(pending, rules, entry_rules)),
             records,
@@ -1130,26 +1124,7 @@ def run_batch(
     settings, plan_path, batch_number, *, batch=None, one_turn=False, cancel=None
 ):
     """Run or recover one batch. The caller serializes runs for this ledger."""
-    attempt = plan_path.parent / str(batch_number) / "attempt.json"
-    preparing = one_turn and not (attempt.exists() and read_json(attempt).get("answer"))
     deadline = time.monotonic() + min(settings.timeout, 180)
-    token = audit_changes.read_deadline.set(deadline) if preparing else None
-    try:
-        return _run_batch(
-            settings, plan_path, batch_number, batch, one_turn, cancel, deadline
-        )
-    except audit_changes.HistoryUnavailable:
-        if preparing and time.monotonic() >= deadline:
-            raise AdapterError(
-                "Review preparation reached its deadline", kind="timeout"
-            ) from None
-        raise
-    finally:
-        if token is not None:
-            audit_changes.read_deadline.reset(token)
-
-
-def _run_batch(settings, plan_path, batch_number, batch, one_turn, cancel, deadline):
     from adapters import get_adapter
 
     root, plan = settings.ledger, read_json(plan_path)

@@ -109,7 +109,7 @@ class LedgerCheck:
             self.queued = False
             thread, child = self.thread, self.child
         if child and child.poll() is None:
-            child.kill()  # a hung jj or hledger must not hold up the service's stop
+            child.kill()  # a hung hledger must not hold up the service's stop
         if thread:
             thread.join(timeout=10)
 
@@ -179,8 +179,6 @@ class LedgerCheck:
                 "snapshot",
                 "--root",
                 str(root),
-                "--commit",
-                commit,
                 "--hledger",
                 self.hledger,
                 "--work",

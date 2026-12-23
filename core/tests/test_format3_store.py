@@ -21,7 +21,7 @@ from test_format3_writer import Compatibility, request_for
 from audit import records
 from currency_settings import update_name
 from drafts import Drafts
-from format3_activation import CandidateError, quiesced
+from format3_snapshot import SnapshotError, quiesced
 from format3_snapshot import publish_snapshot, verify_snapshot
 from format3_store import connect, pinned_export, revision
 from ledger_manifest import read_manifest, sqlite_identity
@@ -318,7 +318,7 @@ class SqliteStore(unittest.TestCase):
         with pinned_export(root) as view:
             self.assertEqual(read_manifest(view)["name"], name)
         (backup / evidence.relative_to(root)).write_bytes(b"wrong bytes")
-        with self.assertRaisesRegex(CandidateError, "hashes differ"):
+        with self.assertRaisesRegex(SnapshotError, "hashes differ"):
             verify_snapshot(backup)
 
     def test_sealed_checkpoint_fences_writers_and_restores_to_a_new_root(self):

@@ -1,6 +1,5 @@
 """Queue/Trash lifecycle through the shared checked transaction and FIFO."""
 
-from collections import OrderedDict
 from copy import deepcopy
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
@@ -10,11 +9,11 @@ import logging
 from pathlib import Path
 import re
 import secrets
-from threading import Lock
 import time
 
-from audit import records
+from audit import older_bill, records
 from draft_time import client_context, saved_local
+from format3_store import pinned_export
 from ledger_lock import (
     REQUEST_LOCK_WAIT,
     LedgerLockTimeout,
@@ -22,8 +21,8 @@ from ledger_lock import (
     request_deadline,
 )
 from ledger_manifest import read_manifest
+from read_cache import committed_inputs
 from replacements import entry_hash, safe_evidence, statement_locked
-import format1
 from rules_service import policy, digest, ignored_entries, combined_payments
 from retention import AdditionTimes, limits
 from store import load_readonly, entries
@@ -144,7 +143,7 @@ def paired_rule(lines, entry):
 
 
 def paid_bill(lines, entry_id):
-    return format1.bill(
+    return older_bill(
         next(
             (
                 r["bill"]
@@ -179,41 +178,38 @@ class Retention:
         self.history = AdditionTimes()
         self.next_sweep = 0
         self.statements = None
-        self._eligibility_cache = OrderedDict()
-        self._eligibility_lock = Lock()
 
-    def eligibility(self, entry_id):
-        from read_cache import ledger_signature
-
+    def committed(self):
+        """What the app's routes read, for one call without their caches."""
         root = self.settings.ledger
-        cached = None
-        try:
-            sig = (ledger_signature(root), entry_id)
-            with self._eligibility_lock:
-                cached = self._eligibility_cache.get(sig)
-                if cached is not None:
-                    self._eligibility_cache.move_to_end(sig)
-        except FileNotFoundError:
-            cached = None
-        if cached is not None:
-            for source in cached["evidence_paths"]:
-                safe_evidence(root, source)
-            return self._finalize_status(cached)
-        with ledger_lock(root):
-            sig = (ledger_signature(root), entry_id)
-            docs = load_readonly(root)
-            entry = next((e for e in entries(docs) if e["id"] == entry_id), None)
-            if not entry:
-                raise ValueError("Unknown entry")
-            static = self._entry_static_status(docs, entry, records(root))
-        with self._eligibility_lock:
-            self._eligibility_cache[sig] = static
-            self._eligibility_cache.move_to_end(sig)
-            while len(self._eligibility_cache) > 64:
-                self._eligibility_cache.popitem(last=False)
-        return self._finalize_status(static)
+        _, documents, lines, _, origins = committed_inputs(
+            root, audit=True, entry_origins=True
+        )
+        return dict(
+            documents=documents,
+            lines=lines,
+            history=history_from_origins(origins),
+            before=limits(documents[root / "ledger.json"]),
+        )
 
-    def _entry_static_status(
+    def committed_status(self, entry_id):
+        inputs = self.committed()
+        entry = next(
+            (e for e in entries(inputs["documents"]) if e["id"] == entry_id), None
+        )
+        if entry is None:
+            raise ValueError("Unknown entry")
+        with pinned_export(self.settings.ledger) as evidence:
+            return self.entry_status(entry=entry, evidence_root=evidence, **inputs)
+
+    def committed_preview(self, values):
+        return self.preview(values, **self.committed())
+
+    def committed_listing(self):
+        inputs = self.committed()
+        return self.listing(documents=inputs["documents"], settings=inputs["before"])
+
+    def entry_status(
         self, documents, entry, lines, *, before=None, history=None, evidence_root=None
     ):
         history = self.history if history is None else history
@@ -251,35 +247,16 @@ class Retention:
         owned, kept = file_plan(
             documents, root, entry, reserved, evidence_root=evidence_root
         )
+        now = utc(self.clock)
+        reason = covered
+        if not reason and not added:
+            reason = "The addition time is unknown. Entries from the first ledger commit cannot be deleted."
+        if not reason and until and now >= datetime.fromisoformat(until):
+            reason = "The Delete window has passed."
         return dict(
             entry_id=entry["id"],
             description=entry["description"],
             version=entry_hash(entry),
-            covered=covered,
-            added_at=added,
-            delete_until=until,
-            limits=settings,
-            files=tuple(owned),
-            kept=tuple(kept),
-            evidence_paths=tuple((*owned, *(k["path"] for k in kept))),
-            rule=entry.get("rule"),
-        )
-
-    def _finalize_status(self, static):
-        now = utc(self.clock)
-        settings = static["limits"]
-        added = static["added_at"]
-        until = static["delete_until"]
-        covered = static["covered"]
-        reason = covered
-        if not reason and not added:
-            reason = "The addition time is unknown. Entries from the first ledger commit cannot be deleted."
-        if not reason and now >= datetime.fromisoformat(until):
-            reason = "The Delete window has passed."
-        return dict(
-            entry_id=static["entry_id"],
-            description=static["description"],
-            version=static["version"],
             offered=reason is None,
             reason=reason,
             lock="statement" if covered else "clock",
@@ -287,23 +264,9 @@ class Retention:
             delete_until=until,
             restore_until=(now + timedelta(days=settings["trash_days"])).isoformat(),
             limits=settings,
-            files=list(static["files"]),
-            kept=[dict(k) for k in static["kept"]],
-            rule=static["rule"],
-        )
-
-    def entry_status(
-        self, documents, entry, lines, *, before=None, history=None, evidence_root=None
-    ):
-        return self._finalize_status(
-            self._entry_static_status(
-                documents,
-                entry,
-                lines,
-                before=before,
-                history=history,
-                evidence_root=evidence_root,
-            )
+            files=owned,
+            kept=kept,
+            rule=entry.get("rule"),
         )
 
     def listing(self, *, documents=None, settings=None, runtime=None):
@@ -867,7 +830,7 @@ class Retention:
 
     def settle(self, receipts, path=None):
         """With the ledger writer lock held, finish matching runtime effects of durable saves."""
-        from format3_activation import sync
+        from format3_store import sync
         from shutil import rmtree
 
         for intent in (path,) if path else sorted(self.settle_folder.glob("*.json")):
@@ -927,10 +890,9 @@ class Retention:
             sync(intent.parent)
 
     def operate_format3(self, op_id, body, *, claim_token, expiry):
-        from format3_activation import atomic_write, sync
+        from format3_store import atomic_write, sync
         from format3_server import after_commit
         from ledger_writer import LedgerWriter
-        from read_cache import committed_inputs
 
         action = body.get("action")
         if not isinstance(action, str) or action not in RETENTION_ACTIONS:
@@ -1203,7 +1165,6 @@ class Retention:
             docs = None
             with ledger_lock(root, blocking=approved is not None):
                 from ledger_writer import store
-                from read_cache import committed_inputs
 
                 if any(self.settle_folder.glob("*.json")):
                     self.settle(lambda operation: store(root).receipts(operation))

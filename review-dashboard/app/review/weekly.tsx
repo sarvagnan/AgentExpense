@@ -142,7 +142,7 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
                 ? "Review waiting"
                 : active
                   ? "Review running"
-                  : last?.status === "empty" && !last.history_errors?.length
+                  : last?.status === "empty"
                     ? "Nothing to review"
                     : "Weekly review";
   const action = !active
@@ -249,9 +249,6 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
                   </a>
                 </p>
               )}
-              {diagnostics?.history_errors?.map((detail) => (
-                <p key={detail}>{detail}</p>
-              ))}
             </div>
             <div className="review-action-row">
               {value && action && (

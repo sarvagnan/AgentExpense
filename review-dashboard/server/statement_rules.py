@@ -399,7 +399,7 @@ def rehearsal(argv=None):
     import argparse
     import json
     from pathlib import Path
-    from store import load
+    from read_cache import committed_inputs
 
     parser = argparse.ArgumentParser(description=rehearsal.__doc__)
     parser.add_argument("--root", required=True, type=Path, help="Private ledger copy")
@@ -412,8 +412,9 @@ def rehearsal(argv=None):
         session = json.loads(
             (root / "drafts/statements" / args.session / "session.json").read_text()
         )
+        _, documents, *_ = committed_inputs(root)
         checklist = plan(
-            load(root), session["statement"], root, fixed=saved_choices(session)
+            documents, session["statement"], root, fixed=saved_choices(session)
         )
     except (OSError, ValueError, KeyError):
         parser.exit(

@@ -265,7 +265,7 @@ impl Snapshot {
     }
 }
 
-pub(crate) fn account_json<'py>(
+fn account_json<'py>(
     py: Python<'py>,
     account: &str,
     metadata: &Value,
@@ -283,7 +283,7 @@ pub(crate) fn account_json<'py>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn rule_json<'py>(
+fn rule_json<'py>(
     py: Python<'py>,
     raw: &Value,
     money: &[usize],

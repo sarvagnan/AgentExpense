@@ -472,7 +472,7 @@ impl<'a> Documents<'a> {
         let entry = self.entry(id)?;
         let mut original = facts.original.clone();
         if decision.status == "resolved" && !unchanged_transfer {
-            // The format 2 Python summary shares these two arrays with the
+            // The Python summary shares these two arrays with the
             // mutable entry. Keep their post-decision values in the audit.
             original["notes"] = entry["notes"].clone();
             original["postings"] = entry["postings"].clone();

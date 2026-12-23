@@ -1,13 +1,10 @@
-//! Checked writer and exports for the isolated format 3 candidate.
+//! Checked writer and exports for the SQLite ledger.
 
 /// Identifies a format 3 database independently of its SQLite schema version.
 pub const APPLICATION_ID: i64 = 0x4145_5833;
 pub const SCHEMA_VERSION: i64 = 3;
-/// Schema 2 stores (before evidence change ranges) are refused, not migrated: no real ledger is
-/// activated yet, and disposable copies are activated again from their format 2 source.
-pub const OLD_SCHEMA: &str = "This format 3 ledger uses SQLite schema 2 and this release needs schema 3. \
-    Activate a fresh disposable copy of its format 2 source again: make upgrade-ledger ARGS=\"--to 3 --disposable\"";
-pub const CREATE_SCHEMA: &str = include_str!("schema_v3.sql");
+/// Changing the schema needs a migration (migrations/README.md).
+pub const CREATE_SCHEMA: &str = include_str!("schema.sql");
 
 mod create;
 pub use create::create;
@@ -73,7 +70,7 @@ fn same_documents(projected: &Map<String, Value>, expected: &RawDocuments) -> bo
             .all(|(path, value)| projected.get(path).is_some_and(|row| same_json(value, row)))
 }
 
-/// Services shared with the format 2 host. The forecast and audit adapters are
+/// Services of the Python host. The forecast and audit adapters are
 /// pure functions. They reuse the existing calendar expansion and audit schema.
 pub trait Compatibility {
     fn application(&self) -> &Path;
@@ -166,13 +163,24 @@ fn check_schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn other_schema(version: i64) -> String {
+    let step = if version < SCHEMA_VERSION {
+        "run make upgrade-ledger"
+    } else {
+        "a newer AgentExpense is needed"
+    };
+    format!(
+        "The ledger's database has schema {version} and this release needs {SCHEMA_VERSION}; {step}."
+    )
+}
+
 fn check_header(db: &Connection) -> Result<()> {
     let number = |name| db.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
-    if number("application_id")? == APPLICATION_ID && number("user_version")? == 2 {
-        return Err(invalid(OLD_SCHEMA));
+    let version = number("user_version")?;
+    if number("application_id")? == APPLICATION_ID && version != SCHEMA_VERSION {
+        return Err(invalid(other_schema(version)));
     }
     if number("application_id")? != APPLICATION_ID
-        || number("user_version")? != SCHEMA_VERSION
         || db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))? != "wal"
     {
         return Err(invalid("Expected a format 3 WAL database"));
@@ -271,7 +279,7 @@ fn versions(db: &Connection, keys: impl IntoIterator<Item = impl AsRef<str>>) ->
 }
 
 impl<H: Compatibility> Format3<H> {
-    /// Open an explicit candidate. This never discovers or activates a writer.
+    /// Open the store at `database`. The caller has found the ledger.
     pub fn open(database: &Path, root: &Path, host: H) -> Result<Self> {
         let file = fs::metadata(database)?;
         let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
@@ -417,33 +425,6 @@ impl<H: Compatibility> Format3<H> {
         self.db
             .transaction_with_behavior(TransactionBehavior::Immediate)?
             .commit()?;
-        Ok(())
-    }
-
-    /// Called after fencing writes. Drain transactions and file operations before
-    /// comparing the current revision to the imported baseline.
-    pub fn check_switch_back(&mut self, expected_uuid: &str) -> Result<()> {
-        let _guard = evidence::guard(&self.root)?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (uuid, incarnation, number) = state(&tx)?;
-        if uuid != expected_uuid {
-            return Err(invalid(
-                "The format 2 recovery copy belongs to another ledger",
-            ));
-        }
-        let baseline: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM changes WHERE number=1 AND kind='baseline' AND incarnation=?)",
-            [incarnation],
-            |row| row.get(0),
-        )?;
-        if number != 1 || !baseline {
-            return Err(invalid(
-                "Format 3 has committed changes or was restored from a backup. Export the current format 2 projection as a new commit, or see migrations/README.md for disaster recovery and how to inventory what restoring the checkpoint would discard.",
-            ));
-        }
-        tx.commit()?;
         Ok(())
     }
 

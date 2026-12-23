@@ -1,4 +1,4 @@
-//! Format 2 Add and correction plans from locked, checked inputs.
+//! Add and correction plans from locked, checked inputs.
 
 use std::collections::BTreeSet;
 
@@ -16,7 +16,6 @@ type Object = Map<String, Value>;
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Add(Add),
-    StageAdd(StageAdd),
     Edit(Edit),
     ApplyReceipt(Edit),
 }
@@ -34,12 +33,6 @@ pub struct Add {
 struct Consent {
     proposal_hash: String,
     accounts: BTreeSet<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct StageAdd {
-    path: String,
-    entry: Object,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,30 +133,9 @@ pub(super) fn plan(
 ) -> Result<Plan, Refusal> {
     match command {
         Command::Add(add) => add_plan(add, snapshot, context),
-        Command::StageAdd(add) => stage_plan(add, snapshot, context),
         Command::Edit(edit) => edit_plan(edit, false, snapshot, context),
         Command::ApplyReceipt(edit) => edit_plan(edit, true, snapshot, context),
     }
-}
-
-fn stage_plan(add: StageAdd, mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
-    let mut entry = add.entry;
-    let id = context
-        .new_ids
-        .get("entry")
-        .and_then(|ids| ids.first())
-        .ok_or_else(missing_facts)?;
-    entry.insert("id".into(), json!(id));
-    let rows = snapshot
-        .documents
-        .get_mut(&add.path)
-        .and_then(Value::as_array_mut)
-        .ok_or_else(missing_facts)?;
-    insert_entry(rows, entry, None)?;
-    let result = json!({"entry_id": id});
-    let mut plan = base_plan(snapshot, context, result);
-    plan.documents.retain(|path, _| path == &add.path);
-    Ok(plan)
 }
 
 fn add_plan(add: Add, mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {

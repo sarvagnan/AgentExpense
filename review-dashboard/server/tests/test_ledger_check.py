@@ -433,7 +433,6 @@ class LedgerCheckTests(Fixture):
                 ):
                     return second_check.check_committed(
                         root,
-                        commit,
                         base,
                         "hledger",
                         work,
@@ -878,7 +877,7 @@ class LedgerCheckTests(Fixture):
                 lambda path, text, commit: self.unbalanced(path, text), json_fails=True
             )
         )
-        gone = "ab" * 20  # not jj's root commit (all zeros), and in no history
+        gone = "ab" * 20
         check.write(
             dict(
                 commit=gone,

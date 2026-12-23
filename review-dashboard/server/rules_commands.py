@@ -1,6 +1,5 @@
 """Project locked recurring inputs onto the checked writer."""
 
-import os
 import secrets
 
 from add_edit_commands import copy_facts, relative_documents
@@ -9,8 +8,6 @@ from write_plan import WriteRefusal, log
 
 
 def core_enabled():
-    if os.environ.get("EXPENSES_CORE") == "0":
-        return False
     try:
         from agentexpense_core import rule_effect
     except ImportError:

@@ -7,8 +7,7 @@ mod rules;
 mod setup;
 mod statements;
 
-use ::agentexpense_core::commands::{self, Plan, Versions};
-use agentexpense_store::write::{ApplyError, Format2, WriteStore};
+use ::agentexpense_core::commands::{self, Plan};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -21,31 +20,6 @@ pub(crate) struct WritePlan(Option<Plan>);
 
 #[pymethods]
 impl WritePlan {
-    fn apply_format2<'py>(
-        &mut self,
-        read_versions: &Bound<'py, PyAny>,
-        persist: &Bound<'py, PyAny>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let plan = self
-            .0
-            .take()
-            .ok_or_else(|| value_error("Write plan already consumed"))?;
-        let adapter = Format2 {
-            read_versions: |expected: &Versions| {
-                read_versions
-                    .call1((to_python(read_versions.py(), expected)?,))?
-                    .extract()
-            },
-            persist: |plan| persist.call1((to_python(persist.py(), &plan)?,)),
-        };
-        adapter.apply(plan).map_err(|error| match error {
-            ApplyError::Stale => {
-                WriteConflict::new_err("The ledger changed before the write could be applied.")
-            }
-            ApplyError::Backend(error) => error,
-        })
-    }
-
     /// The plan as plain values, for checks just before a format 3 write. It stays unconsumed.
     fn inspect<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let plan = self

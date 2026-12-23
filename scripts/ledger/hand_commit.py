@@ -366,20 +366,9 @@ def audit_row(session, documents, rows, message, actor):
 
 def check(tree):
     """`make verify-data`'s checks on the edited copy: the journal, the JSON checks and hledger."""
-    from check_store import check as check_store
-    from generate_ledger import render
-    from second_check import find_hledger, verify
-    from store import entries, load
+    from second_check import find_hledger, verify_files
 
-    documents = load(tree)
-    journal = render(documents, tree)
-    (tree / "expense_ledger.ledger").write_text(journal, encoding="utf-8")
-    rules = documents[tree / "data/forecast.json"]
-    print(
-        f"Generated {len(entries(documents))} entries and {len(rules)} forecast rules"
-    )
-    check_store(tree)
-    if verify(tree, find_hledger()):
+    if verify_files(tree, find_hledger()):
         raise ValueError("hledger second check failed")
 
 

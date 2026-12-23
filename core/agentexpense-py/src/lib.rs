@@ -4,9 +4,7 @@ mod commands;
 #[path = "format3/binding.rs"]
 mod format3;
 mod response;
-mod save;
 mod snapshot;
-mod sqlite;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -54,14 +52,7 @@ fn agentexpense_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "SnapshotChanged",
         module.py().get_type::<snapshot::SnapshotChanged>(),
     )?;
-    module.add_function(wrap_pyfunction!(sqlite::sqlite_read, module)?)?;
-    module.add_function(wrap_pyfunction!(sqlite::sqlite_refresh, module)?)?;
     module.add_function(wrap_pyfunction!(snapshot::review_reply, module)?)?;
-    module.add_function(wrap_pyfunction!(save::save_documents, module)?)?;
-    module.add_class::<save::SaveDocuments>()?;
-    module.add_class::<save::SaveHistory>()?;
     module.add_class::<snapshot::Snapshot>()?;
-    module.add_class::<sqlite::SqliteRead>()?;
-    include!("format3/register.rs")?;
-    module.add_class::<sqlite::RuleInput>()
+    include!("format3/register.rs")
 }

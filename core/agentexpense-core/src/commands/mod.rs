@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// Opaque revision tokens indexed by the dependencies read by this command.
-/// Format 2 uses the working revision and file identities. Format 3 can use counters.
 pub type Versions = BTreeMap<String, String>;
 
 #[derive(Debug, Deserialize)]
@@ -30,7 +29,7 @@ pub enum Command {
 #[derive(Debug, Deserialize)]
 pub struct Snapshot {
     pub versions: Versions,
-    /// Format 2 documents in their wire shape, preserving optional fields.
+    /// Documents in their wire shape, preserving optional fields.
     pub documents: Map<String, Value>,
     pub add_edit: Option<add_edit::State>,
     pub retention: Option<retention::State>,
@@ -79,8 +78,7 @@ impl Context {
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub versions: Versions,
-    /// Ledger-relative replacements. The format 2 adapter uses the canonical
-    /// writer for these documents and the append-only writer for audit rows.
+    /// Ledger-relative replacements.
     pub documents: Map<String, Value>,
     /// Exact text for non-document files such as price directives.
     pub text_files: BTreeMap<String, String>,

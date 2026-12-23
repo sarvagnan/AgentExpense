@@ -1,6 +1,6 @@
 # Live expense server
 
-For fictional local checks, select `LEDGER_DIR="$PWD/fixtures/ledgers/asha"` from the application root before changing directories. The server checks `ledger.json` at startup and on requests; older formats require `make upgrade-ledger` (see [migrations](../../migrations/README.md)).
+For fictional local checks, select `LEDGER_DIR="$PWD/fixtures/ledgers/asha"` from the application root before changing directories. The server checks `ledger.json` at startup and on requests; a ledger of JSON files must first be converted with AgentExpense 0.3.17 (see [migrations](../../migrations/README.md)).
 
 Build the existing dashboard with `make dashboard` at the application root.
 From this directory run `EXPENSES_DEV=1 uv run app.py`; it binds to 127.0.0.1.

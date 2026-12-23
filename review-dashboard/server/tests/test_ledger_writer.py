@@ -1,10 +1,8 @@
 """The save seam: every save goes through one checked, replayable path (`ledger_writer.py`)."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, redirect_stdout
 import gzip
 from importlib.util import find_spec
-import io
 import json
 import os
 from pathlib import Path
@@ -16,7 +14,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from support import Fixture, entry, ledger_files, posting
+from support import Fixture, entry, posting
 from audit import stamp
 from ledger_lock import lock_progress
 from ledger_writer import (
@@ -32,51 +30,6 @@ needs_core = unittest.skipUnless(
 
 
 class WriterFixture(Fixture):
-    # A test about a ledger converted from format 2 calls `repository` before it writes
-    # fixture files; its checkpoints are jj commits until the converter activates it.
-    converted = False
-
-    def jj(self, *args):
-        command = ["jj", "--config", 'user.name="Offline Fixture"', "--config"]
-        command += ['user.email="fixture@example.invalid"', "-R", str(self.ledger)]
-        return subprocess.check_output(
-            [*command, *args], text=True, stderr=subprocess.PIPE
-        ).strip()
-
-    def repository(self):
-        self.converted = True
-        subprocess.run(
-            ["jj", "git", "init", "--colocate", str(self.ledger)],
-            check=True,
-            capture_output=True,
-        )
-        self.checkpoint("Fictional format 2 baseline")
-
-    def checkpoint(self, message):
-        if self.converted and self.format3_files is None:
-            self.jj("commit", "-m", message)
-            self.jj("bookmark", "set", "main", "-r", "@-", "--allow-backwards")
-        else:
-            super().checkpoint(message)
-
-    def activate_format3(self):
-        if not self.converted or self.format3_files is not None:
-            return super().activate_format3()
-        from format3_activation import activate
-
-        if self.jj("diff", "--summary"):
-            self.checkpoint("Fixture setup before the conversion")
-        with redirect_stdout(io.StringIO()):
-            activate(self.ledger)
-        self.fixture_settings = b""
-        self.adopt()
-
-    def adopt(self):
-        """Take the ledger a test converted itself."""
-        self.format3_files = ledger_files(self.ledger)
-        self.format3_leases = ExitStack()
-        self.addCleanup(self.format3_leases.close)
-
     def file_evidence(self, identity, day, name):
         path = f"Bills/{day}/{name}"
         (self.ledger / path).parent.mkdir(parents=True, exist_ok=True)

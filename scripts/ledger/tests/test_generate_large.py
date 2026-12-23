@@ -34,7 +34,7 @@ def generate(*args):
     import io
 
     with redirect_stdout(io.StringIO()):
-        return generate_large.main([*args, "--no-repository"])
+        return generate_large.main(args)
 
 
 class GenerateLargeTests(unittest.TestCase):

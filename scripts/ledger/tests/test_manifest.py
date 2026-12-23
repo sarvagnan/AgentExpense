@@ -1,16 +1,20 @@
-"""Format gates, metadata, migration safety and private-safe comparisons."""
+"""Format gates and metadata, down to the dashboard."""
 
 from contextlib import redirect_stdout
 from copy import deepcopy
 import io
 import json
+from pathlib import Path
 import subprocess
+import sys
 
 from test_ledger import Fixture, entry, rule, write
 from account_metadata import complete
 from store import canonical_text, dump, load, read_json
 from ledger_manifest import CURRENT_FORMAT, read_manifest
-from compare_outputs import compare, snapshot
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "fixtures"))
+from built_dashboard import dashboard_data
 
 
 class ManifestTests(Fixture):
@@ -216,26 +220,6 @@ class ManifestTests(Fixture):
         with self.assertRaises(ValueError):
             load(self.root)
 
-    def test_comparison_never_emits_contents_and_supports_ignores(self):
-        one = {
-            "journal": "private text\n",
-            "dashboard/dashboard.json": dict(
-                meta=dict(generatedAt="a"), rows=[dict(secret="private value")]
-            ),
-        }
-        two = {
-            "journal": "different private text\n",
-            "dashboard/dashboard.json": dict(
-                meta=dict(generatedAt="b"), rows=[dict(secret="other private value")]
-            ),
-        }
-        output = io.StringIO()
-        with redirect_stdout(output):
-            self.assertFalse(compare(one, two))
-        self.assertNotIn("private", output.getvalue())
-        two["journal"] = one["journal"]
-        self.assertTrue(compare(one, two, ["rows.*.secret"], emit=False))
-
     def with_fuel(self):
         """This fixture with the fuel extension listed and a rule.
 
@@ -268,56 +252,28 @@ class ManifestTests(Fixture):
         )
         (self.root / "data/fuel-log.json").write_text('{"entries": []}\n')
 
-    def test_builder_failures_name_the_underlying_error(self):
-        self.with_fuel()
-        self.assertIn("dashboard/dashboard.json", snapshot(self.root))
-        (self.root / "data/fuel-log.json").write_text('{"entries": [1]}\n')
-        with self.assertRaises(ValueError) as caught:
-            snapshot(self.root)
-        self.assertEqual(
-            str(caught.exception),
-            "Unable to generate dashboard output (copy-fuel-log): The fuel extension is listed; supply a valid data/fuel-log.json: entries must be a list of objects.",
-        )
-
     def test_fuel_log_failures_name_the_problem_without_contents(self):
         self.with_fuel()
+        self.assertIn("dashboard.json", dashboard_data(self.root))
         log = self.root / "data/fuel-log.json"
-        log.write_text('{"entries": [{"note": "fictional private words"}')
-        with self.assertRaises(ValueError) as caught:
-            snapshot(self.root)
-        self.assertEqual(
-            str(caught.exception),
-            "Unable to generate dashboard output (copy-fuel-log): The fuel extension is listed; supply a valid data/fuel-log.json: it is not valid JSON.",
-        )
-        log.unlink()
-        with self.assertRaises(ValueError) as caught:
-            snapshot(self.root)
-        self.assertEqual(
-            str(caught.exception),
-            "Unable to generate dashboard output (copy-fuel-log): The fuel extension is listed; supply a valid data/fuel-log.json: the file is missing.",
-        )
-
-    def test_builder_failure_report_is_one_line(self):
-        from compare_outputs import BUILDER_FAILURE, builder_failure
-
-        builders = ["copy-fuel-log", "build-dashboard-data"]
-        line = BUILDER_FAILURE + json.dumps(
-            dict(name="build-dashboard-data", message="Invalid  rule.origin.kind.")
-        )
-        self.assertEqual(
-            builder_failure("warning from a builder\n" + line + "\n", builders),
-            "Unable to generate dashboard output (build-dashboard-data): Invalid rule.origin.kind.",
-        )
-        self.assertEqual(
-            builder_failure(
-                BUILDER_FAILURE + json.dumps(dict(name="other", message="")), builders
+        for text, problem in (
+            ('{"entries": [1]}\n', "entries must be a list of objects"),
+            (
+                '{"entries": [{"note": "fictional private words"}',
+                "it is not valid JSON",
             ),
-            "Unable to generate dashboard output (builders).",
-        )
-        self.assertEqual(
-            builder_failure("Segmentation fault\n", builders),
-            "Unable to generate dashboard output (builders): Node exited before a builder reported.",
-        )
+            (None, "the file is missing"),
+        ):
+            with self.subTest(problem=problem):
+                log.write_text(text) if text else log.unlink()
+                with self.assertRaises(ValueError) as caught:
+                    dashboard_data(self.root)
+                self.assertIn(
+                    "The fuel extension is listed; supply a valid data/fuel-log.json: "
+                    + problem,
+                    str(caught.exception),
+                )
+                self.assertNotIn("private words", str(caught.exception))
 
     def test_expense_display_category_validation(self):
         from check_store import check
@@ -385,15 +341,12 @@ class ManifestTests(Fixture):
         ]
         dump(self.root / "data/forecast.json", rules)
         journal = render(load(self.root), self.root)
-        before = snapshot(self.root)
         declarations["accounts"]["Expenses:Market"] = dict(category="Groceries")
         declarations["accounts"]["Expenses:Market:Dining"] = dict(category="Meals")
         dump(path, declarations)
-        after = snapshot(self.root)
+        after = dashboard_data(self.root)
         self.assertEqual(render(load(self.root), self.root), journal)
-        for key in ["journal", "print", "bal", "bal-cost", "reg"]:
-            self.assertEqual(before[key], after[key], key)
-        dashboard = after["dashboard/dashboard.json"]
+        dashboard = after["dashboard.json"]
         expected = dict(
             zip(names, ["Groceries", "Meals", "Food & dining", "Transport"])
         )
@@ -414,6 +367,6 @@ class ManifestTests(Fixture):
         self.assertTrue(dashboard["forecast"]["items"])
         for item in dashboard["forecast"]["items"]:
             self.assertEqual(item["category"], expected[item["account"]])
-        pattern = after["dashboard/add-patterns.json"]["patterns"]["dining"]
+        pattern = after["add-patterns.json"]["patterns"]["dining"]
         self.assertEqual(pattern["usualExpense"], names[1])
         self.assertEqual(pattern["usualCategory"], "Meals")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse
 from collections import OrderedDict
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import json
 import hashlib
@@ -1653,6 +1654,19 @@ def _older_audit_view(record):
     if legacy:
         record["legacy"] = legacy
     return record
+
+
+def older_bill(value):
+    """A bill in an audit line, whose older lines name its evidence and pay-by date differently."""
+    if value is None or "evidence" in value:
+        return deepcopy(value)
+    return {
+        "amount": value["amount"],
+        "received": value["received"],
+        "pay-by": value.get("pay_by"),
+        "occurrence": value["occurrence"],
+        "evidence": list(value["sources"]),
+    }
 
 
 def decode_record(line):

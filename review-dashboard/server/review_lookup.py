@@ -7,13 +7,9 @@ import hashlib
 import hmac
 import io
 import json
-import os
 from pathlib import Path
 import re
 import secrets
-import select
-import stat
-import subprocess
 import time
 
 from settings import APPLICATION, UPLOAD_FILE_BYTES  # Install shared script paths.
@@ -21,15 +17,6 @@ import sys
 
 sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
 from audit import records, reject_invisible
-from audit_changes import (
-    HistoryUnavailable,
-    IDENTITY,
-    bounded_read,
-    read_deadline,
-    read_jj,
-    require_repository,
-)
-from read_cache import main_commit
 from store import entries, load_readonly
 import format3_review as archive
 from core_reads import PinnedCore
@@ -89,211 +76,22 @@ def lookup_calls(calls):
     ]
 
 
-def git(root, *args, limit=HISTORY_BYTES):
-    require_repository(root)
-    return bounded_read(
-        ["git", "--git-dir=" + str(root / ".git"), "--literal-pathspecs", *args],
-        root,
-        limit,
-    )
+def committed_snapshot(root, work, revision):
+    from format3_store import pinned_export
+    from shutil import copyfile, copytree, ignore_patterns
 
-
-def _git_cat_blobs_chunk(root, command, chunk_oids, remaining_budget, *, deadline):
-    query = "".join(oid + "\n" for oid in chunk_oids).encode()
-    blobs = []
-    with subprocess.Popen(
-        command,
-        cwd=root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        bufsize=0,
-    ) as process:
-        try:
-            assert process.stdin is not None and process.stdout is not None
-            stdin = process.stdin
-            stdin_fd = stdin.fileno()
-            stdout_fd = process.stdout.fileno()
-            os.set_blocking(stdin_fd, False)
-            os.set_blocking(stdout_fd, False)
-            write_pos = 0
-            stdin_open = True
-            buf = bytearray()
-
-            def close_stdin():
-                nonlocal stdin_open
-                if stdin_open:
-                    stdin_open = False
-                    stdin.close()
-
-            def pump():
-                nonlocal write_pos
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise HistoryUnavailable("history_limit")
-                wlist = [stdin_fd] if stdin_open else []
-                readable, writable, _ = select.select([stdout_fd], wlist, [], remaining)
-                if not readable and not writable:
-                    raise HistoryUnavailable("history_limit")
-                if writable:
-                    try:
-                        written = os.write(
-                            stdin_fd, memoryview(query)[write_pos : write_pos + 4096]
-                        )
-                    except BlockingIOError:
-                        written = 0
-                    except BrokenPipeError:
-                        close_stdin()
-                    else:
-                        write_pos += written
-                        if write_pos >= len(query):
-                            close_stdin()
-                if readable:
-                    try:
-                        block = os.read(stdout_fd, 65536)
-                    except BlockingIOError:
-                        return True
-                    if not block:
-                        return False
-                    buf.extend(block)
-                return True
-
-            def fill(need):
-                while len(buf) < need:
-                    if not pump():
-                        raise HistoryUnavailable("history_unavailable")
-
-            def read_line():
-                while True:
-                    nl = buf.find(b"\n")
-                    if nl != -1:
-                        line = bytes(buf[:nl])
-                        del buf[: nl + 1]
-                        return line
-                    if len(buf) > 4096:
-                        raise HistoryUnavailable("history_unavailable")
-                    if not pump():
-                        raise HistoryUnavailable("history_unavailable")
-
-            for _ in chunk_oids:
-                header = read_line().split()
-                if len(header) != 3 or header[1] != b"blob":
-                    raise HistoryUnavailable("history_unavailable")
-                size = int(header[2])
-                if size < 0 or size > remaining_budget:
-                    raise HistoryUnavailable("history_limit")
-                fill(size + 1)
-                data = bytes(buf[:size])
-                if buf[size : size + 1] != b"\n":
-                    raise HistoryUnavailable("history_unavailable")
-                del buf[: size + 1]
-                remaining_budget -= size
-                blobs.append(data)
-            close_stdin()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise HistoryUnavailable("history_limit")
-            if process.wait(timeout=remaining) != 0:
-                raise HistoryUnavailable("history_unavailable")
-        except subprocess.TimeoutExpired:
-            raise HistoryUnavailable("history_limit") from None
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-    return blobs, remaining_budget
-
-
-def git_cat_blobs(root, oids, *, budget=128 * 1024 * 1024):
-    """Read multiple git blob OIDs via `git cat-file --batch`."""
-    if not oids:
-        return []
-    require_repository(root)
-    deadline = min(time.monotonic() + 12, read_deadline.get())
-    command = [
-        "git",
-        "--git-dir=" + str(root / ".git"),
-        "--literal-pathspecs",
-        "cat-file",
-        "--batch",
-    ]
-    blobs = []
-    remaining_budget = budget
-    for start in range(0, len(oids), 500):
-        chunk, remaining_budget = _git_cat_blobs_chunk(
-            root,
-            command,
-            oids[start : start + 500],
-            remaining_budget,
-            deadline=deadline,
-        )
-        blobs.extend(chunk)
-    return blobs
-
-
-def committed_snapshot(root, work, revision, *, audit_only=False):
+    if not re.fullmatch(SQLITE_REVISION, revision):
+        raise ValueError("invalid_revision")
     target = work / "snapshot"
-    if archive.activated(root):
-        from format3_store import pinned_export
-        from shutil import copyfile, copytree, ignore_patterns
-
-        if not re.fullmatch(SQLITE_REVISION, revision):
-            raise ValueError("invalid_revision")
-        with pinned_export(root, revision) as sealed:
-            copytree(
-                sealed,
-                target,
-                ignore=ignore_patterns("Bills", "trash-files", "ledger-format3.json"),
-            )
-        # The personal rules stay a live root file on format 3; reviewer prompts read them.
-        if (root / "AGENTS.md").is_file() and not (target / "AGENTS.md").exists():
-            copyfile(root / "AGENTS.md", target / "AGENTS.md")
-        return target
-    is_main = False
-    if re.fullmatch(COMMIT, revision):
-        try:
-            is_main = main_commit(root) == revision
-        except (ValueError, HistoryUnavailable):
-            is_main = False
-    if not is_main:
-        info = read_jj(
-            root,
-            "log",
-            "-r",
-            revision + " & ::main",
-            "--no-graph",
-            "-T",
-            "commit_id",
-            limit=256,
+    with pinned_export(root, revision) as sealed:
+        copytree(
+            sealed,
+            target,
+            ignore=ignore_patterns("Bills", "trash-files", "ledger-format3.json"),
         )
-        if info != revision:
-            raise ValueError("revision_unavailable")
-    target.mkdir()
-    budget = 128 * 1024 * 1024
-    paths = ("--", "data/additions", "ledger.json") if audit_only else ()
-    selected = []
-    for row in git(root, "ls-tree", "-rz", revision, *paths).split(b"\0"):
-        metadata, _, name = row.partition(b"\t")
-        if not metadata.startswith((b"100644 blob ", b"100755 blob ")):
-            continue
-        path = name.decode()
-        if path not in (
-            "ledger.json",
-            "AGENTS.md",
-            "data/prices/mutual-funds.prices",
-        ) and not re.fullmatch(
-            r"(?:data/(?:expenses/|statements/)?[^/]+|extensions/[^/]+)\.json|data/additions/\d{4}\.jsonl",
-            path,
-        ):
-            continue
-        selected.append((path, metadata.split()[2].decode()))
-    blobs = git_cat_blobs(root, [oid for _, oid in selected], budget=budget)
-    for (path, _), data in zip(selected, blobs, strict=True):
-        destination = target / path
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
-    if not (target / "ledger.json").is_file():
-        raise ValueError("snapshot_unavailable")
+    # The personal rules stay a live root file; reviewer prompts read them.
+    if (root / "AGENTS.md").is_file() and not (target / "AGENTS.md").exists():
+        copyfile(root / "AGENTS.md", target / "AGENTS.md")
     return target
 
 
@@ -327,9 +125,7 @@ def issue_grant(
     documents=None,
     line_limit=3,
 ):
-    if not re.fullmatch(COMMIT, revision) and not (
-        archive.activated(root) and re.fullmatch(SQLITE_REVISION, revision)
-    ):
+    if not re.fullmatch(SQLITE_REVISION, revision):
         raise ValueError("invalid_revision")
     if len(lines) > line_limit or len(rules) > 3:
         raise ValueError("batch_limit")
@@ -404,23 +200,16 @@ def issue_grant(
         source = evidence[previous]
         original = source.get("revision", revision)
         current = evidence[handle]["revision"]
-        if archive.activated(root):
-            lookup = ReviewLookup(
-                root, ReviewGrant(str(snapshot), revision, (), (), {}, expires, "")
+        lookup = ReviewLookup(
+            root, ReviewGrant(str(snapshot), revision, (), (), {}, expires, "")
+        )
+        try:
+            blob = lookup.source(source["path"], original) if original else None
+            identical = blob is not None and blob == lookup.source(
+                source["path"], current
             )
-            try:
-                blob = lookup.source(source["path"], original) if original else None
-                identical = blob is not None and blob == lookup.source(
-                    source["path"], current
-                )
-            except (OSError, ValueError):
-                identical = False
-        else:
-            identical = (
-                original
-                and (blob := git(root, "ls-tree", "-z", original, "--", source["path"]))
-                and blob == git(root, "ls-tree", "-z", current, "--", source["path"])
-            )
+        except (OSError, ValueError):
+            identical = False
         if identical:
             # Preserve the existing handle and visual order when the file is identical.
             if current == revision:
@@ -440,44 +229,27 @@ def issue_grant(
 
 
 def validate_evidence(root, revision, sources):
-    active = archive.activated(root)
     revisions = None
     ancestors = set()
     for source in sources:
         evidence_path(source["path"])
         historical = source.get("revision", revision)
-        if active:
-            if historical and re.fullmatch(SQLITE_REVISION, historical):
-                # A native token sees the evidence live at its change, retired or not (archive.source).
-                if historical[37:] > revision[37:]:
+        if historical and re.fullmatch(SQLITE_REVISION, historical):
+            # A native token sees the evidence live at its change, retired or not (archive.source).
+            if historical[37:] > revision[37:]:
+                raise ValueError("invalid_evidence_revision")
+            if historical[:36] != revision[:36] and historical not in ancestors:
+                # Restore rotates the current incarnation. Check the exact
+                # original token against this snapshot's retained changes.
+                change = archive.connect(root).change(int(historical[37:]))
+                if not change or change["incarnation"] != historical[:36]:
                     raise ValueError("invalid_evidence_revision")
-                if historical[:36] != revision[:36] and historical not in ancestors:
-                    # Restore rotates the current incarnation. Check the exact
-                    # original token against this snapshot's retained changes.
-                    change = archive.connect(root).change(int(historical[37:]))
-                    if not change or change["incarnation"] != historical[:36]:
-                        raise ValueError("invalid_evidence_revision")
-                    ancestors.add(historical)
-            elif historical and historical != revision:
-                if revisions is None:
-                    revisions = set(archive.revisions(root))
-                if historical not in revisions:
-                    raise ValueError("invalid_evidence_revision")
-        elif historical and (
-            not re.fullmatch(COMMIT, historical)
-            or read_jj(
-                root,
-                "log",
-                "-r",
-                f"{historical} & ::{revision}",
-                "--no-graph",
-                "-T",
-                "commit_id",
-                limit=256,
-            )
-            != historical
-        ):
-            raise ValueError("invalid_evidence_revision")
+                ancestors.add(historical)
+        elif historical and historical != revision:
+            if revisions is None:
+                revisions = set(archive.revisions(root))
+            if historical not in revisions:
+                raise ValueError("invalid_evidence_revision")
 
 
 def probe_grant(root):
@@ -1423,22 +1195,10 @@ class ReviewLookup:
             patch = encode(info.pop("native_changes"))
             if len(patch.encode()) > HISTORY_BYTES:
                 return {"status": "history_limit"}
-        elif archive.activated(self.root):
+        else:
             patch = archive.parent_diff(self.root, line_id, parent_index)
             if patch is None:
                 return {"status": "revision_unavailable"}
-        else:
-            patch = read_jj(
-                self.root,
-                "diff",
-                "--from",
-                info["parents"][parent_index],
-                "--to",
-                info["commit"],
-                "--git",
-                archive.diff_files(line),
-                limit=HISTORY_BYTES,
-            )
         details = dict(info, diff=patch)
         if self.grant.link_changes:
             # The final pass must also read this exact record through audit_line.
@@ -1459,54 +1219,12 @@ class ReviewLookup:
         return result
 
     def source(self, path, revision):
-        relative = evidence_path(path)
-        root = self.root
-        if archive.activated(root):
-            # Live or archived bytes by revision token: a save during the turn cannot remove them.
-            revision = revision or self.grant.revision
-            if not re.fullmatch(f"{COMMIT}|{SQLITE_REVISION}", revision):
-                raise ValueError("invalid_revision")
-            data = archive.source(root, revision, path)
-            return data if data is not None and len(data) <= SOURCE else None
-        if not revision:
-            directory = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                for part in relative.parts[:-1]:
-                    child = os.open(
-                        part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
-                    )
-                    os.close(directory)
-                    directory = child
-                with os.fdopen(
-                    os.open(
-                        relative.name, os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory
-                    ),
-                    "rb",
-                ) as stream:
-                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                        raise ValueError("evidence_unavailable")
-                    data = stream.read(SOURCE + 1)
-            finally:
-                os.close(directory)
-        else:
-            if not re.fullmatch(COMMIT, revision):
-                raise ValueError("invalid_revision")
-            listed = git(
-                self.root, "ls-tree", "-rz", "-l", revision, "--", path
-            ).rstrip(b"\0")
-            metadata, _, name = listed.partition(b"\t")
-            row = metadata.split()
-            if (
-                name != path.encode()
-                or len(row) != 4
-                or row[0] not in (b"100644", b"100755")
-            ):
-                raise ValueError("evidence_unavailable")
-            data = (
-                git(self.root, "cat-file", "blob", row[2].decode(), limit=SOURCE)
-                if int(row[3]) <= SOURCE
-                else None
-            )
+        evidence_path(path)
+        # Live or archived bytes by revision token: a save during the turn cannot remove them.
+        revision = revision or self.grant.revision
+        if not re.fullmatch(f"{COMMIT}|{SQLITE_REVISION}", revision):
+            raise ValueError("invalid_revision")
+        data = archive.source(self.root, revision, path)
         return data if data is not None and len(data) <= SOURCE else None
 
     def statement_export(self, path):
@@ -1822,29 +1540,10 @@ class ReviewLookup:
 
 
 def recorded_revision(root, pinned, line):
-    if archive.activated(root):
-        legacy = archive.revision_info(root, line["id"])
-        if legacy or not re.fullmatch(SQLITE_REVISION, pinned):
-            return legacy
-        return archive.native_revision(root, pinned, line)
-    for candidate, pattern in (
-        (line.get("commit"), COMMIT),
-        (line.get("change_id"), "[k-z]{32}"),
-    ):
-        if candidate and re.fullmatch(pattern, candidate):
-            result = read_jj(
-                root,
-                "log",
-                "-r",
-                f"{candidate} & ::{pinned}",
-                "--no-graph",
-                "-T",
-                IDENTITY,
-                limit=HISTORY_BYTES,
-            )
-            if result:
-                return json.loads(result)
-    return None
+    legacy = archive.revision_info(root, line["id"])
+    if legacy or not re.fullmatch(SQLITE_REVISION, pinned):
+        return legacy
+    return archive.native_revision(root, pinned, line)
 
 
 def statement_matches(line, summary):

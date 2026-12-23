@@ -79,7 +79,7 @@ impl Limits {
     }
 }
 
-/// Format 2 supplies history, expiry and coverage facts from the existing
+/// The caller supplies history, expiry and coverage facts from the existing
 /// checked preview. Confirmation is decided against those facts in the planner.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -98,7 +98,7 @@ pub struct Preview {
     pub confirmation_token: Option<String>,
 }
 
-/// Filesystem and history facts are read under the Format 2 writer lock.
+/// Filesystem and history facts are read under the ledger's writer lock.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Facts {

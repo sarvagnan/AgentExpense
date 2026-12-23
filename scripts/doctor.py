@@ -26,7 +26,6 @@ import dependencies  # noqa: E402
 
 # The oldest hledger whose behaviour the app relies on; docs/VERSIONS.md says why.
 HLEDGER_MINIMUM = (1, 25)
-JJ_MINIMUM = (0, 47, 1)
 OK, INFO, WARN, FAIL = "ok", "info", "warn", "FAIL"
 OFFLINE = {
     "npm_config_update_notifier": "false",
@@ -233,37 +232,13 @@ def check_tools(environ):
                     f"brew install {brew} (Homebrew) or apt install {debian} (Debian).",
                 )
             )
-    versions = {}
-    for name in ("jj", "git"):
-        path = shutil.which(name, path=environ.get("PATH"))
-        text = run([path, "--version"], environ) if path else None
-        if text and version_in(text):
-            versions[name] = dotted(version_in(text))
-    detail = ", ".join(f"{name} {value}" for name, value in versions.items())
-    # The ledger keeps its history in SQLite; an older one has a jj or git repository.
+    path = shutil.which("git", path=environ.get("PATH"))
+    text = run([path, "--version"], environ) if path else None
+    number = version_in(text) if text else None
     rows.append(
-        Row(
-            "jj / git",
-            FAIL,
-            detail + "; jj needs " + dotted(JJ_MINIMUM) + "+",
-            "Install Jujutsu " + dotted(JJ_MINIMUM) + " or newer.",
-        )
-        if "jj" in versions and version_in(versions["jj"]) < JJ_MINIMUM
-        else Row("jj / git", OK, detail)
-        if "jj" in versions
-        else Row(
-            "jj / git",
-            WARN,
-            f"{detail}; jj not found. Only converting an older JSON ledger needs it",
-            "Install Jujutsu (jj).",
-        )
-        if versions
-        else Row(
-            "jj / git",
-            FAIL,
-            "neither found",
-            "Install git, or Jujutsu (jj) for an older JSON ledger.",
-        )
+        Row("git", OK, dotted(number))
+        if number
+        else Row("git", FAIL, "not found; make update needs it", "Install git.")
     )
     return rows
 
@@ -353,7 +328,7 @@ def check_ledger(application, environ):
             "Point LEDGER_DIR at an existing ledger.",
         )
     try:
-        from ledger_manifest import CURRENT_FORMAT, sqlite_identity
+        from ledger_manifest import CONVERT_FIRST, CURRENT_FORMAT, sqlite_identity
 
         manifest = root / "ledger.json"
         value = (
@@ -366,12 +341,8 @@ def check_ledger(application, environ):
             "Ledger",
             FAIL,
             f"ledger.json is unreadable ({exc.__class__.__name__})",
-            "Repair ledger.json from the ledger history.",
+            "Restore the ledger from a snapshot (docs/deploy/snapshots.md).",
         )
-    repository = (
-        "jj" if (root / ".jj").is_dir() else "git" if (root / ".git").exists() else None
-    )
-    where = f"{root}" + (f", {repository} repository" if repository else "")
     # A SQLite ledger is current: CURRENT_FORMAT names the documents' layout.
     if value == 3 and CURRENT_FORMAT == 2:
         try:
@@ -380,30 +351,22 @@ def check_ledger(application, environ):
             return Row(
                 "Ledger",
                 WARN,
-                f"format 3 at {where}; {exc}",
-                "See Format 3 rehearsals in migrations/README.md.",
+                f"SQLite ledger at {root}; {exc}",
+                "See docs/VERSIONS.md.",
             )
-        return Row("Ledger", OK, f"format 3 at {where}, SQLite store")
-    if value < CURRENT_FORMAT:
-        return Row(
-            "Ledger",
-            WARN,
-            f"format {value} at {where}; this app reads format {CURRENT_FORMAT}",
-            'make upgrade-ledger ARGS="--dry-run", then make upgrade-ledger',
-        )
+        return Row("Ledger", OK, f"SQLite ledger at {root}")
     if value > CURRENT_FORMAT:
         return Row(
             "Ledger",
             WARN,
-            f"format {value} at {where}; this app reads format {CURRENT_FORMAT}",
+            f"format {value} at {root}; this app reads format {CURRENT_FORMAT}",
             "Update AgentExpense to a version that reads this format.",
         )
-    # JSON files, the layout before SQLite: the server refuses them until they are converted.
     return Row(
         "Ledger",
         WARN,
-        f"format {value} at {where}; this app saves to SQLite (format 3)",
-        'make upgrade-ledger ARGS="--to 3"',
+        f"format {value} at {root}; this app reads only SQLite ledgers",
+        CONVERT_FIRST,
     )
 
 

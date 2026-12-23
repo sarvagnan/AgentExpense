@@ -17,8 +17,7 @@ module.
 ## Fuel
 
 Fuel is the built-in `fuel` **extension** ([EXTENSIONS.md](EXTENSIONS.md)), not a
-module: list it in `ledger.json` as `"extensions": {"fuel": {"ask": true}}` (format 1
-had `modules.fuel`; the 1 → 2 migration moves it). Each entry then has
+module: list it in `ledger.json` as `"extensions": {"fuel": {"ask": true}}`. Each entry then has
 `extensions.fuel` with `litres` and `trip-km`.
 
 Without the fuel extension, the checker warns about a stray `data/fuel-log.json`

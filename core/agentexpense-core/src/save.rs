@@ -29,22 +29,6 @@ pub struct Documents {
 }
 
 impl Documents {
-    pub fn decode(
-        raw: serde_json::Map<String, Value>,
-        extensions: &Definitions,
-        start_date: Option<String>,
-        previous: Option<&Self>,
-    ) -> Result<Self, FieldError> {
-        Self::decode_shared(
-            raw.into_iter()
-                .map(|(path, value)| (path, Arc::new(value)))
-                .collect(),
-            extensions,
-            start_date,
-            previous,
-        )
-    }
-
     /// The caller may share immutable documents with its validated baseline.
     /// Pass previous models only when the entry extension definitions agree.
     pub fn decode_shared(
@@ -113,10 +97,6 @@ impl Documents {
             raw,
             locations,
         })
-    }
-
-    pub fn document(&self, path: &str) -> Option<&Value> {
-        self.raw.get(path).map(Arc::as_ref)
     }
 
     pub fn raw(&self) -> &RawDocuments {

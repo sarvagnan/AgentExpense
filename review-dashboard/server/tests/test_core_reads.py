@@ -3,7 +3,6 @@
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,7 +51,7 @@ class ReadsFixture(unittest.TestCase):
             create_app(settings, start_worker=False, agent_clock=lambda: NOW)
         )
 
-    def mcp(self, root, enabled, options, calls):
+    def mcp(self, root, options, calls):
         requests = "".join(
             json.dumps(
                 dict(id=i, method="tools/call", params=dict(name=name, arguments=args))
@@ -71,10 +70,6 @@ class ReadsFixture(unittest.TestCase):
             input=requests.encode(),
             capture_output=True,
             check=True,
-            env={
-                **os.environ,
-                "EXPENSES_CORE": enabled,
-            },
         )
         self.assertEqual(process.stderr, b"")
         self.assertTrue(
@@ -139,7 +134,7 @@ class SqliteReadsTests(ReadsFixture):
                     ("review_entry", {"entry_id": entry["id"]}),
                 ]
             replies = self.answers(
-                self.mcp(view, "1", ["--review-grant", str(config)], calls)
+                self.mcp(view, ["--review-grant", str(config)], calls)
             )
         self.assertIn("Assets:Cash:Reading float", replies[0])
         for reply in replies[1:]:

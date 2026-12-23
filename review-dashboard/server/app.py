@@ -2048,9 +2048,7 @@ def create_app(
         link = dict(review_issue_id=issue_id, review_suggestion_id=suggestion_id)
         try:
             with read_settings(settings) as reader:
-                return open_suggestion(
-                    reader, link, export=True, choice_root=settings.ledger
-                )
+                return open_suggestion(reader, link, choice_root=settings.ledger)
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

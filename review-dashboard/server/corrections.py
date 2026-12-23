@@ -119,13 +119,12 @@ def open_form(settings, drafts, entry_id, *, review=None):
             from dataclasses import replace
             from review_decisions import open_suggestion
 
-            # Format 3 reads the suggestion and checks it on the session's export.
+            # Read the suggestion and check it on the session's export.
             suggestion = open_suggestion(
                 replace(settings, ledger=session.export()),
                 review,
                 kind="entry",
                 target=entry_id,
-                export=True,
                 choice_root=settings.ledger,
             )
         documents = session.absolute_documents()

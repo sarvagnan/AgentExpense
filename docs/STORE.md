@@ -1,7 +1,7 @@
 # The ledger's documents
 
 A ledger keeps its financial data in SQLite (format 3), as the documents this page
-describes. An export, a hand edit (`make hand-edit`) and an older ledger show the same
+describes. An export and a hand edit (`make hand-edit`) show the same
 documents as JSON files under `data/`; that file layout is format 2. Every
 entry, posting and recurring rule has one typed shape. Every key is always present,
 and an empty value is `null` or `[]`.
@@ -57,7 +57,7 @@ uv run --locked --project review-dashboard/server python scripts/ledger/store_mo
 `modules.weeklyReview` enables automatic runs. The optional
 `modules.weeklyReviewDay` accepts Monday through Sunday and defaults to Monday
 when omitted, including for a ledger with an existing `weeklyReview: true`.
-The app reads that setting without a ledger migration or manifest rewrite.
+The app reads that setting without a manifest rewrite.
 `modules.weeklyReviewEnabledOn` holds the server-local date of the
 last enablement. Disabling the schedule removes that date and keeps the weekday.
 An older enabled manifest without an activation date is eligible for a catch-up.
@@ -65,16 +65,8 @@ Both fields are additive in ledger format 2.
 The schema's `x-documents` names the definition that validates each typed store
 file. The reconciliation records under `data/statements/` use the reader's JSON.
 
-The optional `auditStart` in the current `ledger.json` is
-`{"after": "<40-hex commit ID>"}`. `list --unreviewed` checks later commits on
-`main`, excluding that commit's ancestors, roots and merges. New ledgers use
-`{"after": null}`: their creation is the baseline. Upgrade seeds an absent
-boundary from the clean working copy's parent (`@-` for jj, HEAD for plain Git),
-and keeps an existing one. Without the field or history, checking warns.
-Do not edit `auditStart` or rewrite `main`; doing so deliberately can hide a commit from this check.
-This optional field keeps format 2. Migrations append compact `baseline` receipts
-(from/to format, checkpoint, change id and paths), without serializing every
-entry. Upgrade adds `meta.ledger.auditStart`; journal and reports stay unchanged.
+The optional `auditStart` dates from ledgers of JSON files, where it marked the commit
+after which changes needed an author. Converted ledgers keep the field and nothing reads it.
 
 Version-1 audit logs additionally accept `kind: change`, requiring `actor`
 (`user` or `agent`), `message`, `change_id` (32 letters k–z), `commit` (null when
@@ -771,11 +763,10 @@ The fuel screens (the Review Fuel Log, the Fuel Add pattern and its litres
 suggestions, the Help paragraph and `fuel-log.json`) switch on when the ledger
 lists the `fuel` extension.
 
-## Format 1 to format 2
+## Format 1 names in older audit lines
 
-`make upgrade-ledger` runs `migrations/0002_typed_store.py`. Every format 1
-field and where it goes ("same" means the name and value are unchanged; the key
-is always present):
+Snapshots of entries and rules in audit lines from format 1 keep its names. This table
+maps them to the current ones ("same" means the name and value are unchanged):
 
 ### Entries and rules
 
@@ -822,41 +813,13 @@ is always present):
 | Format 1 | Format 2 | Change |
 |---|---|---|
 | `account`, `amount`, `commodity` | same | none |
-| `cost: {amount, commodity, per}` | same | `null` when absent; an inexact `unit` cost becomes `total` (see below) |
+| `cost: {amount, commodity, per}` | same | `null` when absent |
 | `assert: {amount, commodity}` | same | `null` when absent |
 | `notes` | same | `[]` when none |
 
-### `ledger.json` and other documents
-
-| Format 1 | Format 2 | Change |
-|---|---|---|
-| `format: 1` | `format: 2` | raised |
-| `modules.fuel: true` (or entries with fuel readings) | `extensions: {"fuel": {"ask": true}}` | the fuel extension; `ask` is `false` when the module was off but entries held readings |
-| (none) | `extensions: {}` | always present |
-| accounts `commodities`, `accounts` | same | none |
-| Income or Equity metadata `{}` | same | none |
-| Expenses metadata `{}` or `{category}` | `{category}` | `category` is `null` when absent |
-| account `kind`, `currency` | same | none |
-| account `label` | same | `null` when absent |
-| account `aliases` | same | `[]` when absent |
-| account `statement.reader` | same | none |
-| account `statement.identifier`, `statement.options` | same | `null` when absent |
-| card statement (no `kind`) | `kind: "card"` | added |
-| card statement `cash-advances` (absent when zero) | same | `null` when absent |
-| bank statement `source-balance-style` | same | `null` when absent |
-| bank statement `assertion-id` | same | `null` when absent (debt-style only) |
-| statement member `reference`, `balance`, `entry-id` | same | `null` when absent |
-| statement member `review-candidates` | same | `[]` when absent |
-| recurring settings `never-automatic` | same | none |
-| trash `removed_at`, `added_at` | `removed-at`, `added-at` | kebab-case; `added-at` is `null` when absent |
-| trash `rule_changes`, `duplicate_links` | `rule-changes`, `duplicate-links` | kebab-case; typed |
-| trash `entry`, and the rules in `rule-changes` | same | converted to format 2 |
-| trash `id`, `reason`, `index`, `files`, `kept` | same | none |
-
-Audit lines in `data/additions/` aren't store documents and are never rewritten.
-Snapshots in older lines keep the format 1 shape; code that replays one (a
-rule's `before` and `after`, a paid bill) converts it on read
-(`scripts/ledger/format1.py`). New lines carry format 2 snapshots, and the
+Audit lines in `data/additions/` aren't store documents and are never rewritten. Code
+that replays an older paid bill converts it on read (`older_bill` in
+`scripts/ledger/audit.py`). New lines carry format 2 snapshots, and the
 answers they record use the kebab-case envelope.
 
 ### Weekly review audit
@@ -925,57 +888,8 @@ A failed or interrupted report resumes after the committed batches. Without a
 committed marker, the transaction can roll back its own interrupted append.
 A conflicting edit leaves the journal available for manual reconciliation.
 
-### What the migration converts, refuses and declares
-
-The migration converts every other shape mechanically and prints counts only
-(no names, amounts, dates, descriptions, account names or paths):
-
-- **Unit costs that don't balance exactly** become the `total` cost that makes the
-  entry balance exactly (`@` becomes `@@` in the journal; native-commodity reports
-  are unchanged and at-cost reports may move by the old rounding residue). When
-  several unit-cost postings in one commodity share the residue, each becomes its
-  value rounded to the places of the entry's other postings in that commodity, and
-  the leftover steps go to the largest remainders, so the totals add up exactly and
-  none moves by more than one step. A unit cost that already balances exactly stays.
-  The migration counts both.
-- **An origin kind spelled with spaces** (`subscription words`, from older ledgers)
-  is respelled with hyphens. Counted.
-- **A repeated `order-id`** becomes a list. The journal prints every value in the
-  `order-id` slot, which is where format 1 printed them unless other comment lines
-  sat between; the migration counts entries whose comment lines move.
-- **A policy term** moves into the `policy` extension; its journal line changes from
-  `policy-term: 5 years` to `policy-term: 5`, in the extension slot. Counted.
-- **Empty strings** in `classification`, `reference`, `order-id`, `serial-number`,
-  `reimbursement-group` and `reimbursement-label` become `null`, and empty paths leave
-  `evidence`; format 1 printed an empty comment line for them, format 2 prints none.
-  Counted as "empty values cleared".
-- **Fuel** is listed only when `modules.fuel` was on.
-
-It stops with a count per kind, and writes nothing, for:
-
-1. a repeat of any other label in `notes`;
-2. a repeated `order-id` with the same value;
-3. an entry or rule that doesn't balance exactly in each commodity and isn't an
-   inexact unit cost, or several unit costs in one commodity whose rounded totals
-   can't make up the rest of the entry (mixed signs, or off by more than one step each);
-4. a rule that carries a statement field, a fuel reading, a policy term, a `rule`
-   link or `possible-duplicate-of`, or a rule posting with an assertion;
-5. `reimbursement-label` without `reimbursement-group` (an empty group with a label included);
-6. entries with fuel readings in a ledger without the fuel module;
-7. anything else the format 2 models refuse (for example, a line break in text the
-   journal prints), named by the kind of document only (entries, rules, statements,
-   accounts, trash, …), never a file, year or value.
-
-The upgrade runner compares the journal and hledger reports with format 1's own
-rendering: identical, except the entries the migration declares (converted unit
-costs, policy terms, moved order-ids, cleared empty values), whose blocks are compared by count, and
-the at-cost balance when unit costs were converted.
-
-
 `kind: baseline` is a version-1 compact migration receipt with `message`, `actor`
 and a closed `baseline` object: `from_format`, `to_format`, `checkpoint`,
-`change_id` and `paths`. The checker matches these to the committed migration,
-including its parent, formats and exact paths. It gets an ordinary ok/issue
-verdict, while the migration's full verification and output comparison remain
-the financial gate. Other kinds' fields are refused on `change` records, and
+`change_id` and `paths`, written by format upgrades before SQLite. It gets an ordinary
+ok/issue verdict. Other kinds' fields are refused on `change` records, and
 change-only fields are refused on other kinds.

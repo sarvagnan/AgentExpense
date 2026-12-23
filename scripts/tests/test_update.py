@@ -11,13 +11,12 @@ this working copy would contain into a disposable source repository under the te
 
 It pushes them to a bare repository, clones it (plain git and jj-colocated), gives each
 clone a separate server environment, builds a fictional SQLite ledger from the asha fixture
-and runs the real `make update`. The releases' wheels hold the installed Rust core. A fake
+and runs the real `make update`. The other releases' wheels hold the installed Rust core. A fake
 systemctl or launchctl stands in for the service manager; no real service is touched.
 
-A second bare repository has releases that raise the ledger format with a migration.
-Migrations change readable format 2 ledgers only: on a SQLite ledger the upgrade step just
-checks the store. That scenario therefore starts from a format 2 ledger, and goes with it.
-The test migration lives only in the disposable repository, never in migrations/.
+A second bare repository has the same two releases, but the first also changes the database's
+schema, with a Rust core built for it. Its step lives only in the disposable repository,
+never in migrations/.
 """
 
 from base64 import urlsafe_b64encode
@@ -42,37 +41,20 @@ APPLICATION = Path(__file__).resolve().parents[2]
 ENABLED = os.environ.get("AGENTEXPENSE_UPDATE_TEST") == "1"
 REASON = "slow: builds and updates disposable clones; run make test-update"
 
-# The test release raises the current format by one, whatever it is (AGENTS.md: tests use the constant).
 sys.path.insert(0, str(APPLICATION / "scripts"))
-from ledger_manifest import CURRENT_FORMAT, sqlite_identity  # noqa: E402
+from ledger_manifest import SQLITE_SCHEMA_VERSION, sqlite_identity  # noqa: E402
 from check_version import CORE_PACKAGES  # noqa: E402
 from core_wheel import SUMS, digest, wheel_name  # noqa: E402
 
 SERVER_PYTHON = APPLICATION / "review-dashboard/server/.venv/bin/python"
-NEXT_FORMAT = CURRENT_FORMAT + 1
+NEXT_SCHEMA = SQLITE_SCHEMA_VERSION + 1
 # The export is the installed release; the test releases are the next minors after it.
 INSTALLED = (APPLICATION / "VERSION").read_text().strip()
 _major, _minor = map(int, INSTALLED.split(".")[:2])
 NEXT, FAILING, PRE = (f"{_major}.{_minor + step}.0" for step in (1, 2, 3))
-MIGRATION = f'''"""Format {CURRENT_FORMAT} -> {NEXT_FORMAT}, only in make update's test releases: adds testField to ledger.json.
-
-The dashboard copies the manifest into meta.ledger; that is the one declared output change.
+STEP = """ALTER TABLE changes ADD COLUMN app_version TEXT;
+UPDATE changes SET app_version = 'before';
 """
-from store import dump, read_json
-
-SOURCE_FORMAT = {CURRENT_FORMAT}
-TARGET_FORMAT = {NEXT_FORMAT}
-OUTPUT_CHANGES = ('$.meta.ledger.testField',)
-
-
-def plan(root, options):
-    manifest = read_json(root / 'ledger.json')
-    return {{**manifest, 'format': {NEXT_FORMAT}, 'testField': True}}, read_json(root / 'data/accounts.json')
-
-
-def apply(root, result):
-    dump(root / 'ledger.json', result[0])
-'''
 
 DAMAGE = """import os
 from pathlib import Path
@@ -242,57 +224,49 @@ def damaging_release(root):
     )
 
 
-def migrating_release(root):
-    """A release that raises the ledger format, as a real one would."""
+def schema_release(root):
+    """A release that changes the database's schema, as a real one would."""
+    schema = root / "core/agentexpense-store/src/sqlite/schema.sql"
+    for path, text in (
+        (schema, "PRAGMA user_version = {}"),
+        (schema, "CHECK (schema_version = {})"),
+        (
+            root / "core/agentexpense-store/src/sqlite/format3.rs",
+            "SCHEMA_VERSION: i64 = {};",
+        ),
+        (root / "scripts/ledger_manifest.py", "SQLITE_SCHEMA_VERSION = {}\n"),
+    ):
+        replace_once(path, text.format(SQLITE_SCHEMA_VERSION), text.format(NEXT_SCHEMA))
     replace_once(
-        root / "scripts/ledger_manifest.py",
-        f"CURRENT_FORMAT = {CURRENT_FORMAT}\n",
-        f"CURRENT_FORMAT = {NEXT_FORMAT}\n",
+        schema,
+        "kind TEXT NOT NULL, message TEXT NOT NULL,\n",
+        "kind TEXT NOT NULL, message TEXT NOT NULL, app_version TEXT,\n",
     )
-    replace_once(
-        root / "review-dashboard/scripts/ledger-manifest.mjs",
-        f"export const CURRENT_FORMAT = {CURRENT_FORMAT};",
-        f"export const CURRENT_FORMAT = {NEXT_FORMAT};",
-    )
-    schema = root / "schema/ledger.schema.json"
-    value = json.loads(schema.read_text())
-    assert value["properties"]["format"]["const"] == CURRENT_FORMAT
-    value["properties"]["format"]["const"] = NEXT_FORMAT
-    value["properties"]["testField"] = {"type": "boolean"}
-    schema.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
-    (root / f"migrations/{NEXT_FORMAT:04d}_test_field.py").write_text(MIGRATION)
-    for manifest in sorted((root / "fixtures/ledgers").glob("*/ledger.json")):
-        value = json.loads(manifest.read_text())
-        manifest.write_text(
-            json.dumps(
-                {**value, "format": NEXT_FORMAT, "testField": True},
-                indent=2,
-                ensure_ascii=False,
-            )
-            + "\n"
-        )
-    bump_version(
-        root,
-        INSTALLED,
-        NEXT,
-        f"### Added\n\n- Ledger format {NEXT_FORMAT}: `ledger.json` gains `testField` (test release).\n\n"
-        f"### Upgrade notes\n\n1. Run `make update`; it upgrades the ledger to format {NEXT_FORMAT}.",
-    )
+    (root / f"migrations/{NEXT_SCHEMA:04}_app_version.sql").write_text(STEP)
+    plain_release(root)
 
 
-def failing_check_release(root):
-    replace_once(
-        root / "Makefile",
-        "verify-data: ledger\n",
-        "verify-data: ledger\n\t@echo 'Injected failure: this test release must roll back.' >&2\n\t@exit 1\n",
-    )
-    bump_version(
+def build_core(root, folder, environ):
+    """The Rust core of a release, compiled from its own source."""
+    run(
+        [
+            *("maturin", "build", "--release", "--locked", "--offline"),
+            *("--manifest-path", "core/agentexpense-py/Cargo.toml"),
+            *("--interpreter", SERVER_PYTHON, "--out", folder),
+        ],
         root,
-        NEXT,
-        FAILING,
-        "### Changed\n\n- A release whose own checks fail (test release).\n\n"
-        "### Upgrade notes\n\n1. Run `make update`.",
+        dict(
+            environ,
+            PYO3_USE_ABI3_FORWARD_COMPATIBILITY="1",
+            CARGO_TARGET_DIR=str(APPLICATION / "core/target"),
+        ),
     )
+    with ZipFile(next(folder.glob("*.whl"))) as wheel:
+        return {
+            Path(name).name: wheel.read(name)
+            for name in wheel.namelist()
+            if name.startswith("agentexpense_core/") and name.endswith((".py", ".so"))
+        }
 
 
 def setUpModule():
@@ -347,9 +321,10 @@ def setUpModule():
         run(["git", "push", "--quiet", str(remote), tag], source, environ)
 
     remotes, commits = {}, {}
+    cores = {"sqlite": core}
     for name, releases in (
         ("sqlite", ((NEXT, plain_release), (FAILING, damaging_release))),
-        ("format 2", ((NEXT, migrating_release), (FAILING, failing_check_release))),
+        ("schema", ((NEXT, schema_release), (FAILING, damaging_release))),
     ):
         remote = remotes[name] = base / f"{name}.git"
         run(["git", "init", "--quiet", "--bare", str(remote)], base, environ)
@@ -366,6 +341,8 @@ def setUpModule():
             change(source)
             message = f"AgentExpense {version}: {change.__name__}"
             commits[name, version] = release(remote, version, message)
+            if change is schema_release:
+                cores[name] = build_core(source, base / "schema-core", environ)
         publish(remote, f"{PRE}-rc.1")
     state.update(
         base=base,
@@ -373,7 +350,14 @@ def setUpModule():
         remotes=remotes,
         commits=commits,
         wheels={
-            version: str(make_wheel(base / version, version, core))
+            (name, version): str(
+                make_wheel(
+                    base / f"{name} {version}",
+                    version,
+                    core if version == INSTALLED else cores[name],
+                )
+            )
+            for name in remotes
             for version in (INSTALLED, NEXT, FAILING)
         },
         fake_log=base / "service.log",
@@ -408,7 +392,7 @@ def copy_asha(clone, target):
     )
 
 
-def ledger_contents(root):
+def ledger_contents(root, without=None):
     """Every row and receipt that must survive an update or its rollback."""
     skipped = ("ledger_state", "backup_pins", "evidence_operations")
     database = (root / "ledger.sqlite3").resolve().as_uri() + "?mode=ro"
@@ -416,11 +400,17 @@ def ledger_contents(root):
         names = db.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
         ).fetchall()
-        rows = {
-            name: sorted(map(repr, db.execute(f'SELECT * FROM "{name}"')))
-            for (name,) in names
-            if name not in skipped
-        }
+        rows = {}
+        for (name,) in names:
+            columns = ",".join(
+                f'"{row[1]}"'
+                for row in db.execute(f'PRAGMA table_xinfo("{name}")')
+                if row[1] != without
+            )
+            if name not in skipped:
+                rows[name] = sorted(
+                    map(repr, db.execute(f'SELECT {columns} FROM "{name}"'))
+                )
     receipts = {
         path.relative_to(root).as_posix(): path.read_bytes()
         for path in (root / "Bills").rglob("*")
@@ -435,6 +425,7 @@ class UpdateScenario(unittest.TestCase):
 
     kind = None  # The application clone: plain git, or jj colocated with git.
     remote = "sqlite"
+    schema = f"schema {SQLITE_SCHEMA_VERSION}"
     service = None
     shell_ledger = True
 
@@ -471,6 +462,10 @@ class UpdateScenario(unittest.TestCase):
             )
         install(cls.clone)
         environ["FAKE_SERVICE_LOG"] = str(state["fake_log"])
+        # The ledger commands use the clone's own core, as an installation's do.
+        environ["LEDGER_PYTHON"] = str(
+            cls.clone / "review-dashboard/server/.venv/bin/python"
+        )
         if cls.service:
             (cls.clone / "local.json").write_text(
                 json.dumps({"service": dict([cls.service])})
@@ -491,7 +486,7 @@ class UpdateScenario(unittest.TestCase):
         installed = run(
             ["make", "--no-print-directory", "install"],
             cls.clone,
-            dict(environ, CORE_WHEEL=state["wheels"][INSTALLED]),
+            dict(environ, CORE_WHEEL=state["wheels"][cls.remote, INSTALLED]),
         )
         if f"Installed Rust core {INSTALLED}" not in installed:
             raise AssertionError(installed)
@@ -519,15 +514,19 @@ class UpdateScenario(unittest.TestCase):
         )
 
     @classmethod
+    def ledger_identity(cls):
+        return sqlite_identity(cls.ledger, standalone=True, any_schema=True)
+
+    @classmethod
     def record_ledger(cls):
         """What the ledger holds before any update."""
-        cls.identity = sqlite_identity(cls.ledger)
+        cls.identity = cls.ledger_identity()
         cls.checkpoint = f"{cls.identity[1]}-{cls.identity[2]:020}"
         cls.contents = ledger_contents(cls.ledger)
 
     def assert_ledger_unchanged(self):
         """The same saves, rows and receipts, with no fence or checkpoint left behind."""
-        self.assertEqual(sqlite_identity(self.ledger)[::2], self.identity[::2])
+        self.assertEqual(self.ledger_identity()[::2], self.identity[::2])
         self.assertEqual(ledger_contents(self.ledger), self.contents)
         self.assertFalse((self.ledger / ".format3/update").exists())
         self.assertEqual(list(self.ledger.glob("drafts/.release-checkpoint-*")), [])
@@ -538,7 +537,7 @@ class UpdateScenario(unittest.TestCase):
         command = ["make", "--no-print-directory", "update"] + (
             ["ARGS=" + " ".join(arguments)] if arguments else []
         )
-        environ = dict(self.environ, CORE_WHEEL=state["wheels"][wheel])
+        environ = dict(self.environ, CORE_WHEEL=state["wheels"][self.remote, wheel])
         if not self.shell_ledger:
             environ.pop("LEDGER_DIR", None)
         try:
@@ -667,12 +666,12 @@ class UpdateScenario(unittest.TestCase):
         # Only the rollback restarts the service: the release failed before its restart.
         self.assertEqual(len(self.restarts()), 1, self.service_calls())
 
-    def assert_updated(self, output, *, prompt, ledger_format):
+    def assert_updated(self, output, *, prompt):
         self.assertEqual(
             f"Update AgentExpense {INSTALLED} to {NEXT}? [y/N]" in output, prompt
         )
         self.assertIn(
-            f"AgentExpense updated from {INSTALLED} to {NEXT}. Ledger format {ledger_format}. The server was restarted.",
+            f"AgentExpense updated from {INSTALLED} to {NEXT}. The server was restarted.",
             output,
         )
         self.assertIn(f"Ledger checkpoint: {self.checkpoint}", output)
@@ -696,7 +695,7 @@ class UpdateScenario(unittest.TestCase):
         self.assert_rolled_back(output, "Checking the installation")
         self.assert_ledger_unchanged()
         # Every restore gives the database a new incarnation.
-        self.assertNotEqual(sqlite_identity(self.ledger), self.identity)
+        self.assertNotEqual(self.ledger_identity(), self.identity)
         self.assert_stopped_before_its_restart()
         type(self).record_ledger()
 
@@ -715,10 +714,12 @@ class UpdateScenario(unittest.TestCase):
             *arguments, answer="y\n" if prompt else None, wheel=NEXT
         )
         self.assertEqual(code, 0, update_output_excerpt(output))
-        self.assert_updated(output, prompt=prompt, ledger_format=3)
-        self.assertIn("PASS · Ledger already uses format 3", output)
+        self.assert_updated(output, prompt=prompt)
+        self.assertIn(
+            f"PASS · The ledger's database is current ({self.schema})", output
+        )
         self.assert_ledger_unchanged()
-        self.assertEqual(sqlite_identity(self.ledger), self.identity)
+        self.assertEqual(self.ledger_identity(), self.identity)
         self.assert_stopped_before_its_restart()
         doctor = self.make("doctor")
         self.assertEqual(doctor.returncode, 0, doctor.stdout)
@@ -727,9 +728,7 @@ class UpdateScenario(unittest.TestCase):
             doctor.stdout,
         )
         path = re.escape(str(self.ledger.resolve()))
-        self.assertRegex(
-            doctor.stdout, rf"(?m)^Ledger +ok +format 3 at {path}, SQLite store$"
-        )
+        self.assertRegex(doctor.stdout, rf"(?m)^Ledger +ok +SQLite ledger at {path}$")
 
 
 class GitCloneUpdate(UpdateScenario):
@@ -817,69 +816,35 @@ class JjCloneUpdate(UpdateScenario):
         self.check_update(prompt=False)
 
 
-class MigrationUpdate(UpdateScenario):
-    """Releases that raise the format of a readable format 2 ledger in a jj repository."""
+class SchemaUpdate(UpdateScenario):
+    """A release that changes the database's schema, and one after it that fails."""
 
     kind = "git"
-    remote = "format 2"
+    remote = "schema"
+    schema = f"schema {NEXT_SCHEMA}, from {SQLITE_SCHEMA_VERSION}"
     service = ("systemd", "agentexpense-test.service")
 
-    @classmethod
-    def make_ledger(cls, environ):
-        environ["EXPENSES_CORE"] = "0"  # The core reads only the current format.
-        copy_asha(cls.clone, cls.ledger)
-        (cls.ledger / ".gitignore").write_text(
-            "/drafts/\n/.lock\n/expense_ledger.ledger\n"
-        )
-        run(
-            ["jj", "git", "init", "--colocate", str(cls.ledger)],
-            cls.ledger.parent,
-            environ,
-        )
-        run(["jj", "commit", "-m", "Fictional ledger baseline"], cls.ledger, environ)
-        run(["jj", "bookmark", "set", "main", "-r", "@-"], cls.ledger, environ)
-
-    @classmethod
-    def ledger_log(cls, template):
-        command = ["jj", "log", "-r", "@-", "--no-graph", "-T", template]
-        return run(command, cls.ledger, cls.environ)
-
-    @classmethod
-    def record_ledger(cls):
-        cls.checkpoint = cls.ledger_log("commit_id")
-
     def assert_ledger_unchanged(self):
-        self.assertEqual(self.ledger_log("commit_id"), self.checkpoint)
-        self.assertTrue(self.clean(self.ledger))
-        self.assertEqual(self.manifest()["format"], CURRENT_FORMAT)
-        self.assertNotIn("testField", self.manifest())
+        with closing(sqlite3.connect(self.ledger / "ledger.sqlite3")) as db:
+            self.stored = db.execute("PRAGMA user_version").fetchone()[0]
+        if self.stored == NEXT_SCHEMA:  # Only the step's own column is new.
+            rows, receipts = ledger_contents(self.ledger, without="app_version")
+            self.assertEqual((rows, receipts), self.contents)
+        else:
+            super().assert_ledger_unchanged()
 
-    def manifest(self):
-        return json.loads((self.ledger / "ledger.json").read_text())
+    def test_1_a_failure_after_the_step_brings_the_old_schema_back(self):
+        self.check_damaged_ledger_rolls_back()
+        self.assertEqual(self.stored, SQLITE_SCHEMA_VERSION)
 
-    def test_1_failure_after_migration_rolls_back(self):
-        code, output = self.update("--yes")
-        self.assertEqual(code, 2, update_output_excerpt(output))
-        # The failure came after the ledger migration had been committed.
-        self.assertIn(f"Upgraded ledger to format {NEXT_FORMAT}.", output)
-        self.assertIn("Injected failure: this test release must roll back.", output)
-        self.assert_rolled_back(output, "Checking the installation")
-        self.assert_ledger_unchanged()
-        self.assertTrue((self.ledger / "expense_ledger.ledger").is_file())
-
-    def test_2_update_migrates_the_ledger(self):
-        code, output = self.update("--yes", "--to", f"v{NEXT}", wheel=NEXT)
-        self.assertEqual(code, 0, update_output_excerpt(output))
-        self.assert_updated(output, prompt=False, ledger_format=NEXT_FORMAT)
-        self.assertIn("scripts/ledger/check_store.py", output)
-        self.assertTrue((self.dist / "data/dashboard.json.gz").is_file())
-        self.assertEqual(self.manifest()["format"], NEXT_FORMAT)
-        self.assertIs(self.manifest()["testField"], True)
-        self.assertTrue(self.clean(self.ledger))
-        self.assertEqual(
-            self.ledger_log("description").strip(),
-            f"Upgrade ledger format {CURRENT_FORMAT} → {NEXT_FORMAT} (app v{NEXT})",
-        )
+    def test_2_update_changes_the_schema(self):
+        self.check_update(prompt=False)
+        self.assertEqual(self.stored, NEXT_SCHEMA)
+        with closing(sqlite3.connect(self.ledger / "ledger.sqlite3")) as db:
+            self.assertEqual(
+                db.execute("SELECT DISTINCT app_version FROM changes").fetchall(),
+                [("before",)],
+            )
 
 
 class LedgerlessUpdate(UpdateScenario):
@@ -903,7 +868,7 @@ class LedgerlessUpdate(UpdateScenario):
         self.assertEqual(code, 0, update_output_excerpt(output))
         self.assertIn("WARNING: No ledger selected", output)
         self.assertNotIn("Ledger checkpoint:", output)
-        self.assertNotIn("scripts/ledger/check_store.py", output)
+        self.assertNotIn("second_check.py", output)
         self.assertFalse((self.dist / "data").exists())
         self.assert_frontend_version(NEXT)
 

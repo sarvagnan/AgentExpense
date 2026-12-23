@@ -28,7 +28,7 @@ Start with [SETUP.md](../SETUP.md) to set up a ledger with a coding agent, and t
 | [AGENTS.md](../AGENTS.md) | Instructions for agents changing the application |
 | [ROADMAP.md](ROADMAP.md) | Phases and their status |
 | [Tasks outside the web client](WEB-CLIENT-GAPS.md) | What still needs a command or file edit, who needs access and where web controls could go |
-| [Ledger migrations](../migrations/README.md) | Ledger format upgrades, rehearsal and rollback |
+| [Ledger upgrades](../migrations/README.md) | Database schema steps, and converting an older ledger of JSON files |
 | [Dashboard](../review-dashboard/README.md) and [server](../review-dashboard/server/README.md) | Data builds, routes, the API, queue and adapters |
 | [Weekly review](../review-dashboard/server/WEEKLY-REVIEW.md) | Schedule and run reviews, read reports and act on findings |
 | [Card statement layout](../scripts/statements/README.md) | The fictional example card statement and its reader |

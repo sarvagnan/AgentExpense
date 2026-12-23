@@ -18,7 +18,6 @@ from test_store_parity import APPLICATION, FIXTURES, rust_module
 sys.path.append(str(APPLICATION / "review-dashboard/server/tests"))
 
 import format3_store
-from format3_candidate import find_hledger
 from format3_store import connect, pinned_export
 from settings import Settings
 from sqlite_ledger import build
@@ -38,21 +37,6 @@ STATEMENT_POINTS = (
     "receipt",
     "committed",
 )
-
-
-def require_tools(case):
-    """hledger checks a converted ledger and jj holds its history. CI's Linux job
-    installs both and sets AGENTEXPENSE_REQUIRE_TOOLS=1; elsewhere a missing tool
-    skips the test instead of failing it."""
-    missing = [
-        name
-        for name, found in (("hledger", find_hledger()), ("jj", shutil.which("jj")))
-        if not found
-    ]
-    if missing:
-        if os.environ.get("AGENTEXPENSE_REQUIRE_TOOLS") == "1":
-            case.fail("Missing required tools: " + ", ".join(missing))
-        case.skipTest("Needs " + ", ".join(missing))
 
 
 class Compatibility(format3_store.Compatibility):

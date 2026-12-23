@@ -39,7 +39,7 @@ make doctor
 ```
 
 It checks the system `python3` (3.11 or newer), the server's pinned Python environment,
-fnm and the pinned Node, npm, uv, optional hledger 1.25 or later, jj or git,
+fnm and the pinned Node, npm, uv, optional hledger 1.25 or later, git,
 installed packages, the selected ledger and the agent adapter. It runs offline
 and prints a fix for each problem. It exits non-zero only for blocking problems (FAIL).
 Typical fixes, with the person's agreement since they download:
@@ -55,14 +55,14 @@ if needed during installation. On a release checkout it also installs the
 verified Rust wheel for macOS arm64 or Linux x86_64. See [release wheels](docs/CORE.md#release-wheels)
 for the local wheel option. A new ledger keeps its data in SQLite and needs that
 wheel, or `make core` in a development checkout. Install missing tools (system Python,
-uv, and hledger if they want it) with the person's usual package manager. Jujutsu (jj)
-is needed only to convert an older ledger that still keeps JSON files (format 2). hledger is
+uv, and hledger if they want it) with the person's usual package manager. An
+older ledger that still keeps JSON files must first be
+[converted with AgentExpense 0.3.17](migrations/README.md#an-older-ledger-of-json-files). hledger is
 optional: AgentExpense's own JSON strict check guards every save, and the app works
 fully without it. Without hledger only two things are missing: the hledger reports (`hledger -f expense_ledger.ledger …`) and the
 second check, which re-checks each save with hledger in the background and opens a
 Ledger check item in Queue if hledger disagrees. Ledger upgrades (`make upgrade-ledger`,
-so `make update`) also work without it: they skip hledger's own check and report
-comparison and keep every other check. `make doctor` warns, but doesn't fail,
+so `make update`) also work without it: they skip only hledger's own check. `make doctor` warns, but doesn't fail,
 when it isn't installed. Run `make doctor` again until it ends with `Ready.` Before
 setup, the Ledger row says no ledger is selected; that is expected.
 

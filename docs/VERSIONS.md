@@ -6,7 +6,8 @@ means and what a change to it asks of you.
 | What | Where it is declared | Current |
 | --- | --- | --- |
 | Application | `VERSION` | see the file |
-| Ledger format | `ledger.json` `format` in each ledger | 2 |
+| Ledger format | `ledger.json` `format` in each ledger | 3 (SQLite); exports and hand edits hold format 2 files |
+| Database schema | `user_version` in each ledger's `ledger.sqlite3` | 3 |
 | Statement reader interface | `INTERFACE` in each reader module | 1 |
 | Agent adapter interface | `Description.interface_version` | 1 |
 | Audit lines | `version` on each line of `data/additions/<year>.jsonl` | 1 |
@@ -32,12 +33,12 @@ What a release number promises:
 
 - **Patch** (`0.1.0` → `0.1.1`): fixes only. Same ledger format, interfaces and
   settings. Updating needs no ledger step.
-- **Minor** (`0.1.x` → `0.2.0`): new features. It may raise the ledger format (the
-  update runs the migration for you) or add optional settings, audit fields and
+- **Minor** (`0.1.x` → `0.2.0`): new features. It may raise the database schema (the
+  update brings the ledger to it for you) or add optional settings, audit fields and
   interface features. Anything that worked keeps working, except where the Upgrade
   notes say otherwise while the version is below 1.0.
 - **Major** (`1.x` → `2.0`): may remove things: an old reader or adapter interface,
-  a setting, or support for upgrading from a very old ledger format. The Upgrade
+  a setting, or support for upgrading from a very old database schema. The Upgrade
   notes say what to change first.
 
 Before 1.0 a minor release may also contain a breaking change; its Upgrade notes
@@ -46,31 +47,30 @@ then say so and give the steps.
 ## Ledger format
 
 Optional manifest keys go forward only: an older build with a closed schema
-can reject a new optional key even when the ledger format is unchanged. Downgrade
-the application together with its ledger checkpoint; removing the key is not a
-migration and must never reset an audit boundary.
+can reject a new optional key even when the ledger format is unchanged. Restore a
+snapshot from before the change to go back; removing the key is not enough.
 
-Each application version reads exactly one ledger format and carries migrations
-from every older one. A ledger without `ledger.json` is format 0. Every entry point
-reads `ledger.json` first:
+A ledger is one SQLite database (format 3). Each application version reads exactly one
+database schema and carries the steps from every schema since 0.3. Opening a ledger checks
+both:
 
-- an **older** format stops with "run `make upgrade-ledger`";
-- a **newer** format stops and asks for a newer AgentExpense.
+- an **older schema** stops with "run make upgrade-ledger";
+- a **newer** schema stops and asks for a newer AgentExpense;
+- a ledger of **JSON files** (formats 0 to 2) stops with "Convert it with AgentExpense
+  0.3.17 first". 0.3.17 is the last release that converts one.
+  [migrations/README.md](../migrations/README.md#an-older-ledger-of-json-files) gives
+  the steps.
 
-`make upgrade-ledger` takes the ledger lock, requires a clean working copy,
-records a checkpoint commit, runs each migration in turn, verifies the result and
-compares the journal, hledger reports and dashboard data with the checkpoint. It
-commits "Upgrade ledger format k → k+1 (app vX.Y.Z)". Going back means the previous
-application version together with the checkpoint commit. See
-[migrations/README.md](../migrations/README.md).
+`make upgrade-ledger` needs a stopped server. It builds and checks a new database beside
+the old one and then replaces it, so a failure changes nothing. Going back
+means the previous application version together with a snapshot from before the upgrade;
+`make update` makes one and restores it when an update fails.
 
 The typed documents ([STORE.md](STORE.md)) are strict: every document holds
 every key, and an unknown key is an error. Existing data would fail a new or renamed
-store field, so such a field gets a new format number and a migration, as does
-any change that rewrites stored data. Ledger extensions ([EXTENSIONS.md](EXTENSIONS.md))
-change without a format number: `make extension-update NAME=…` brings the entries in
-step. Format 1 could gain optional fields without a new number; `migrations/README.md`
-keeps those additions as history.
+store field, so such a field needs a schema step, as does any change that rewrites stored
+data. Ledger extensions ([EXTENSIONS.md](EXTENSIONS.md)) change without one:
+`make extension-update NAME=…` brings the entries in step.
 
 ## Statement readers
 
@@ -113,25 +113,17 @@ Exported Review files carry `reviewVersion` 2. Import accepts that version.
 | uv | a recent release that can provide the pinned Python or use an installed interpreter | Runs the server environment from `uv.lock`. `make doctor` warns when uv offers no stable download and the pinned interpreter is absent. |
 | `jpegtran`, `oxipng` | optional | Compress JPEG and PNG receipts, respectively. Missing tools leave receipts of that format uncompressed. |
 | hledger | 1.25 or newer, optional | The second check and the hledger reports; see below. |
-| jj or git | jj 0.47.1+, or git | Only to convert an older JSON ledger and its history with `make upgrade-ledger`. |
+| git | any recent release | `make update` fetches releases with it. |
 
 **hledger 1.25.** hledger is optional: the JSON strict check is the gate, and without
-hledger only the hledger reports, the background second check and, during a ledger upgrade,
-hledger's own check and report comparison are missing (the upgrade's other checks still run). When it is
+hledger only the hledger reports, the background second check and hledger's check of a
+restored or upgraded ledger are missing. When it is
 installed, the app writes a journal with `account` and `commodity`
 declarations, quoted commodity names, total costs (`@@`), balance assertions and
 periodic `~` rules, then runs `hledger check -s ordereddates` (strict checks of
 declared accounts and commodities, plus date order) and `--forecast=START..END`.
-The migration comparison reads `print`, `register`, `balance --flat` and
-`balance --flat -B`. hledger's manual gives 1.25 as the release from which signed
-costs, which `-B` totals depend on, behave as they do now; every other feature above
+hledger's manual gives 1.25 as the release from which signed
+costs, which at-cost (`-B`) totals depend on, behave as they do now; every other feature above
 is older. So 1.25 is the minimum. The test suites run only on the hledger installed
 where they run, so versions between 1.25 and that one are expected to work but are
 not exercised. Raise this minimum when the app starts to use a newer feature.
-
-
-Jujutsu 0.47.1 is the minimum supported version for audit templates (`json`,
-`stringify`, `Commit.diff().files()`, and git patch formatting). It is the tested
-floor, rather than a claim that all these features first appeared in that release.
-`make doctor` checks this offline and refuses older installed versions. History
-checks emit one batched log over main; no remote repository is contacted.

@@ -252,9 +252,7 @@ class Format3UpdateTests(unittest.TestCase):
             checkout=checkout,
             restore=lambda previous: checkout(previous["commit"]),
         )
-        ledger = SimpleNamespace(
-            sqlite=True, root=root, commit=revision, format=lambda: 3
-        )
+        ledger = SimpleNamespace(root=root, commit=revision)
 
         def run(command, **options):
             nonlocal state
@@ -413,6 +411,13 @@ class Format3UpdateTests(unittest.TestCase):
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_refuses_a_ledger_of_json_files(self):
+        root = APPLICATION / "fixtures/ledgers/asha"
+        with self.assertRaisesRegex(
+            update.Refusal, "Convert it with AgentExpense 0.3.17 first"
+        ):
+            update.Ledger(root)
+
     def test_refuses_a_shell_ledger_different_from_the_service_ledger(self):
         with tempfile.TemporaryDirectory() as folder:
             ledger = Path(folder) / "shell"

@@ -6,8 +6,8 @@ line and receipt. A stopped save leaves either the old revision or the new one, 
 startup has no files to repair; it completes Queue items from the receipts it finds.
 
 The server reads and saves only SQLite ledgers (format 3). It refuses to start on an
-older JSON ledger and names the command that converts it:
-`make upgrade-ledger ARGS="--to 3"` (see `migrations/README.md`).
+older JSON ledger and says to convert it with AgentExpense 0.3.17 first
+(see `migrations/README.md`).
 
 Raw edits to the store's files or its audit log bypass these checks. Use
 `make hand-edit` and `make commit` for changes by hand.
@@ -34,7 +34,7 @@ and a build publishes only while its revision is still wanted).
   The first such reader, including the background hledger check, builds the export on demand.
 - **Replays.** The intake `key` is stored as the receipt's request hash. `session.prior(op, key)`
   returns the saved result or refuses another request with the same operation ID; it also
-  matches receipts imported at activation. Rust rechecks only native receipts. After any error
+  matches receipts imported by the conversion to SQLite. Rust rechecks only native receipts. After any error
   the seam looks the receipt up again: a receipt means the save committed.
 - **Busy evidence.** The evidence guard waits up to 10 seconds with the GIL released, so an
   export holding it can finish; a longer wait raises `StoreBusy` (a `LedgerBusy`), and the
@@ -46,7 +46,7 @@ and a build publishes only while its revision is still wanted).
   and choices, Delete, Restore, permanent removal, Queue discard and restore,
   recurring rule changes, unpaid bills, card and bank statement Apply, Review decisions,
   Keep as is, owner messages and Retry, reviewer replies, weekly review batches and finishes,
-  missing-actor attributions (with the diff and evidence the recovery copy had), Ledger check
+  missing-actor attributions (without a diff), Ledger check
   fixes, and reviewer suggestions applied through Edit or rules.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
@@ -79,7 +79,7 @@ and a build publishes only while its revision is still wanted).
 - **Outside the dashboard.** The price job saves through the seam (`setup` prices plan, keyed by
   its download) and adds no audit line; the server's tick publishes it. `make verify-data` runs the store's
   `validate()` and then the full JSON checks and hledger on a leased export, never the frozen
-  root files; `make ledger` writes no root journal, because each export carries one, and
+  root files; each export carries its journal, and
   `make private-checks` runs the ledger's checks on a leased export (shared, with evidence
   linked to the live files, so checks must not write). Hand changes go through `make hand-edit` and
   `make commit` (below). Backups and sync use snapshots
@@ -87,9 +87,10 @@ and a build publishes only while its revision is still wanted).
   store writes with SQLite's backup API (docs/deploy/snapshots.md). The sync snapshot takes
   the ledger lock without waiting and tries again later when a save holds it: the backup's
   pins would otherwise make a planned save stale.
-- **Frozen files.** After activation `store.read_json`, `store.read_bytes` and `audit.records`
+- **Frozen files.** `store.read_json`, `store.read_bytes` and `audit.records`
   refuse `ledger.json`, `data/` (except Trash files) and `extensions/` under the root, also
-  through a symbolic link, and history reads never use the frozen repository. Exports under `.format3/exports/` read normally. In format 3 test mode
+  through a symbolic link. A converted ledger may still hold its old JSON files and jj or git
+  history there; nothing reads them. Exports under `.format3/exports/` read normally. In format 3 test mode
   the harness also makes those root files unreadable outside `checkpoint()` seeding.
 - **File an older export on format 3.** If entries cite a CSV, XLS or XLSX
   by filename and the original is in the ledger root, select that file explicitly.

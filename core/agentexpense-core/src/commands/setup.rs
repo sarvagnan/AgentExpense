@@ -54,7 +54,6 @@ pub enum Command {
         year: u32,
         version: String,
     },
-    Format,
     Extension {
         name: String,
         listed: Vec<String>,
@@ -70,10 +69,6 @@ pub enum Command {
         fetched: Vec<Price>,
         scheduled: bool,
     },
-    CommitStaged {
-        message: String,
-        paths_changed: Vec<Value>,
-    },
     MatchPayment {
         documents: Map<String, Value>,
         description: String,
@@ -84,14 +79,6 @@ pub enum Command {
         documents: Map<String, Value>,
         result: Map<String, Value>,
         audit_note: Option<String>,
-    },
-    ChangeAudit {
-        message: String,
-        change_id: String,
-        paths_changed: Vec<Value>,
-        entries: ItemVersions,
-        rules: ItemVersions,
-        note: Option<String>,
     },
 }
 
@@ -231,26 +218,6 @@ pub(super) fn plan(
             ));
             return Ok(plan);
         }
-        Command::Format => {
-            let mut documents = std::mem::take(&mut snapshot.documents);
-            for (path, value) in &mut documents {
-                if let Some(rows) = value.as_array_mut() {
-                    let key = if expense_path(path) {
-                        "date"
-                    } else if path == STATEMENTS {
-                        "end"
-                    } else {
-                        continue;
-                    };
-                    if rows.iter().any(|row| !row[key].is_string()) {
-                        return Err(missing_facts());
-                    }
-                    sort(rows, key);
-                }
-            }
-            let count = documents.len();
-            (documents, json!(count))
-        }
         Command::Extension {
             name,
             listed,
@@ -278,20 +245,11 @@ pub(super) fn plan(
                     merge_prices(&identity, header, previous, current, fetched)
             {
                 plan.text_files.insert(PRICES.into(), text);
-                // An object: a format 3 receipt holds one. Format 2 reads it as true.
                 plan.receipt.result = json!({ "latest": latest });
                 if scheduled {
                     plan.message = Some(format!("Add fund prices through {latest}"));
                 }
             }
-            return Ok(plan);
-        }
-        Command::CommitStaged {
-            message,
-            paths_changed,
-        } => {
-            let mut plan = output(snapshot, context, Map::new(), json!(paths_changed));
-            plan.message = Some(message);
             return Ok(plan);
         }
         Command::MatchPayment {
@@ -349,18 +307,9 @@ pub(super) fn plan(
                     "operation_id":context.operation_id,"note":item.note,
                 })
             });
-            let mut plan = self::plan(
-                Command::ChangeAudit {
-                    message: description,
-                    change_id: String::new(),
-                    paths_changed,
-                    entries,
-                    rules,
-                    note: (schedules == 2).then(|| "Combined recurring payment".into()),
-                },
-                snapshot,
-                context,
-            )?;
+            let note = (schedules == 2).then(|| "Combined recurring payment".into());
+            let changes = (paths_changed, entries, rules);
+            let mut plan = audited(snapshot, context, description, changes, note);
             plan.audit.extend(close);
             plan.documents = documents;
             plan.receipt.result = result;
@@ -373,56 +322,50 @@ pub(super) fn plan(
             audit_note,
         } => {
             let (paths_changed, entries, rules) = settings_facts(&snapshot.documents, &documents)?;
-            let mut plan = self::plan(
-                Command::ChangeAudit {
-                    message: format!("{description}\n\nDraft: {}", context.operation_id),
-                    change_id: String::new(),
-                    paths_changed,
-                    entries,
-                    rules,
-                    note: Some(audit_note.unwrap_or_else(|| "Settings via dashboard".into())),
-                },
-                snapshot,
-                context,
-            )?;
+            let message = format!("{description}\n\nDraft: {}", context.operation_id);
+            let note = audit_note.unwrap_or_else(|| "Settings via dashboard".into());
+            let changes = (paths_changed, entries, rules);
+            let mut plan = audited(snapshot, context, message, changes, Some(note));
             plan.documents = documents;
             plan.receipt.result = Value::Object(result);
             return Ok(plan);
         }
-        Command::ChangeAudit {
-            message,
-            change_id,
-            paths_changed,
-            entries,
-            rules,
-            note,
-        } => {
-            let mut audit = context.audit_row("change");
-            audit.extend([
-                ("actor".into(), json!(context.actor)),
-                ("message".into(), json!(message)),
-                ("change_id".into(), json!(change_id)),
-                ("commit".into(), Value::Null),
-                (
-                    "entries".into(),
-                    item_changes(entries, ["added", "changed", "removed"]),
-                ),
-                (
-                    "rules".into(),
-                    item_changes(rules, ["made", "edited", "removed"]),
-                ),
-                ("paths".into(), json!(paths_changed)),
-            ]);
-            if let Some(note) = note {
-                audit.insert("note".into(), json!(note));
-            }
-            let mut plan = output(snapshot, context, Map::new(), Value::Null);
-            plan.message = Some(message);
-            plan.audit.push(Value::Object(audit));
-            return Ok(plan);
-        }
     };
     Ok(output(snapshot, context, documents, result))
+}
+
+/// A plan whose only audit line records the changed documents, entries and rules.
+fn audited(
+    snapshot: Snapshot,
+    context: Context,
+    message: String,
+    (paths, entries, rules): (Vec<Value>, ItemVersions, ItemVersions),
+    note: Option<String>,
+) -> Plan {
+    let mut audit = context.audit_row("change");
+    audit.extend([
+        ("actor".into(), json!(context.actor)),
+        ("message".into(), json!(message)),
+        // The store replaces these two with the change's number.
+        ("change_id".into(), json!("")),
+        ("commit".into(), Value::Null),
+        (
+            "entries".into(),
+            item_changes(entries, ["added", "changed", "removed"]),
+        ),
+        (
+            "rules".into(),
+            item_changes(rules, ["made", "edited", "removed"]),
+        ),
+        ("paths".into(), json!(paths)),
+    ]);
+    if let Some(note) = note {
+        audit.insert("note".into(), json!(note));
+    }
+    let mut plan = output(snapshot, context, Map::new(), Value::Null);
+    plan.message = Some(message);
+    plan.audit.push(Value::Object(audit));
+    plan
 }
 
 fn settings_facts(

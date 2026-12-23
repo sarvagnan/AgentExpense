@@ -1,4 +1,4 @@
-"""Shared host callbacks and selection of the activated SQLite adapter."""
+"""Shared host callbacks, file writes and the connection to a ledger's SQLite store."""
 
 from collections import OrderedDict
 from contextlib import ExitStack, contextmanager, suppress
@@ -13,7 +13,7 @@ import shutil
 import stat
 import threading
 
-from ledger_manifest import ACTIVATION, SQLITE_DATABASE, read_manifest, sqlite_identity
+from ledger_manifest import ACTIVATION, SQLITE_DATABASE, sqlite_identity
 from ledger_lock import acquire_flock, LedgerLockTimeout
 from ledger_writer import evidence_progress
 from project_paths import APPLICATION_ROOT
@@ -22,6 +22,38 @@ from project_paths import APPLICATION_ROOT
 GENERATION = re.compile(r"[0-9a-f-]{36}-[0-9]{20}")
 PROJECTION_COMPLETE_MARKER = ".projection-complete"
 NO_EVIDENCE_MARKER = ".no-evidence"
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sync_tree(path):
+    for current, _, files in os.walk(path, topdown=False):
+        for name in files:
+            file = Path(current) / name
+            if not file.is_symlink():
+                sync(file)
+        sync(Path(current))
+
+
+def atomic_write(path, data):
+    temporary = path.with_name("." + path.name + ".format3-tmp")
+    temporary.unlink(missing_ok=True)
+    with temporary.open("xb") as stream:
+        if path.exists():
+            os.fchmod(stream.fileno(), stat.S_IMODE(path.stat().st_mode))
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+    sync(path.parent)
+
+
 _VERIFIED_PROJECTIONS_LOCK = threading.Lock()
 _VERIFIED_PROJECTIONS: OrderedDict[
     Path,
@@ -229,12 +261,13 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
 
 
 EVIDENCE = ("Bills/", "data/trash-files/")
+ACCOUNTS, SETTINGS = "data/accounts.json", "data/recurring-settings.json"
 STORE = {
     "ledger.json",
-    "data/accounts.json",
+    ACCOUNTS,
     "data/forecast.json",
     "data/card-statements.json",
-    "data/recurring-settings.json",
+    SETTINGS,
     "data/trash.json",
 }
 FUEL, PRICES, PRICE_OPTIONS = (
@@ -317,13 +350,8 @@ def audit_validator():
 
 def connect(root, *, maintenance=False, callbacks=None):
     root = Path(root)
-    preparing = (
-        maintenance
-        and (root / ACTIVATION / "pending").is_file()
-        and read_manifest(root, check_format=False)["format"] == 2
-    )
-    if not preparing and sqlite_identity(root, maintenance=maintenance) is None:
-        raise ValueError("Expected an activated SQLite ledger")
+    if sqlite_identity(root, maintenance=maintenance) is None:
+        raise ValueError("Expected a SQLite ledger")
     try:
         from agentexpense_core import SqliteCandidate
     except ImportError as exc:
@@ -408,14 +436,14 @@ def pinned_export(root, requested=None, *, maintenance=False):
     output = root / ACTIVATION / "exports"
     # Fail before opening the publication lock on an inactive or fenced ledger.
     if not revision(root, maintenance=maintenance):
-        raise ValueError("Expected an activated SQLite ledger")
+        raise ValueError("Expected a SQLite ledger")
     if requested is not None and not GENERATION.fullmatch(requested):
         raise ValueError("invalid_revision")
     with ExitStack() as reader:
         with export_lock(root):
             current = revision(root, maintenance=maintenance)
             if not current:
-                raise ValueError("Expected an activated SQLite ledger")
+                raise ValueError("Expected a SQLite ledger")
             generation = output / (requested or current)
             if not _projection_complete(generation, use_cache=True):
                 if requested is not None and requested != current:
@@ -444,4 +472,4 @@ def pinned_export(root, requested=None, *, maintenance=False):
                         ):
                             prune_exports(output, current)
             except (FileNotFoundError, LedgerLockTimeout):
-                pass  # Switch-back removed the tree, or a later publisher can prune it.
+                pass  # A later publisher can prune it.

@@ -28,4 +28,4 @@ Review decisions and counts come from the server and are shared across devices. 
 
 For card statement parsing or adaptation, read [the example layout and reader](../scripts/statements/README.md). Payment shortcuts are `card` (Rewards card), `savings` (Savings account), `salary` (Salary account), `wallet` (Shopping wallet), `appstore` (App store balance) and `cash`. Both wallet accounts appear as prepaid balances, and bank-funded top-ups appear as Balance top-up.
 
-All data builders require a format-2 `ledger.json`. See [migrations](../migrations/README.md) for older ledgers. `make personas` builds and tests the fictional fixtures. Missing optional fuel and price files produce empty data.
+All data builders read an export of the ledger, with its format 2 `ledger.json`. `make personas` builds and tests the fictional fixtures. Missing optional fuel and price files produce empty data.

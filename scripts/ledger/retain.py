@@ -14,7 +14,6 @@ from settings import Settings
 from drafts import Drafts
 from statements import Statements
 from retention_service import Retention
-from ledger_lock import ledger_lock
 
 
 def main():
@@ -40,17 +39,14 @@ def main():
                 args.op_id or secrets.token_hex(16), json.loads(args.file.read_text())
             )
         elif args.command == "entry":
-            result = service.eligibility(args.id)
+            result = service.committed_status(args.id)
         elif args.command == "sweep":
             service.sweep(force=True)
             result = dict(swept=True)
+        elif args.command == "list":
+            result = service.committed_listing()
         else:
-            with ledger_lock(settings.ledger):
-                result = (
-                    service.listing()
-                    if args.command == "list"
-                    else service.preview(json.loads(args.file.read_text()))
-                )
+            result = service.committed_preview(json.loads(args.file.read_text()))
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, OSError) as exc:
         parser.exit(1, str(exc) + "\n")

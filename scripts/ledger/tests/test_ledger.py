@@ -20,7 +20,6 @@ from check_store import check_card_statements
 from add_entry import add_entry
 from reconcile_statement import reconcile, text_report, validate_rows
 import store_models
-from format1 import POLICY
 
 EXTENSIONS = (
     store_models.LedgerExtension.of(
@@ -28,7 +27,22 @@ EXTENSIONS = (
         True,
         store_models.read_definition(APPLICATION_ROOT / "extensions/fuel.json"),
     ),
-    store_models.LedgerExtension.of("policy", False, POLICY),
+    store_models.LedgerExtension.of(
+        "policy",
+        False,
+        {
+            "name": "policy",
+            "description": "Insurance and other policies paid for several years at once.",
+            "fields": {
+                "term-years": {
+                    "type": "whole-number",
+                    "filled-by": "person",
+                    "description": "The number of years the policy payment covers.",
+                    "journal-tag": "policy-term",
+                }
+            },
+        },
+    ),
 )
 
 

@@ -14,7 +14,7 @@ In the copy, replace:
 - `/path/to/uv` with the output of `command -v uv`;
 - the `PATH` value with a list that includes the project's Node
   (`dirname "$(fnm exec --using=.node-version -- which node)"` from the application
-  root), and the folders holding `hledger`, `jj` and `git`;
+  root), and the folders holding `hledger` and `git`;
 - `/Users/you` with your home folder, for the logs;
 - the access settings, as in [README.md](README.md). The example is local only
   (`EXPENSES_DEV` is `1`) and serves <http://127.0.0.1:8701/expenses/>; for a proxy or a

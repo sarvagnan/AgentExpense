@@ -24,9 +24,6 @@ from setup_ledger import account_changes, opening_changes
 sys.path.insert(0, str(APPLICATION_ROOT / "scripts/setup"))
 from new_ledger import SetupError, check_target, new_documents, write_ledger
 
-sys.path.insert(0, str(APPLICATION_ROOT / "scripts/fixtures"))
-from format2_ledger import write_format2
-
 READERS = {"example-card-pdf", "generic-csv", "generic-sheet"}
 HLEDGER = os.environ.get("HLEDGER_BIN") or "hledger"
 
@@ -38,7 +35,10 @@ class SetupFixture(unittest.TestCase):
         )
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "ledger"
-        write_format2(self.root, "Fictional Owner", "USD", date(2026, 11, 5))
+        documents, _ = new_documents("Fictional Owner", "USD", None, date(2026, 11, 5))
+        for path, value in documents.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            dump(self.root / path, value)
 
     def write(self, changes):
         for path, value in changes.items():

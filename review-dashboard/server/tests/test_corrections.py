@@ -833,26 +833,28 @@ class CorrectionTests(Fixture):
         body["approved_accounts"] = ["Expenses:Learning"]
         self.save(e, body)
         path = self.base / "correction.json"
-        e = entries(self.load())[0]
-        body = self.body(e)
-        body["proposal"]["entry"]["notes"].append("Operator correction")
-        path.write_text(json.dumps(body))
         command = [
             __import__("sys").executable,
             str(Path(__file__).resolve().parents[3] / "scripts/ledger/correct.py"),
             "--root",
             str(self.ledger),
             e["id"],
-            "--file",
-            str(path),
         ]
-        run = subprocess.run(
-            command,
-            text=True,
-            capture_output=True,
-            env={**__import__("os").environ, "LEDGER_DIR": str(self.ledger)},
-        )
-        self.assertEqual(run.returncode, 0, run.stderr)
+
+        def correct(*args):
+            run = subprocess.run(
+                [*command, *args],
+                text=True,
+                capture_output=True,
+                env={**__import__("os").environ, "LEDGER_DIR": str(self.ledger)},
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
+
+        body = correct()
+        body["proposal"]["entry"]["notes"].append("Operator correction")
+        path.write_text(json.dumps(body))
+        correct("--file", str(path))
         self.assertEqual(records(self.view)[-1]["actor"], "user")
 
     def test_http_form_claim_checks_attachments_and_save(self):

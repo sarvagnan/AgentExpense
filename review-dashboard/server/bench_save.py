@@ -148,7 +148,7 @@ class Bench:
         import generate_large
         import sqlite_ledger
 
-        args = ["--dir", str(self.root / "ledger"), "--no-repository"]
+        args = ["--dir", str(self.root / "ledger")]
         if self.entries:
             args += ["--entries", str(self.entries)]
         if self.seed is not None:

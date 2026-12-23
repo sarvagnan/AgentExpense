@@ -1,4 +1,4 @@
-//! W5 audit commands. Format 2 owns the checked append and its recovery journal.
+//! W5 audit commands.
 
 mod actions;
 
@@ -215,9 +215,6 @@ pub struct RecordedChange {
     rules: Value,
     paths: Vec<Value>,
     note: Option<String>,
-    /// Format 3: the review diff and evidence read from the recovery copy; the store keeps them.
-    #[serde(default)]
-    review_capture: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -453,7 +450,7 @@ pub(super) fn plan(
                 Outcome::Discarded => "discarded",
             };
             // The pending record survives retries. Keep its exact fields for
-            // validation and equality checks in the format 2 append service.
+            // validation and equality checks when it is retried.
             let message = format!(
                 "Record dashboard draft outcome: {outcome}\n\nAudit: {}\nDraft: {draft}\nAdded-by: dashboard audit recorder",
                 context.audit_id
@@ -583,9 +580,6 @@ fn record_change(change: RecordedChange) -> Value {
     ]);
     if let Some(note) = change.note {
         row.insert("note".into(), json!(note));
-    }
-    if let Some(capture) = change.review_capture {
-        row.insert("review_capture".into(), capture);
     }
     Value::Object(row)
 }

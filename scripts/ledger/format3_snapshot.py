@@ -15,25 +15,34 @@ import tempfile
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from format3_activation import atomic_write, quiesced, smoke, sync, sync_tree
-from format3_candidate import CandidateError, check_database
-from format3_store import Compatibility, connect
+from format3_store import (
+    Compatibility,
+    atomic_write,
+    connect,
+    pinned_export,
+    sync,
+    sync_tree,
+)
 from ledger_lock import ledger_lock
 from ledger_manifest import (
     ACTIVATION,
     REVIEW_OBJECTS,
+    SQLITE_APPLICATION_ID,
     SQLITE_DATABASE,
+    SQLITE_SCHEMA_VERSION,
+    activated,
     app_version,
     module_settings,
     read_manifest,
     sqlite_identity,
 )
+from second_check import JOURNAL, find_hledger, run_hledger
 
 MANIFEST = "snapshot-manifest.json"
 # Finder adds this wherever a Mac shows a folder; snapshots and restore leave it out.
 FINDER = ".DS_Store"
 INPUTS = ("AGENTS.md", "readers", "checks")
-RECOVERY = ACTIVATION + "/recovery"  # Unchanged after activation; backups only.
+RECOVERY = ACTIVATION + "/recovery"  # An older ledger's JSON files; backups only.
 EVIDENCE = ("Bills", "data/trash-files", REVIEW_OBJECTS)
 DASHBOARD_CHECKPOINT = "dashboard-checkpoint.json"
 SNAPSHOT_NAME = re.compile(r"[0-9a-f-]{36}-[0-9]{20}-[0-9a-f]{16}")
@@ -43,11 +52,58 @@ MIRRORED = "mirrored.json"
 MIRROR = "snapshot"
 
 
+class SnapshotError(ValueError):
+    """Safe to print: it never names private data."""
+
+
+@contextmanager
+def quiesced(root):
+    """Exclude the server's FIFO worker and terminal writers while files are replaced."""
+    drafts = root / "drafts"
+    if drafts.is_symlink():
+        raise SnapshotError("Unsafe drafts directory")
+    drafts.mkdir(exist_ok=True)
+    with (drafts / ".worker.lock").open("a+b") as lease:
+        try:
+            fcntl.flock(lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SnapshotError("Stop the dashboard server first") from None
+        with ledger_lock(root, blocking=False):
+            yield
+
+
+def smoke(root):
+    """Check the store, an export of it and, when hledger is installed, its view of that export."""
+    sqlite_identity(root, maintenance=True)
+    try:
+        store = connect(root, maintenance=True)
+        store.validate()
+        with pinned_export(root, maintenance=True) as generation:
+            hledger = find_hledger()
+            if hledger and not run_hledger(hledger, generation / JOURNAL)[0]:
+                raise SnapshotError("The hledger check of the store failed")
+    except SnapshotError:
+        raise
+    except (ValueError, OSError) as exc:
+        raise SnapshotError("The store and export verification failed") from exc
+    return generation
+
+
+def check_database(db):
+    if (
+        db.execute("PRAGMA application_id").fetchone() != (SQLITE_APPLICATION_ID,)
+        or db.execute("PRAGMA user_version").fetchone() != (SQLITE_SCHEMA_VERSION,)
+        or db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+        or db.execute("PRAGMA foreign_key_check").fetchone() is not None
+    ):
+        raise SnapshotError("The database's integrity or version check failed")
+
+
 def inventory(root):
     files = {}
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
-            raise CandidateError("Snapshot inputs must not contain symbolic links")
+            raise SnapshotError("Snapshot inputs must not contain symbolic links")
         if path.is_file() and path != root / MANIFEST and path.name != FINDER:
             files[path.relative_to(root).as_posix()] = dict(
                 size=path.stat().st_size, sha256=Compatibility.file_sha256(path)
@@ -187,7 +243,7 @@ def mirror(root, folder):
     try:  # Only the last part: a folder on an unmounted volume is refused, not created.
         folder.mkdir(mode=0o700, exist_ok=True)
     except FileNotFoundError:
-        raise CandidateError(
+        raise SnapshotError(
             f"{folder.parent} is missing; is its volume mounted?"
         ) from None
     with staging(folder) as work:
@@ -243,18 +299,18 @@ def mirror(root, folder):
 
 def verify_snapshot(snapshot):
     if not (snapshot / MANIFEST).is_file():
-        raise CandidateError(
+        raise SnapshotError(
             f"{snapshot} has no {MANIFEST}: it is incomplete or still being written"
         )
     expected = json.loads((snapshot / MANIFEST).read_bytes())
     if expected["format"] != 3 or expected["files"] != inventory(snapshot):
-        raise CandidateError("Snapshot manifest or file hashes differ")
+        raise SnapshotError("Snapshot manifest or file hashes differ")
     state = database_state(snapshot / SQLITE_DATABASE)
     if (
         expected["state"] != state
         or read_manifest(snapshot, check_format=False)["id"] != state[0]
     ):
-        raise CandidateError("Snapshot identity differs")
+        raise SnapshotError("Snapshot identity differs")
     with closing(
         sqlite3.connect(
             (snapshot / SQLITE_DATABASE).resolve().as_uri() + "?mode=ro&immutable=1",
@@ -265,7 +321,7 @@ def verify_snapshot(snapshot):
             if expected["files"].get(f"{REVIEW_OBJECTS}/{digest}") != dict(
                 size=size, sha256=digest
             ):
-                raise CandidateError("Snapshot review evidence differs")
+                raise SnapshotError("Snapshot review evidence differs")
     return state
 
 
@@ -275,11 +331,12 @@ def install_snapshot(snapshot, root, *, replacing=False):
     pending = private / "pending"
     if replacing:
         if pending.exists() and pending.read_text() != "restore\n":
-            raise CandidateError("Resolve the pending activation before restoring")
-        if not pending.exists() and not sqlite_identity(root):
-            raise CandidateError("The update checkpoint requires a format 3 ledger")
+            raise SnapshotError("Finish the pending restore first")
+        # A newer release may already have changed the live database's schema.
+        if not pending.exists() and not activated(root):
+            raise SnapshotError("The update checkpoint requires a SQLite ledger")
         if read_manifest(root, check_format=False).get("id") != state[0]:
-            raise CandidateError("The checkpoint belongs to another ledger")
+            raise SnapshotError("The checkpoint belongs to another ledger")
     private.mkdir(mode=0o700, exist_ok=True)
     atomic_write(pending, b"restore\n")
     sync(root)
@@ -296,7 +353,7 @@ def install_snapshot(snapshot, root, *, replacing=False):
             )
         with closing(sqlite3.connect(db_path)) as db:
             if db.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
-                raise CandidateError(
+                raise SnapshotError(
                     "Could not reopen the restored database in WAL mode"
                 )
         sync(db_path)
@@ -304,7 +361,7 @@ def install_snapshot(snapshot, root, *, replacing=False):
             target = root / name
             source = snapshot / name
             if target.is_symlink() or target.parent.is_symlink():
-                raise CandidateError("Unsafe evidence destination")
+                raise SnapshotError("Unsafe evidence destination")
             if target.exists():
                 shutil.rmtree(target)
                 sync(target.parent)
@@ -359,7 +416,7 @@ def main():
         with quiesced(args.root):
             fence = args.root / ACTIVATION / "update"
             if fence.exists():
-                raise CandidateError("Finish the previous format 3 update first")
+                raise SnapshotError("Finish the previous update first")
             atomic_write(fence, b"Creating the release checkpoint\n")
             try:
                 connect(args.root).drain_writer()

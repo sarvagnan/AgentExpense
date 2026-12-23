@@ -36,8 +36,7 @@ from recurring import (
     rule_postings,
     occurrence as calendar_occurrence,
 )
-import format1
-from audit import records
+from audit import older_bill, records
 from ledger_writer import LedgerWriter
 
 
@@ -1515,7 +1514,7 @@ def operate(settings, op_id, body, *, clock=None):
                     for c in prior["rule_changes"]
                     if c["id"] == prior["rule_id"]
                 )
-                bill = format1.bill(prior["bill"])
+                bill = older_bill(prior["bill"])
                 accounts = documents[root / "data/accounts.json"]["accounts"]
                 result.update(
                     outcome="bill",

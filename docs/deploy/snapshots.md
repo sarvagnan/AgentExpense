@@ -3,16 +3,17 @@
 A format 3 ledger keeps its data in `ledger.sqlite3` and its write-ahead log. A
 backup or a folder sync that copies those files while a save runs can copy a
 database caught between two states. The ledger folder also holds `.format3/`
-(exports and the format 2 recovery copy), so syncing the whole folder copies
+(exports, and the JSON copy that a conversion kept), so syncing the whole folder copies
 far more than the ledger itself.
 
 Back up and sync a **snapshot** instead. The store writes it with SQLite's backup
 API, which copies one committed revision even while a save runs. A snapshot is a
 folder with the database, filed evidence (`Bills/`, Trash files and review
-evidence), `AGENTS.md`, `readers/`, `checks/`, the format 2 recovery copy of a
-converted ledger (left out of the sync snapshot) and `snapshot-manifest.json`, which lists the revision it holds and every file's hash.
+evidence), `AGENTS.md`, `readers/`, `checks/`, a converted
+ledger's copy of its old JSON files (left out of the sync snapshot) and `snapshot-manifest.json`, which lists the revision it holds and every file's hash.
 The examples use placeholders such as `/path/to/AgentExpense`; replace every one.
-An older JSON ledger has no snapshots: convert it first (`make upgrade-ledger ARGS="--to 3"`).
+An older ledger of JSON files has no snapshots:
+[convert it with AgentExpense 0.3.17 first](../../migrations/README.md#an-older-ledger-of-json-files).
 
 ## Before a backup
 
@@ -145,8 +146,8 @@ the ledger folder. A failed snapshot is logged once per distinct error and retri
 on maintenance checks after a growing wait (up to an hour).
 
 The sync snapshot holds the database, filed evidence, `AGENTS.md`, `readers/`,
-`checks/` and its manifest, but not the format 2 recovery copy: that copy never
-changes after the switch, and `make snapshot` backups keep it. Files that did not
+`checks/` and its manifest, but not a converted ledger's copy of its old JSON files: that copy never
+changes, and `make snapshot` backups keep it. Files that did not
 change keep their path, size and modification time, so after a save a sync tool
 sends the database, the files that changed and the manifest, never the unchanged
 evidence again. While the snapshot changes, `mirrored.json` and
@@ -185,10 +186,5 @@ uv run --locked --project review-dashboard/server python scripts/ledger/format3_
 
 For the sync snapshot, `--root` is `/path/to/sync/expenses/snapshot`. `restore`
 checks every hash, writes a new ledger folder (it refuses an existing one) and
-opens it with a fresh incarnation. A ledger restored from the sync snapshot has no
-format 2 recovery copy, so it cannot switch back to format 2. Answering **Who made
-this change?** about a change made before the switch still works there, but the
-answer is recorded without the change's diff and evidence, and its audit note says
-so. Restore from a `make snapshot` backup when you need those. See
-[migrations/README.md](../../migrations/README.md) for the format 3 recovery copy
-and switching back.
+opens it with a fresh incarnation. The app never needs a converted ledger's old JSON
+files; restore from a `make snapshot` backup if you want to keep them.

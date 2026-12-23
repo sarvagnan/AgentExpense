@@ -1,4 +1,4 @@
-//! The database of a new, empty ledger. It starts at change 1 with no format 2 history.
+//! The database of a new, empty ledger. It starts at change 1 with no imported history.
 
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;

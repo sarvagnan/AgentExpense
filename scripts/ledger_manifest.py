@@ -12,11 +12,9 @@ CURRENT_FORMAT = 2
 SQLITE_DATABASE = "ledger.sqlite3"
 SQLITE_APPLICATION_ID = 0x41455833
 SQLITE_SCHEMA_VERSION = 3
-# Schema 2 stores are refused, not migrated (docs/STORE.md); the message names the rebuild.
-OLD_SCHEMA = (
-    "This format 3 ledger uses SQLite schema 2 and this release needs schema 3. Activate a fresh "
-    'disposable copy of its format 2 source again: make upgrade-ledger ARGS="--to 3 --disposable"'
-)
+# How an older ledger, still JSON files, reaches this release (docs/VERSIONS.md).
+CONVERT_FIRST = "Convert it with AgentExpense 0.3.17 first (docs/VERSIONS.md)."
+RESTORE_PENDING = "A restore of this ledger did not finish. Run the restore again before opening the ledger."
 ACTIVATION = ".format3"
 REVIEW_OBJECTS = ACTIVATION + "/review-evidence"
 
@@ -25,22 +23,25 @@ class ManifestReadError(ValueError):
     """The live format guard could not read or decode ledger.json."""
 
 
-def incomplete_format_change(pending):
-    try:
-        switching_back = pending.is_file() and pending.read_text().startswith(
-            "switch-back-"
-        )
-    except (OSError, UnicodeDecodeError):
-        switching_back = False
-    if switching_back:
-        return 'SQLite switch-back is incomplete. Resume with make upgrade-ledger ARGS="--to 2 --from-recovery".'
-    return "SQLite activation or restore is incomplete. Resume or roll it back before opening the ledger."
+def other_schema(version):
+    """What to do about a database from another release."""
+    if version > SQLITE_SCHEMA_VERSION:
+        return "This ledger's database is newer than this release; a newer AgentExpense is needed."
+    return (
+        f"The ledger's database has schema {version} and this release needs "
+        f"{SQLITE_SCHEMA_VERSION}; run make upgrade-ledger."
+    )
 
 
 def sqlite_identity(
-    root, *, maintenance=False, standalone=False, transient_manifest=False
+    root,
+    *,
+    maintenance=False,
+    standalone=False,
+    any_schema=False,
+    transient_manifest=False,
 ):
-    """Discover an activated ledger without letting legacy readers open its files."""
+    """The (id, incarnation, change number) of a SQLite ledger; None for a folder of files."""
     from contextlib import closing
     import sqlite3
 
@@ -50,7 +51,7 @@ def sqlite_identity(
     if private.is_symlink() or pending.is_symlink():
         raise ValueError("Invalid SQLite maintenance directory.")
     if pending.exists() and not maintenance:
-        raise ValueError(incomplete_format_change(pending))
+        raise ValueError(RESTORE_PENDING)
     marker = read_manifest(root, check_format=False, transient=transient_manifest)
     database = root / SQLITE_DATABASE
     if marker["format"] != 3:
@@ -81,14 +82,14 @@ def sqlite_identity(
                     db.execute(f"PRAGMA {key}").fetchone()[0]
                     for key in ("application_id", "user_version", "journal_mode")
                 )
-                if header[:2] == (SQLITE_APPLICATION_ID, 2):
-                    raise ValueError(OLD_SCHEMA)
-                if header != (SQLITE_APPLICATION_ID, SQLITE_SCHEMA_VERSION, "wal"):
+                if (header[0], header[2]) != (SQLITE_APPLICATION_ID, "wal"):
                     raise ValueError("Invalid SQLite header")
+                if header[1] != SQLITE_SCHEMA_VERSION and not any_schema:
+                    raise ValueError(other_schema(header[1]))
                 state = db.execute(
                     "SELECT uuid,incarnation,change_number FROM ledger_state "
                     "WHERE singleton=1 AND format=3 AND schema_version=?",
-                    (SQLITE_SCHEMA_VERSION,),
+                    (header[1],),
                 ).fetchone()
         else:
             # SQLite libraries track POSIX locks per process. Use the Rust
@@ -103,28 +104,30 @@ def sqlite_identity(
     except ImportError as exc:
         raise ValueError("Format 3 needs the native store. Run make core.") from exc
     except (OSError, ValueError, sqlite3.Error) as exc:
-        if "SQLite schema 2" in str(exc):
-            raise ValueError(OLD_SCHEMA) from exc
+        if any(
+            text in str(exc)
+            for text in ("run make upgrade-ledger", "a newer AgentExpense is needed")
+        ):
+            raise ValueError(str(exc)) from exc
         raise ValueError(
             "The ledger format marker and SQLite database disagree."
         ) from exc
 
 
-# Format 3 freezes the root copies of the store files at activation. Standard library only:
-# the isolated lookup server imports these too.
+# A ledger converted from JSON keeps frozen root copies of the store files. Standard library
+# only: the isolated lookup server imports these too.
 class FrozenFile(ValueError):
-    """A read of a format 2 file that format 3 keeps in SQLite (frozen at activation)."""
+    """A read of a store file that the ledger keeps in SQLite."""
 
 
 _markers = {}
 
 
 def require_sqlite(root):
-    """Refuse a ledger that is still JSON files: only the upgrade tool changes those."""
+    """Refuse a ledger that is still JSON files."""
     if not sqlite_identity(root):
         raise ValueError(
-            "This ledger still uses the older JSON storage. "
-            'Run make upgrade-ledger ARGS="--to 3", then try again.'
+            "This ledger still uses the older JSON storage. " + CONVERT_FIRST
         )
 
 
@@ -168,14 +171,6 @@ def require_live(path):
                         f"Format 3 keeps {'/'.join(parts)} in SQLite; read the store or an export"
                     )
                 break
-
-
-def require_jj_history(root):
-    """jj history ends at activation: format 3 keeps saves as numbered changes in SQLite."""
-    if activated(root):
-        raise FrozenFile(
-            "Format 3 keeps the save history in SQLite; jj history ends at activation"
-        )
 
 
 def app_version():
@@ -333,11 +328,13 @@ def read_manifest(root=None, *, check_format=True, transient=False, raw=None):
     if check_format:
         pending = root / ACTIVATION / "pending"
         if pending.exists() or (version != 3 and (root / SQLITE_DATABASE).exists()):
-            raise ValueError(incomplete_format_change(pending))
-        if version < CURRENT_FORMAT:
             raise ValueError(
-                f"This ledger uses format {version}; run make upgrade-ledger."
+                RESTORE_PENDING
+                if pending.exists()
+                else "The ledger format marker and SQLite database disagree."
             )
+        if version < CURRENT_FORMAT:
+            raise ValueError(f"This ledger uses format {version}. {CONVERT_FIRST}")
         if version > CURRENT_FORMAT:
             raise ValueError(
                 f"This app reads format {CURRENT_FORMAT}; this ledger uses format {version}; a newer AgentExpense is needed."

@@ -1,18 +1,13 @@
 """Step durations of one save, for the server log only; never written into a ledger.
 
 The server's saves report each step to an observer. A terminal command appends one JSON
-line per step to the file that EXPENSES_STEP_TIMINGS names; without it nothing is recorded.
-
-As a wrapper: `python3 step_timings.py STEP -- COMMAND [ARG ...]` runs COMMAND and
-records its wall time as STEP, exiting with its status.
-"""
+line per step to the file that EXPENSES_STEP_TIMINGS names; without it nothing is recorded."""
 
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
 import os
-from pathlib import Path
 import time
 
 ENV = "EXPENSES_STEP_TIMINGS"
@@ -40,29 +35,3 @@ def timed(step: str):
         yield
     finally:
         record(step, time.perf_counter() - start)
-
-
-def read(path) -> dict:
-    """Seconds per step, summed over repeated steps, in first-seen order."""
-    totals = {}
-    path = Path(path)
-    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
-        try:
-            item = json.loads(line)
-            totals[item["step"]] = totals.get(item["step"], 0.0) + float(
-                item["seconds"]
-            )
-        except (ValueError, KeyError, TypeError):
-            continue
-    return totals
-
-
-if __name__ == "__main__":
-    import subprocess
-    import sys
-
-    if len(sys.argv) < 4 or sys.argv[2] != "--":
-        sys.exit("usage: step_timings.py STEP -- COMMAND [ARG ...]")
-    with timed(sys.argv[1]):
-        status = subprocess.run(sys.argv[3:]).returncode
-    sys.exit(status)

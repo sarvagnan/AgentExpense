@@ -1,9 +1,9 @@
-.PHONY: scan test-scanner ledger test test-ledger test-server agent-check agent-login agent-upgrade service check dashboard verify verify-data format commit
+.PHONY: scan test-scanner test test-ledger test-server agent-check agent-login agent-upgrade service check dashboard verify verify-data format commit
 export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Resolve the installed project Node once; helpers never install or download it.
 # These targets leave Node resolution to the commands they call.
-ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core rehearse-sqlite snapshot,$(MAKECMDGOALS)))
+ifneq ($(MAKECMDGOALS),$(filter doctor check-version update update-checks core test-core check-rust-deps rust-nightly miri fuzz kani-setup kani bench-core snapshot,$(MAKECMDGOALS)))
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
 $(error Cannot resolve .node-version; install its version with fnm install $$(cat .node-version))
@@ -29,7 +29,7 @@ override LEDGER_DIR := $(shell python3 -c 'import os, sys; print("/" + os.path.a
 	'$(subst ','"'"',$(LEDGER_DIR))')
 endif
 export LEDGER_DIR
-# Format 3 keeps the ledger in SQLite; make ledger and check read a leased export of it.
+# Whether the selected ledger is in SQLite (format 3) or a folder of store files.
 FORMAT3 := $(if $(strip $(LEDGER_DIR)),$(shell test -f '$(subst ','"'"',$(LEDGER_DIR))/ledger.sqlite3' && echo 1))
 ifneq ($(strip $(DASHBOARD_DATA_DIR)),)
 override DASHBOARD_DATA_DIR := $(abspath $(DASHBOARD_DATA_DIR))
@@ -41,13 +41,6 @@ endif
 # Test runs point LEDGER_PYTHON at that installed environment's python: their disposable
 # application copies have no server project.
 LEDGER_PYTHON ?= uv run --locked --project review-dashboard/server python
-
-ledger:
-ifeq ($(FORMAT3),1)
-	@echo "Format 3: each export of the store carries the journal; make verify-data checks one."
-else
-	$(LEDGER_PYTHON) scripts/ledger/generate_ledger.py
-endif
 
 test-inside: check-version lint test-browser-box-quick test-ledger test-migrations test-server
 
@@ -62,7 +55,7 @@ check-version:
 lint:
 	@uv run --locked --offline --project review-dashboard/server python scripts/lint.py
 
-.PHONY: core test-core bench-core rehearse-sqlite
+.PHONY: core test-core bench-core
 # Keep the development wheel separate from the packages managed by uv sync.
 core:
 	@set -eu; \
@@ -124,9 +117,6 @@ fuzz:
 bench-core:
 	uv run --locked --offline --project review-dashboard/server python scripts/bench/bench_core.py $(ARGS)
 
-rehearse-sqlite:
-	uv run --locked --offline --project review-dashboard/server python scripts/ledger/rehearse_sqlite.py
-
 # npm ci only when installed packages differ from package-lock.json by version.
 .PHONY: node-modules install
 node-modules:
@@ -162,18 +152,9 @@ test-migrations-inside:
 # The JSON strict check (in check_store.py) is the gate. hledger is the optional second
 # check: run here at once, unless EXPENSES_HLEDGER_CHECK=background; the server checks
 # each save in the background.
-# Format 3 runs the store's validation, then both checks on a leased export (second_check.py).
+# A ledger runs the store's validation, then both checks on a leased export of it.
 check:
-ifeq ($(FORMAT3),1)
 	@$(LEDGER_PYTHON) scripts/ledger/second_check.py verify --root "$(LEDGER_DIR)" --hledger "$(HLEDGER)"
-else
-	HLEDGER_BIN="$(HLEDGER)" $(LEDGER_PYTHON) scripts/ledger/check_store.py
-ifeq ($(EXPENSES_HLEDGER_CHECK),background)
-	@echo "hledger second check: in the background (the server checks each commit; make verify-data runs it now)"
-else
-	@$(if $(EXPENSES_STEP_TIMINGS),python3 scripts/ledger/step_timings.py hledger --) python3 scripts/ledger/second_check.py verify --root "$(LEDGER_DIR)" --hledger "$(HLEDGER)"
-endif
-endif
 
 format:
 	$(LEDGER_PYTHON) scripts/ledger/store.py --format
@@ -224,8 +205,7 @@ check-workflows:
 update:
 	@HLEDGER="$(HLEDGER)" python3 scripts/update.py $(ARGS)
 
-verify-data: ledger
-	$(MAKE) check
+verify-data: check
 
 verify: test-ledger verify-data
 

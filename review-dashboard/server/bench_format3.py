@@ -55,7 +55,6 @@ def ledger(root, fixture, entries):
                 [
                     "--dir",
                     str(target),
-                    "--no-repository",
                     *(["--entries", str(entries)] if entries else []),
                 ]
             )

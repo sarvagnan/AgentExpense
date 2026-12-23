@@ -34,7 +34,6 @@ from ledger_manifest import (  # noqa: F401
     activated,
     ordered_manifest,
     read_manifest,
-    require_jj_history,
     require_live,
 )
 from pydantic import ValidationError
@@ -84,8 +83,6 @@ _CORE_CANONICAL = _CORE_CANONICAL_UNSET
 
 def _core_canonical_text():
     global _CORE_CANONICAL
-    if os.environ.get("EXPENSES_CORE") == "0":
-        return None
     if _CORE_CANONICAL is _CORE_CANONICAL_UNSET:
         try:
             import agentexpense_core

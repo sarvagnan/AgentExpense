@@ -137,7 +137,7 @@ def new_documents(
 def write_ledger(target: Path, documents: dict, message: str):
     from agentexpense_core import format3_create
     from audit import stamp
-    from format3_activation import atomic_write
+    from format3_store import atomic_write
 
     target.mkdir(exist_ok=True)
     for source in TEMPLATE.iterdir():

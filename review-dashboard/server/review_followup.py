@@ -12,7 +12,6 @@ import time
 import agent_timeouts
 import audit
 from adapters.base import AdapterError, review_json
-from audit_changes import HistoryUnavailable, read_deadline
 from check_store import review_file_digest
 from format3_store import RevisionMoved
 from jsonschema import Draft202012Validator
@@ -825,7 +824,6 @@ def turn(weekly, state, revision, rows, owner):
         return False
     else:
         deadline = time.monotonic() + min(180, weekly.settings.timeout)
-        token = read_deadline.set(deadline)
         try:
             exchange = recent_exchange(messages(rows, issue, include_carry=True))
             finding = open_issues(rows)[issue]
@@ -865,7 +863,7 @@ def turn(weekly, state, revision, rows, owner):
             agent_timeouts.reset(job)
         except RevisionMoved:
             raise  # The next step starts from the newer save.
-        except (AdapterError, HistoryUnavailable, InvalidReply) as exc:
+        except (AdapterError, InvalidReply) as exc:
             if weekly.stop.is_set():
                 return False
             kind = (
@@ -893,8 +891,6 @@ def turn(weekly, state, revision, rows, owner):
         except Exception:
             logging.exception("Review follow-up failed")
             job["error"] = "The reviewer could not open the source."
-        finally:
-            read_deadline.reset(token)
         if job.get("invalid", 0) >= 2:
             job["error"] = "The reviewer's reply couldn't be used"
         state.setdefault("followups", {})[issue] = job

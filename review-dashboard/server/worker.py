@@ -169,8 +169,8 @@ def needs_agent(draft):
 
 
 class SaveFailed(ValueError):
-    """A checked operation failed outside its own refusals (a failed verification or jj
-    command, a file error). Its transaction has rolled back; the request answers 409 with
+    """A checked operation failed outside its own refusals (a failed verification, a
+    file error). Its transaction has rolled back; the request answers 409 with
     this one-line reason instead of a bare 500, and the log keeps the traceback."""
 
 
@@ -410,10 +410,6 @@ class Worker:
         try:
             with save_timing.operation("retention-sweep"):
                 self.retention.sweep()
-        except subprocess.CalledProcessError as exc:
-            # jj could not read the ledger (for example a test fixture that is not a
-            # repository): the sweep retries in 30 s, and says why in one line.
-            logging.warning("Retention sweep deferred: %s", command_failure(exc))
         except Exception:
             logging.exception("Retention sweep deferred")
 

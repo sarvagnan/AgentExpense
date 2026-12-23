@@ -9,13 +9,12 @@ from pypdf import PdfWriter
 
 from write_case import CLIENT, NOW, OPERATION, WriteCase, audit_rows, documents, files
 from audit import append, event
-from committed_reads import CommittedReads
 from draft_time import client_context
 from drafts import Drafts
 from format3_server import initialize
 from ledger_manifest import read_manifest
 from replacements import entry_hash
-from retention_service import history_from_origins
+from retention_service import Retention, history_from_origins
 from rules_service import digest
 from statements import Statements
 from store import dump, entries, load, read_json
@@ -47,7 +46,7 @@ class RetentionWrite(WriteCase):
         self.saved = drafts.create("Expired saved work", **CLIENT)
 
     def service(self, settings, now=NOW):
-        service = CommittedReads(
+        service = Retention(
             settings, Drafts(settings.ledger, clock=lambda: now), lambda: now
         )
         service.statements = Statements(settings)
@@ -152,7 +151,7 @@ class RetentionWrite(WriteCase):
         )
 
     def run_settings(self, settings, *, approve=False, token=None):
-        service = CommittedReads(
+        service = Retention(
             settings, Drafts(settings.ledger, clock=lambda: NOW), lambda: NOW
         )
         body = dict(

@@ -14,7 +14,6 @@ from support import (
     posting,
 )
 from audit import records
-from committed_reads import CommittedReads
 from drafts import Drafts
 from retention_service import AdditionTimes, Retention
 from replacements import entry_hash
@@ -26,7 +25,7 @@ class RetentionTests(Fixture):
         super().setUp()
         self.now = datetime.now(timezone.utc)
         self.drafts = Drafts(self.ledger, clock=lambda: self.now)
-        self.service = CommittedReads(self.settings, self.drafts, lambda: self.now)
+        self.service = Retention(self.settings, self.drafts, lambda: self.now)
 
     def add(self, description="Willow lunch", source=None):
         d = self.drafts.create(description)
@@ -908,7 +907,7 @@ class RetentionTests(Fixture):
         ):
             self.service.operate(op_id, body)
         head = self.head()
-        replacement = CommittedReads(self.settings, self.drafts, lambda: self.now)
+        replacement = Retention(self.settings, self.drafts, lambda: self.now)
         replacement.sweep(force=True)
         self.assertTrue(replacement.operate(op_id, body)["replayed"])
         self.assertEqual(self.head(), head)
@@ -942,7 +941,7 @@ class RetentionPaymentTests(Fixture):
                     **({} if bill else dict(amount="120.00"))
                 )
                 after = deepcopy(self.rule())
-                service = CommittedReads(self.settings, drafts)
+                service = Retention(self.settings, drafts)
                 entry = next(
                     e for e in entries(self.load()) if e["id"] == result["entry_id"]
                 )

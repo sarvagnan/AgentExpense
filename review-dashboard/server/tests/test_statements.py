@@ -170,7 +170,6 @@ class StatementTests(Fixture):
 
     def test_pending_old_checklist_replans_on_start_or_open_with_choices_kept(self):
         from contextlib import redirect_stdout
-        from ledger_manifest import activated
         from statement_rules import rehearsal
         from statements import fingerprint
 
@@ -211,15 +210,13 @@ class StatementTests(Fixture):
                 sessions.put(s)
                 path = sessions.folder(s["id"]) / "session.json"
                 before = path.read_bytes()
-                # The rehearsal CLI reads format 2 files: an activated ledger (format 3 tests) skips it.
-                if not activated(self.ledger):
-                    with redirect_stdout(io.StringIO()) as output:
-                        rehearsal(["--root", str(self.ledger), "--session", s["id"]])
-                    self.assertEqual(
-                        json.loads(output.getvalue()),
-                        dict(settled=2, asked_as_match=0, asked_as_new=0),
-                    )
-                    self.assertEqual(path.read_bytes(), before)
+                with redirect_stdout(io.StringIO()) as output:
+                    rehearsal(["--root", str(self.ledger), "--session", s["id"]])
+                self.assertEqual(
+                    json.loads(output.getvalue()),
+                    dict(settled=2, asked_as_match=0, asked_as_new=0),
+                )
+                self.assertEqual(path.read_bytes(), before)
                 with self.client(worker=trigger == "startup") as client:
                     if trigger == "startup":
                         self.assertEqual(

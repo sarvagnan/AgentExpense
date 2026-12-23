@@ -520,7 +520,7 @@ class Format3ToolsTests(Fixture):
 
     def test_the_sync_snapshot_rewrites_only_what_changed(self):
         import format3_snapshot
-        from format3_candidate import CandidateError
+        from format3_snapshot import SnapshotError
         from format3_snapshot import MANIFEST, MIRROR, MIRRORED, mirror
         from format3_snapshot import publish_snapshot, verify_snapshot
         from ledger_writer import LedgerWriter
@@ -580,7 +580,7 @@ class Format3ToolsTests(Fixture):
         ):
             mirror(self.ledger, folder)
         self.assertFalse((folder / MIRRORED).exists())
-        with self.assertRaisesRegex(CandidateError, "incomplete"):
+        with self.assertRaisesRegex(SnapshotError, "incomplete"):
             verify_snapshot(snapshot)
         self.assertEqual(mirror(self.ledger, folder), self.head())
         self.assertEqual(self.restore(snapshot), "Cedar Ledger")

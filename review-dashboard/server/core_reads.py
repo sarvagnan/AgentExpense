@@ -2,7 +2,6 @@
 
 from importlib.metadata import PackageNotFoundError, version
 import logging
-import os
 import sys
 from threading import Lock
 
@@ -10,13 +9,11 @@ _FAILED = object()
 
 
 def core_loader():
-    if os.environ.get("EXPENSES_CORE") != "0":
-        try:
-            from agentexpense_core import load_snapshot
-        except ImportError:
-            return None
-        return load_snapshot
-    return None
+    try:
+        from agentexpense_core import load_snapshot
+    except ImportError:
+        return None
+    return load_snapshot
 
 
 def core_status(application_version):

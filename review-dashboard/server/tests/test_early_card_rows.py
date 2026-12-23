@@ -23,7 +23,6 @@ from cited_statement_fixtures import answer, table
 from confirmed_balances import failures, correction_locks
 from reconcile_statement import reconcile
 from retention_service import coverage, Retention
-from committed_reads import CommittedReads
 from replacements import statement_locked, enforce_statement, entry_hash
 from drafts import Drafts
 
@@ -395,7 +394,7 @@ class EarlyCardRows(Fixture):
             ),
         )
         early = next(e for e in entries(docs) if e["id"] == early["id"])
-        retention = CommittedReads(self.settings, Drafts(self.ledger))
+        retention = Retention(self.settings, Drafts(self.ledger))
         self.assertTrue(statement_locked(docs, self.ledger, early))
         status = retention.committed_status(early["id"])
         self.assertEqual(

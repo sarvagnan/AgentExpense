@@ -119,7 +119,7 @@ class CurrencyTests(Fixture):
             with self.subTest(command=command[0]):
                 run = self.cli(*command, check=False)
                 self.assertNotEqual(run.returncode, 0)
-                self.assertIn("Run make upgrade-ledger", run.stderr)
+                self.assertIn("Convert it with AgentExpense 0.3.17 first", run.stderr)
         self.assertEqual(self.snapshot(), before)
 
     def test_investment_units_need_a_currency_cost(self):

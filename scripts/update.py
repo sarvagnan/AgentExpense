@@ -26,7 +26,6 @@ the release wheel and packages from their usual sources.
 
 from __future__ import annotations
 import argparse
-import json
 import os
 from pathlib import Path
 import plistlib
@@ -191,68 +190,25 @@ class Checkout:
 
 
 class Ledger:
-    """The selected ledger repository's checkpoint, recorded before its upgrade."""
+    """The selected SQLite ledger."""
 
     def __init__(self, root):
-        from ledger_manifest import sqlite_identity
+        from ledger_manifest import CONVERT_FIRST, sqlite_identity
 
         self.root = Path(root)
-        self.sqlite = sqlite_identity(self.root, standalone=True) is not None
-        self.jj = (self.root / ".jj").is_dir()
-        if not self.sqlite and not self.jj and not (self.root / ".git").exists():
+        if sqlite_identity(self.root, standalone=True) is None:
             raise Refusal(
-                f"The ledger at {self.root} is not a jj or git repository; "
-                "initialise it (jj git init --colocate) so its upgrade can be rolled back."
+                f"The ledger at {self.root} still uses the older JSON storage. {CONVERT_FIRST}"
             )
 
-    def run(self, *args):
-        return output((*JJ, *args) if self.jj else ("git", *args), self.root)
-
-    def changes(self):
-        if self.sqlite:
-            return []
-        if self.jj:
-            names = self.run("diff", "-r", "@", "--name-only").splitlines()
-        else:
-            names = [
-                line[3:]
-                for line in self.run(
-                    "status", "--porcelain", "--untracked-files=all"
-                ).splitlines()
-            ]
-        return [name for name in names if name != ".lock"]
-
     def commit(self):
-        if self.sqlite:
-            from ledger_manifest import sqlite_identity
+        from ledger_manifest import sqlite_identity
 
-            _, incarnation, number = sqlite_identity(self.root, standalone=True)
-            return f"{incarnation}-{number:020}"
-        return (
-            self.run("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-            if self.jj
-            else self.run("rev-parse", "HEAD")
+        # The release being installed may have changed the database's schema.
+        _, incarnation, number = sqlite_identity(
+            self.root, standalone=True, any_schema=True
         )
-
-    def checkpoint(self):
-        operation = (
-            self.run("op", "log", "--limit", "1", "--no-graph", "-T", "id")
-            if self.jj
-            else None
-        )
-        return {"commit": self.commit(), "operation": operation}
-
-    def format(self):
-        try:
-            return json.loads((self.root / "ledger.json").read_text()).get("format")
-        except (OSError, ValueError, AttributeError):
-            return 0 if not (self.root / "ledger.json").exists() else None
-
-    def restore(self, checkpoint):
-        if self.jj:
-            self.run("op", "restore", checkpoint["operation"])
-        else:
-            self.run("reset", "--quiet", "--keep", checkpoint["commit"])
+        return f"{incarnation}-{number:020}"
 
 
 class Service:
@@ -603,11 +559,6 @@ class Updater:
         if root:
             self.environ["LEDGER_DIR"] = str(root)
         ledger = Ledger(root) if root else None
-        if ledger and ledger.changes():
-            raise Refusal(
-                f"The ledger at {root} has uncommitted changes. Commit or discard them (or wait for the "
-                "server to finish saving), then run make update again."
-            )
         notes = releases.changelog_sections(
             app.show(commit, "CHANGELOG.md") or "", current, target
         )
@@ -634,10 +585,8 @@ class Updater:
         self, app, commit, ledger, service, current, target, remote, wheel_checkpoint
     ):
         previous = app.state()
-        checkpoint = ledger.checkpoint() if ledger and not ledger.sqlite else None
-        snapshot_dir = None
-        controller = None
-        if ledger and ledger.sqlite:
+        checkpoint = snapshot_dir = controller = None
+        if ledger:
             controller = self.service_factory(*service) if service else None
             stopped = controller.stop() if controller else False
             try:
@@ -659,7 +608,6 @@ class Updater:
         self.say(f"\n==> Checking out {target.tag}")
         progress = {
             "step": f"Checking out {target.tag}",
-            "upgraded": None,
             "controller": controller,
             "wheel_checkpoint": wheel_checkpoint,
         }
@@ -676,7 +624,6 @@ class Updater:
             if ledger:
                 progress["step"] = "Upgrading the ledger"
                 self.make("upgrade-ledger", step=progress["step"])
-                progress["upgraded"] = ledger.commit()
             progress["step"] = "Checking the installation"
             if snapshot_dir:
                 self.sqlite_checks(ledger.root)
@@ -722,9 +669,8 @@ class Updater:
             if not controller:
                 (ledger.root / ".format3/update").unlink()
             shutil.rmtree(snapshot_dir)
-        format_line = f" Ledger format {ledger.format()}." if ledger else ""
         self.say(
-            f"\nAgentExpense updated from {current} to {target}.{format_line}"
+            f"\nAgentExpense updated from {current} to {target}."
             + (" The server was restarted." if service else "")
         )
         return 0
@@ -768,21 +714,6 @@ class Updater:
                 BaseException
             ) as exc:  # Keep going: report every part that could not be restored.
                 problems.append(f"{description}: {exc}")
-
-        def restore_ledger():
-            if "snapshot" in checkpoint:
-                self.sqlite_tool("restore-update", checkpoint["snapshot"], ledger.root)
-                return
-            now = ledger.commit()
-            if now == checkpoint["commit"]:
-                return
-            if now != progress["upgraded"] or ledger.changes():
-                raise UpdateError(
-                    f"the ledger moved on to {now[:12]} after its upgrade, so it was left there; "
-                    f"its checkpoint is {checkpoint['commit'][:12]}"
-                )
-            with ledger_lock(ledger.root):
-                ledger.restore(checkpoint)
 
         controller = progress.get("controller")
         restart_revision = progress.get("restart_revision")
@@ -838,33 +769,23 @@ class Updater:
             if ledger and not sqlite_moved:
                 attempt(
                     f"ledger restored to its checkpoint {checkpoint['commit'][:12]}",
-                    restore_ledger,
+                    lambda: self.sqlite_tool(
+                        "restore-update", checkpoint["snapshot"], ledger.root
+                    ),
                 )
-                if "snapshot" in checkpoint:
-                    if not problems:
-                        attempt(
-                            "journal and dashboard rebuilt",
-                            lambda: self.sqlite_checks(ledger.root),
-                        )
-                    if not problems:
-                        (ledger.root / ".format3/update").unlink(missing_ok=True)
-                else:
+                if not problems:
                     attempt(
                         "journal and dashboard rebuilt",
-                        lambda: self.make(
-                            "ledger", "build-dashboard", step="Rebuilding"
-                        ),
+                        lambda: self.sqlite_checks(ledger.root),
                     )
+                if not problems:
+                    (ledger.root / ".format3/update").unlink(missing_ok=True)
             else:
                 attempt(
                     "frontend rebuilt",
                     lambda: self.make("build-frontend", step="Rebuilding"),
                 )
-            if (
-                service
-                and not sqlite_moved
-                and (not checkpoint or "snapshot" not in checkpoint or not problems)
-            ):
+            if service and not sqlite_moved and (not checkpoint or not problems):
                 attempt(
                     restarted,
                     lambda: (controller or self.service_factory(*service)).restart(),
@@ -885,7 +806,7 @@ class Updater:
             self.say(f"  restored: {item}")
         for item in problems:
             self.say(f"  NOT restored: {item}")
-        if problems and ledger and ledger.sqlite:
+        if problems and ledger:
             if (ledger.root / ".format3/update").exists():
                 self.say(
                     "  SQLite writes remain fenced: every save is refused until recovery is "
@@ -893,8 +814,6 @@ class Updater:
                 )
             if controller and restarted not in done:
                 self.say(f"  {controller.describe()} was left stopped.")
-        if ledger and ledger.format() is not None and not (ledger.sqlite and problems):
-            self.say(f"  ledger: format {ledger.format()} at {ledger.commit()[:12]}")
         return not problems
 
 

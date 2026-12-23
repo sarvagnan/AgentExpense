@@ -125,7 +125,7 @@ from `extensions.fuel`.
 
 ## The policy term
 
-Format 1 had a core `policy-term` field. The 1 → 2 migration moves it into a
+Format 1 had a core `policy-term` field. The upgrade to format 2 moved it into a
 ledger extension, `policy` (`extensions/policy.json`, field `term-years`,
 `whole-number`, `filled-by: person`, journal tag `policy-term`), made only when an
-entry has a policy term, and lists it with `"ask": false`.
+entry had a policy term, and listed it with `"ask": false`.
