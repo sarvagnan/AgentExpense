@@ -410,6 +410,35 @@ class FinishTests(Fixture):
         with self.assertRaises(ValueError):
             validate_consent(line)
 
+    def test_retry_drops_the_approval_of_an_earlier_answer(self):
+        form = ready()
+        form["entry"]["postings"][0]["account"] = "Income:Refunds"
+        form["new-accounts"] = ["Income:Refunds"]
+        self.set_answers(form, ready(new=False))
+        with self.client() as client:
+            identity = self.create(client)
+            self.save(client, identity)
+            draft = self.wait(client, identity, "question")
+            drafts = client.app.state.drafts
+            with drafts.mutex:
+                draft = drafts.get(identity)
+                draft.update(
+                    state="failed",
+                    error="The save was interrupted",
+                    proposal=draft["account_proposal"],
+                    account_consent=dict(
+                        proposal_hash=draft["account_question"]["proposal_hash"],
+                        accounts=["Income:Refunds"],
+                        method="create-and-add",
+                    ),
+                )
+                drafts.put(draft)
+            response = client.post(f"/api/drafts/{identity}/retry", json={})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.wait(client, identity, "added")
+            self.assertEqual(len(self.calls()), 2)
+        self.assertNotIn("account_consent", records(self.view)[0])
+
     def test_new_root_question_exact_approval_no_second_agent_and_free_text_clears(
         self,
     ):

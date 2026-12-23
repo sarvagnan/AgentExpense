@@ -33,6 +33,7 @@ from ledger_lock import (
     request_deadline,
 )
 from ledger_writer import LedgerWriter, StoreBusy
+from proposal_consent import proposal_hash
 import route_timing
 import save_timing
 from save_progress import observe_lock
@@ -1115,6 +1116,11 @@ class Worker:
                             )
                         draft["runs"][-1] = record
                         draft["proposal"] = answer
+                        # An approval covers one exact answer; a retry can bring another.
+                        if draft.get("account_consent", {}).get(
+                            "proposal_hash"
+                        ) != proposal_hash(answer):
+                            draft.pop("account_consent", None)
                         self.drafts.put(draft)
                         break
             from answers import AnswerError, check as check_answer, person_amounts
@@ -1158,8 +1164,6 @@ class Worker:
 
                 draft.pop("prepared_choices", None)
                 if options:
-                    from proposal_consent import proposal_hash
-
                     files = self.drafts.payment_files(draft)
                     draft["prepared_choices"] = [
                         dict(

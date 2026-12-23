@@ -93,7 +93,8 @@ that fails and keep its output.
 ### Fixed
 
 - Approving a new account no longer fails with "Account consent does not match the exact
-  proposal" when the agent also left a note for the weekly review. Retry then failed too.
+  proposal" when the agent also left a note for the weekly review. Retry now works for such items:
+  it drops the approval of an earlier answer.
 - A payment and the balance check that confirms it can move to another date together.
   Before, a weekly review finding that needed both had no way through in the page.
 - Deleting a payment no longer moves a file to Trash when a rule cites it as a source.
