@@ -608,6 +608,8 @@ class CommittedReadTests(Fixture):
         with self.client(worker=False) as client:
             # Activation can still be publishing a generation included in /api/health.
             self.assertTrue(client.app.state.data_refresh.wait_idle())
+            # The check started with the server fills in the agent's version.
+            client.app.state.agent_gate.thread.join(30)
             for route in routes:
                 with self.subTest(route=route):
                     first = client.get(route)

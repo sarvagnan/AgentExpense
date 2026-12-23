@@ -331,21 +331,26 @@ async function checkRules({
     name: "Match saved payment",
     exact: true,
   });
-  const cover = async (due, outcome, action, shot) => {
+  const locale = { asha: "en-IN", empty: "en-US", jordan: "en-US", sam: "en-GB" }[persona];
+  const shown = (year, month) =>
+    new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" }).format(
+      new Date(year, month - 1, 1, 12),
+    );
+  const [november, december, january] = [shown(2026, 11), shown(2026, 12), shown(2027, 1)];
+  const cover = async (due, next, action, shot) => {
     await matchButton.click();
     await matching.getByRole("radio", { name: /Fern rent/ }).check();
-    await matching.getByRole("radio", { name: due }).check();
-    await expect(matching.getByRole("status")).toContainText(outcome);
+    await matching.getByRole("radio", { name: new RegExp("^" + due) }).check();
+    await expect(matching.getByRole("status")).toContainText("Next due becomes " + next);
     await page.mouse.move(1, 1);
     await snap(shot);
     await matching.getByRole("button", { name: action, exact: true }).click();
     await expect(matching).toHaveCount(0, { timeout: 180000 });
     await expect(matchButton).toBeFocused();
+    await expect(row("Fern rent")).toContainText(next);
   };
-  await cover(/^1 Dec 2026/, "Next due becomes 1 Jan 2027", "Link payment", "rules-match-later");
-  await expect(row("Fern rent")).toContainText("1 Jan 2027");
-  await cover(/^1 Nov 2026/, "Next due becomes 1 Dec 2026", "Move payment", "rules-match-move");
-  await expect(row("Fern rent")).toContainText("1 Dec 2026");
+  await cover(december, january, "Link payment", "rules-match-later");
+  await cover(november, december, "Move payment", "rules-match-move");
   record("Saved payment matched to a later due date, then moved back");
   await clickOp(row("Juniper ended").getByRole("button", { name: "Remove", exact: true }));
   await expect(row("Juniper ended").locator(".rule-status")).toHaveText("Removed");
