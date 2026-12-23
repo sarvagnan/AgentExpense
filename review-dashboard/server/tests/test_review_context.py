@@ -600,6 +600,31 @@ class ReviewContextTests(Fixture):
         item["suggestion"]["answer"] = form
         self.assertEqual(check_suggestion(self.settings, lookup, item)["kind"], "entry")
 
+    def test_edit_keeps_the_saved_punctuation(self):
+        first, source, _, _, item = self.proposal()
+        first.update(
+            description="Cedar session \u2014 card",
+            notes=["Owner\u2019s words", "Session 5\u20136"],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [first])
+        self.checkpoint("Fictional long dash")
+        form = wire_entry(self.reader, first)
+        form["entry"].update(
+            date="2026-10-22",
+            description="Cedar session - card",
+            notes=["Owner's words", "Session 5-7", "Moved to the statement date"],
+        )
+        item["suggestion"]["answer"] = form
+        checked = check_suggestion(self.settings, self.lookup(source["id"]), item)
+        self.assertEqual(checked["kind"], "entry", checked)
+        entry = checked["form"]["entry"]
+        self.assertEqual(entry["date"], "2026-10-22")
+        self.assertEqual(entry["description"], "Cedar session \u2014 card")
+        self.assertEqual(
+            entry["notes"],
+            ["Owner\u2019s words", "Session 5-7", "Moved to the statement date"],
+        )
+
     def test_existing_followup_reads_resolution_and_checks_proposal_alignment(self):
         from adapters.base import Result
         from datetime import datetime

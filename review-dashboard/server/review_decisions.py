@@ -44,6 +44,16 @@ INTERNAL_PROSE = (
 )
 
 
+# Characters that a model writes for one another when it copies text.
+LOOKALIKES = str.maketrans(
+    dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2212", "-")
+    | dict.fromkeys("\u2018\u2019", "'")
+    | dict.fromkeys("\u201c\u201d", '"')
+    | dict.fromkeys("\u00a0\u202f\u2009", " ")
+    | {"\u2026": "..."}
+)
+
+
 class OwnerProseError(ValueError):
     """A finding or reply needs to be rewritten in the owner's language."""
 
@@ -842,6 +852,15 @@ def confirmation(field, target, purchase, actual, accounts, rows, statements):
     )
 
 
+def keep_punctuation(proposed, saved):
+    """Undo a changed dash, quote or space in a description or note that otherwise stays the same."""
+    plain = lambda text: text.translate(LOOKALIKES)
+    if plain(proposed["description"]) == plain(saved["description"]):
+        proposed["description"] = saved["description"]
+    kept = {plain(note): note for note in saved["notes"]}
+    proposed["notes"] = [kept.get(plain(note), note) for note in proposed["notes"]]
+
+
 def check_suggestion(settings, review, item, *, incomplete=None):
     proposal = item["suggestion"]
     kind = proposal["kind"]
@@ -898,7 +917,11 @@ def check_suggestion(settings, review, item, *, incomplete=None):
         def checked_form(change):
             if change["kind"] == "entry":
                 answers.check(change["answer"], review.ledger, form=False)
-                return answers.to_form(change["answer"], review.ledger)
+                form = answers.to_form(change["answer"], review.ledger)
+                saved = review.entries_by_id.get(change["target"])
+                if saved and form["entry"]:
+                    keep_punctuation(form["entry"], saved)
+                return form
             if not Draft202012Validator(rule_form_schema()).is_valid(change["form"]):
                 raise ValueError("Invalid rule form")
             return change["form"]

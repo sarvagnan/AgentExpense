@@ -92,6 +92,8 @@ that fails and keep its output.
 
 ### Fixed
 
+- A weekly review suggestion no longer replaces a long dash, curly quote or special space
+  in a description or note that it otherwise leaves alone.
 - When a bank statement matches a payment dated after the statement ends, Save names the
   payment and the date to give it. Before, it only reported a failed balance check.
 - Approving a new account no longer fails with "Account consent does not match the exact
