@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import type { AgentPause } from "./api";
+import { AgentSignIn, signsInHere } from "./agent-sign-in";
 import { formatTimestamp } from "../date-time";
 import { Icon } from "../ui";
 
@@ -22,7 +23,7 @@ export function ReviewerRetry({ pause }: { pause: AgentPause }) {
   );
   return (
     <p>
-      {pause.kind === "auth" && "Sign in to the reviewer on the server. "}
+      {pause.kind === "auth" && "The reviewer isn’t signed in. "}
       {upcoming
         ? `Next automatic retry · ${formatTimestamp(pause.resumes_at)}.${
             pause.kind === "usage_limit" ? " The limit may still apply then." : ""
@@ -91,7 +92,14 @@ export const agentBlocked = (status?: AgentStatus) =>
   status?.state === "signed out" || status?.state === "paused";
 /** Where a notice appears: Add keeps the typed words and still reads built-in statements. */
 export type NoticePlace = "add" | "queue" | "settings";
-type Copy = { state: string; title: string; body: ReactNode; detail?: string | null };
+type Copy = {
+  state: string;
+  title: string;
+  body: ReactNode;
+  detail?: string | null;
+  /** Offer the sign-in here. */
+  signIn?: boolean;
+};
 const BUILT_IN = "Statements read by the built-in reader still work.";
 const login = (status: AgentStatus) =>
   ["openai", "anthropic"].includes(status.adapter?.id || "") ? (
@@ -99,6 +107,8 @@ const login = (status: AgentStatus) =>
       Set the API key environment variable or key file configured in <code>local.json</code> on the
       computer that runs AgentExpense.
     </>
+  ) : signsInHere(status) ? (
+    "Sign in here to let it read new items."
   ) : (
     <>
       Run <code>{status.login_command || "make agent-login"}</code> on the computer that runs
@@ -133,13 +143,16 @@ export function agentNoticeCopy(status: AgentStatus | undefined, place: NoticePl
       body: (
         <>
           {auth
-            ? "Sign-in and self-check are retried every 30 seconds."
+            ? signsInHere(status)
+              ? "Sign in here. Work continues once the agent passes its check."
+              : "Sign-in and self-check are retried every 30 seconds."
             : `Resumes at ${formatTimestamp(pause.resumes_at)}.`}{" "}
           {add
             ? `Your words and files stay here. ${BUILT_IN}`
             : "Items keep their place in Queue. You can finish one yourself."}
         </>
       ),
+      signIn: auth && signsInHere(status),
     };
   }
   if (status.state === "signed out")
@@ -152,6 +165,7 @@ export function agentNoticeCopy(status: AgentStatus | undefined, place: NoticePl
           {login(status)}
         </>
       ),
+      signIn: signsInHere(status),
     };
   if (status.state === "paused")
     return {
@@ -214,6 +228,7 @@ export function AgentNotice({
           <div>
             <strong>{copy.title}</strong>
             <p>{copy.body}</p>
+            {status && copy.signIn && <AgentSignIn status={status} />}
             {copy.detail && (
               <details className="agent-reason">
                 <summary>Check details</summary>

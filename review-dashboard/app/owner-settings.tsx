@@ -3,12 +3,14 @@ import { request } from "./live/api";
 import { Icon } from "./ui";
 import {
   AgentNotice,
+  agentNoticeCopy,
   ReviewerRetry,
   FallbackNotice,
   agentIdentity,
   agentProgram,
   type AgentStatus,
 } from "./live/agent-status";
+import { AgentSignIn, signsInHere } from "./live/agent-sign-in";
 import { requestId } from "./review/api";
 import { reloadData } from "./data";
 import { today, formatTimestamp } from "./date-time";
@@ -721,6 +723,12 @@ function ModelChoices({
     </>
   );
 }
+/** One sign-in per program: roles that use the same one share it, and Add's notice has its own. */
+function offersSignIn(agent: AgentStatus, review: boolean) {
+  if (review)
+    return signsInHere(agent.reviewer) && agent.reviewer?.adapter?.id !== agent.adapter?.id;
+  return signsInHere(agent) && !agentNoticeCopy(agent, "settings")?.signIn;
+}
 function AgentProfiles({
   data: d,
   agent,
@@ -781,7 +789,7 @@ function AgentProfiles({
               status.state !== "ready" && (
                 <p className="model-pause">
                   {status.state === "signed out"
-                    ? "Sign in to the reviewer on the server."
+                    ? "The reviewer isn’t signed in."
                     : status.adapter?.program_problem ||
                       status.reason ||
                       (status.state === "checking"
@@ -789,6 +797,13 @@ function AgentProfiles({
                         : "Reviewer availability has not been confirmed.")}
                 </p>
               )
+            )}
+            {status && offersSignIn(agent, i === 1) && (
+              <AgentSignIn
+                key={status.adapter?.id}
+                status={status}
+                again={status.state !== "signed out" && paused?.kind !== "auth"}
+              />
             )}
             {d && d.choices.length > 0 && (
               <ModelChoices review={i === 1} data={d} onDirty={onDirty} status={status} />

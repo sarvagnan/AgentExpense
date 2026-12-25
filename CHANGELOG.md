@@ -21,6 +21,10 @@ that fails and keep its output.
   `make update`.
 - `"pre": true` under `updates` in `local.json` includes pre-releases, for an
   installation that tests them.
+- **Sign in to Codex or Claude Code from the page.** Add, Queue, Weekly review and
+  **Settings › Agents & models** show the sign-in link, with the one-time code to enter
+  there (Codex) or a field for the code it gives you (Claude Code). The agent is checked as
+  soon as you finish. Pi and OpenCode still need `make agent-login`.
 - `make update ARGS="--check"` says whether an update is available and what it changes.
 
 ### Changed

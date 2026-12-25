@@ -439,6 +439,7 @@ test("WeeklyReview slows to 30s when idle, switches to 2s when active, and resum
   };
   const h = hookHarness("../app/review/weekly.tsx", {
     "../live/agent-status": { ReviewerRetry: "reviewer-retry" },
+    "../live/agent-sign-in": { AgentSignIn: "sign-in", signsInHere: () => false },
     "../date-time": { formatTimestamp: (x) => x },
     "../ui": {
       dayLabel: (x) => x,

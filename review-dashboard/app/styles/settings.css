@@ -329,6 +329,10 @@
 .model-card .agent-ready {
   display: none;
 }
+.model-card > .agent-sign-in {
+  margin: 0;
+  padding: 12px 18px;
+}
 .model-card .model-pause {
   background: color-mix(in srgb, var(--warning) 8%, transparent);
   padding: 12px 18px;

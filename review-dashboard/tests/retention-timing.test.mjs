@@ -349,6 +349,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
     },
     "./live/retention": {},
     "./live/agent-status": { AgentNotice: "notice", agentIdentity: () => "" },
+    "./live/agent-sign-in": { AgentSignIn: "sign-in", signsInHere: () => false },
     "./live/update-notice": {
       UpdateNotice: "update",
       knownUpdateStatus: () => ({}),

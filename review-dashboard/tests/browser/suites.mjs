@@ -12,6 +12,7 @@ import { runAccountGroups, runAccountTotals } from "./account-groups.mjs";
 import { runFirstRun } from "./first-run.mjs";
 import { runViewTiming } from "./view-timing.mjs";
 import { runVarying } from "./varying.mjs";
+import { runAgentSignIn } from "./agent-sign-in.mjs";
 import { runUpdateNotice } from "./update-notice.mjs";
 import { runConfirmedBalances } from "./confirmed-balances.mjs";
 import { runChangeSets } from "./change-sets.mjs";
@@ -1476,6 +1477,7 @@ export async function runSuite({
         }
         if (process.env.BROWSER_FOCUS === "update-notice") {
           await runUpdateNotice({ page, base, expect, go, snap, overflow, record });
+          await runAgentSignIn({ page, base, expect, go, snap, overflow, record });
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop();
@@ -1797,6 +1799,9 @@ export async function runSuite({
         await timed("runUpdateNotice", () =>
           runUpdateNotice({ page, base, expect, go, snap, overflow, record }),
         );
+        await timed("runAgentSignIn", () =>
+          runAgentSignIn({ page, base, expect, go, snap, overflow, record }),
+        );
         if (theme === "light" && width === 1440) {
           const settingsStarted = performance.now(),
             settingsBefore = await commits();
@@ -1967,7 +1972,9 @@ export async function runSuite({
           await expect(page.locator("#expense-words")).toBeEnabled();
           await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeEnabled();
           if (state === "signed out") {
-            await expect(page.locator(".agent-notice code")).toHaveText("make agent-login");
+            await expect(
+              page.locator(".agent-notice").getByRole("button", { name: "Sign in to Codex" }),
+            ).toBeVisible();
             await expect(page.locator(".agent-notice strong")).toHaveText(
               "The agent isn’t signed in.",
             );

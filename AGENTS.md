@@ -66,7 +66,7 @@ Single-entry Review confirmations put `Review: <request id>` after `Draft:` for 
 
 Receipt readings use the same correction transaction and an `Added-by: <adapter/model> (receipt details for <entry id>)` trailer. Pending receipt readings and questions retain their draft beyond 24 hours.
 
-Each Add agent run reads `policy/ADD-AGENT.md` and the ledger's `## Rules for entries` section (`bookkeeping_policy.py`); test application copies include `policy/`. Commands remain disabled for the agent; only its read-only MCP lookup server reads the store and optional older ledger. Offline tests use fake agents and never models. After agent isolation changes run `make agent-check`; see `review-dashboard/server/README.md` for the automatic gate and allow-lists. The person installs the agent programs; `scripts/agent_programs.py` finds them and lists the tested versions. The operator signs in once with `make agent-login`; the server never copies or links authentication into its dedicated home.
+Each Add agent run reads `policy/ADD-AGENT.md` and the ledger's `## Rules for entries` section (`bookkeeping_policy.py`); test application copies include `policy/`. Commands remain disabled for the agent; only its read-only MCP lookup server reads the store and optional older ledger. Offline tests use fake agents and never models. After agent isolation changes run `make agent-check`; see `review-dashboard/server/README.md` for the automatic gate and allow-lists. The person installs the agent programs; `scripts/agent_programs.py` finds them and lists the tested versions. The operator signs in once, on the page (Codex, Claude Code) or with `make agent-login`; the server never copies or links authentication into its dedicated home.
 
 ## Audit, statements and review
 

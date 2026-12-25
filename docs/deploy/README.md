@@ -57,7 +57,7 @@ application's ignored `local.json` (see [ADAPTERS.md](../ADAPTERS.md) and
 - Host names are checked on every request (`Host` header); add the names your
   proxy or tailnet uses to `EXPENSES_ALLOWED_HOSTS`.
 - The server runs the in-app agent in its own home under `EXPENSES_STATE_DIR`, signed
-  in once with `make agent-login`. Keep that folder private to your user.
+  in once on the page or with `make agent-login`. Keep that folder private to your user.
 - Restart the service after changing any of these settings. For `make update` to
   restart it for you, name the service in `local.json` (`{"service": {"systemd":
   "expense-dashboard.service"}}` or `{"service": {"launchd": "<label>"}}`).

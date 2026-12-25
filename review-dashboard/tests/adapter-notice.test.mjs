@@ -28,7 +28,10 @@ test("shared agent notices show selected login, identity, API setup and isolatio
         login_command: "make agent-login" + (id === "codex" ? "" : " ADAPTER=" + id),
       };
       const html = render(status);
-      assert.ok(html.includes(status.login_command), html);
+      // Codex and Claude Code sign in on the page; the others need a terminal.
+      const here = ["codex", "claude"].includes(id);
+      assert.equal(html.includes(`Sign in to ${id}</button>`), here, html);
+      assert.equal(html.includes("<code>" + status.login_command), !here, html);
       assert.equal(agentBlocked(status), true);
       const ready = render(
         {
@@ -44,8 +47,7 @@ test("shared agent notices show selected login, identity, API setup and isolatio
       // Settings shows the identity beside its Agent status heading; the notice itself shows the state.
       assert.equal(agentIdentity(status), `${id} · fixture-model · high`);
       assert.ok(ready.includes("Ready"));
-      // The login command is code-styled, and every screen uses the same title.
-      assert.ok(html.includes("<code>make agent-login"));
+      // Every screen uses the same title.
       assert.ok(html.includes("The agent isn’t signed in."));
       for (const place of ["add", "settings"])
         assert.ok(

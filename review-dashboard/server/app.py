@@ -743,6 +743,19 @@ def create_app(
     from maintenance import Maintenance
 
     maintenance = Maintenance(settings)
+    from sign_in import SignIn
+
+    sign_in = SignIn(
+        settings,
+        lambda: [
+            (role, get_gate(role), pause)
+            for role, pause in (
+                (settings.active_primary(), worker.pause),
+                (reviewer.active_primary(), worker.review_pause),
+            )
+        ],
+        signed_in=worker.wake.set,
+    )
     from ledger_check import LedgerCheck
 
     ledger_check = LedgerCheck(settings)
@@ -911,6 +924,7 @@ def create_app(
                 closing = True
             monitor.cancel()
             await asyncio.gather(monitor, return_exceptions=True)
+            sign_in.close()
             gate.close()
             ledger_check.close()
             if start_worker:
@@ -924,7 +938,7 @@ def create_app(
     app.state.statements = statements
     app.state.agent_gate, app.state.review_gate = gate, review_gate
     app.state.update_notice, app.state.maintenance = update_notice, maintenance
-    app.state.ledger_check = ledger_check
+    app.state.ledger_check, app.state.sign_in = ledger_check, sign_in
     app.state.data_refresh = data_refresh
 
     @app.get("/api/data-status")
@@ -1154,7 +1168,13 @@ def create_app(
         if (
             not endpoint.startswith("/api/")
             or endpoint
-            in ("/api/health", "/api/data-status", "/api/save-progress", "/api/update")
+            in (
+                "/api/health",
+                "/api/data-status",
+                "/api/save-progress",
+                "/api/update",
+                "/api/agent-sign-in",
+            )
             or endpoint.startswith("/api/data/")
         ):
             return await call_next(request)
@@ -1725,6 +1745,16 @@ def create_app(
     def update_request(body: dict):
         try:
             return {**update_notice.status(), **maintenance.request(body)}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/api/agent-sign-in")
+    def agent_sign_in(body: dict):
+        # Also the reading of its link and code: only those who may save can see them.
+        try:
+            return JSONResponse(
+                sign_in.request(body), headers={"Cache-Control": "no-store"}
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

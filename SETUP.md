@@ -15,8 +15,8 @@ amount comes from the person.
   changes. At the end, `git status` in the application must show nothing to commit.
 - **Some steps need the person, not you:**
   - answering the questions below;
-  - signing in to the in-app agent (`make agent-login`), in their own terminal or
-    browser;
+  - signing in to the in-app agent, on the page or with `make agent-login` in their own
+    terminal;
   - typing statement passwords, only into the dashboard when uploading a statement.
     The server keeps them in memory and never stores them. Never ask for a password
     in chat, and never put one in a file, a command or an environment variable;
@@ -253,7 +253,7 @@ using the command it prints. A program in an unusual folder needs its absolute p
 `local.json`: `{"agentPrograms": {"claude": "/path/to/claude"}}`. Then:
 
 ```sh
-make agent-login ADAPTER=claude    # the person signs in; skip for a direct API
+make agent-login ADAPTER=claude    # the person signs in, here or later on the page; skip for a direct API
 make agent-check ADAPTER=claude    # offline: renders what the model would see, checks the allow-lists
 ```
 
@@ -266,8 +266,9 @@ with `"allowUnisolated": true`; explain that before offering it.
 once: ask first. The server runs the same probe by itself the first time it starts
 with a new adapter, model or effort (it answers one fictional account lookup), so the
 first `make serve` after sign-in also runs a model once; ask before it. A passing
-probe is remembered. Until the person signs in, Add shows a notice with the
-`make agent-login` command and built-in statement readers still work.
+probe is remembered. Until the person signs in, Add shows a notice where they can sign
+in to Codex or Claude Code (or the `make agent-login` command for another agent), and
+built-in statement readers still work.
 Weekly review inherits the resolved `agent` profile by default. Set `reviewAgent`
 in `local.json` for a separate adapter, model or effort. For the reviewer, use
 `make agent-login ROLE=review` when it needs its own CLI login and

@@ -64,6 +64,7 @@ ledger locations are refused.
 | GET `api/health` | Health, worker status and `agent: {state, reason}` |
 | GET `api/update` | `{enabled, current}`; when `local.json` sets `updates.notice`, also `latest` (a newer release or null), `checkedAt`, `failed` and `command`. Never contacts the remote Adds `manage` and, when true, `run`: the last check, update or restart (`maintenance.py`). |
 | POST `api/update` | `{action: check, install or restart, to}` starts it and answers 202 with the same status; 409 while another runs, for a release the last check didn't offer, or when `manage` is false. |
+| POST `api/agent-sign-in` | `{action: status, start, code or cancel, adapter, code}` signs Codex or Claude Code in and answers `{run}`: its state with the link and code while they are needed (`sign_in.py`). Reading is a POST too, so only those who may save see them. |
 | POST `api/drafts` | Optional JSON `{text, pieces, client_updated_at, client_time, client_zone}`; returns editing draft (201) |
 | GET `api/drafts` | Active drafts; `?include_added=true` includes retained results |
 | GET `api/drafts/{id}` | Full record, including runs, questions, result and error |
@@ -261,7 +262,7 @@ The direct APIs run a bounded in-process read-only tool loop with no CLI tools.
 returns adapter description/pin/isolation, model/effort, selected login command and
 an isolation warning when applicable. Reads never run diagnostics or a model.
 States remain checking, ready, signed out, paused and unavailable. The existing
-Add/Queue/Settings notice explains the selected login/key action. Signed-out and
+Add/Queue/Settings notice offers the sign-in or explains the selected login/key action. Signed-out and
 paused states block agent submission; edits/uploads and built-in statement parsing
 remain usable. The signed-out watcher checks every 30 seconds. Unavailable checks
 retry on the next draft. Both threads stop with the application.

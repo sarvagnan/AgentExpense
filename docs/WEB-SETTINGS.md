@@ -43,10 +43,10 @@ an explicit high-effort profile.
 Merge this key with the installation's existing settings and restart the
 service. Approve only providers that can receive this ledger's data.
 To restrict the picker to the exact profiles in the file, set
-`"discoverModels": false` beside `availableAgents`. Keep credentials and
-sign-in on the host. The dashboard cannot supply commands, URLs, secrets
-or a custom adapter path. Explicit operator overrides for adapter, model,
-effort or binary disable web selection.
+`"discoverModels": false` beside `availableAgents`. Keep API keys on the host.
+The dashboard cannot supply commands, URLs, secrets or a custom adapter path. It can
+[sign in Codex and Claude Code](ADAPTERS.md#gate-and-owner-login). Explicit operator
+overrides for adapter, model, effort or binary disable web selection.
 
 When you open **Agents & models**, the server asks the configured CLIs or API
 endpoints for model names and effort levels. Discovery sends no ledger data

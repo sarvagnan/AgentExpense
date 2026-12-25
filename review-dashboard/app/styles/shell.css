@@ -1436,6 +1436,44 @@ select.field:disabled {
 .settings-body .agent-notice {
   margin: 0;
 }
+.agent-sign-in {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-top: 10px;
+}
+.agent-sign-in > p,
+.agent-sign-in > div > p {
+  margin: 0;
+}
+.agent-sign-in ol {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding-left: 20px;
+  list-style: decimal;
+  line-height: 1.5;
+}
+.agent-sign-in label {
+  display: grid;
+  gap: 4px;
+  width: min(420px, 100%);
+  margin-bottom: 8px;
+}
+.sign-in-code,
+.sign-in-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+.sign-in-code code {
+  font-size: 1.35rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  user-select: all;
+}
 /* Weekly review shows the active profile by its schedule. */
 .settings-heading-row {
   display: flex;

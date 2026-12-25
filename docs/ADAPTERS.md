@@ -166,6 +166,14 @@ make agent-login ADAPTER=claude        # owner only: isolated interactive login
 make agent-check LIVE=1 ADAPTER=claude # owner only: fixture probe, result retained
 ```
 
+Codex and Claude Code can also be signed in from the page: a signed-out notice and
+**Settings › Agents & models** offer it (`review-dashboard/server/sign_in.py`). It runs
+the same command in the same home and shows the link and code that the program prints.
+Codex signs out as soon as its command starts, so stopping halfway leaves it signed out;
+Claude Code keeps the old sign-in until the new one succeeds. Only a person who may save
+can start one or see its link. The link and codes stay in memory and end with the sign-in,
+after 15 minutes at the latest.
+
 Use `codex`, `claude`, `pi`, `opencode`, `openai` or `anthropic` as appropriate.
 For Pi, `make agent-login ADAPTER=pi` opens its isolated CLI; the owner types
 `/login`, chooses a provider, completes login and exits. For API adapters the login
@@ -184,8 +192,9 @@ before each run and never cached as a permanent failure. Shutdown cancels a chec
 transient/incomplete diagnostics do not replace the last cache.
 
 Agent status continues through the existing Add/Queue/Settings components.
-Settings names the adapter/model/effort; signed-out notices give the selected
-`make agent-login ADAPTER=…` command (API notices explain key configuration).
+Settings names the adapter/model/effort; signed-out notices offer the sign-in, or give the
+selected `make agent-login ADAPTER=…` command for Pi and OpenCode (API notices explain key
+configuration).
 Paused checks block agent submission; built-in statement parsing remains usable.
 
 Offline evidence does **not** establish subscription/model entitlement, live image

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatTimestamp } from "../date-time";
 import { dayLabel, plural, useQueryState } from "../ui";
 import { type AgentStatus, ReviewerRetry, FallbackNotice } from "../live/agent-status";
+import { AgentSignIn, signsInHere } from "../live/agent-sign-in";
 import { request } from "../live/api";
 import { requestId } from "./api";
 import { reviewPost, type FinishedRun, type Run, type WeeklyStatus } from "./weekly-api";
@@ -215,7 +216,12 @@ export function WeeklyReview({ agent, foreground }: { agent: AgentStatus; foregr
                   {foreground && active.state === "running" && (
                     <p>Work in Queue is waiting. It will run after this batch.</p>
                   )}
-                  {signIn ? (
+                  {signIn && agent.reviewer && signsInHere(agent.reviewer) ? (
+                    <>
+                      <p>The review continues once its agent is signed in.</p>
+                      <AgentSignIn status={agent.reviewer} />
+                    </>
+                  ) : signIn ? (
                     <p>
                       Sign in to {agent.reviewer?.adapter?.display_name || active.adapter} on the
                       server.{" "}
