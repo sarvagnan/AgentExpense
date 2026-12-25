@@ -34,6 +34,7 @@ class UpdateNotice:
     ):
         self.application = Path(settings.application)
         self.enabled, self.remote = settings.update_notice, settings.update_remote
+        self.pre = settings.update_pre
         self.path = Path(settings.state_dir) / "update-check.json"
         self.clock, self.runner, self.start = clock, runner, start
         self.mutex = threading.Lock()
@@ -89,7 +90,9 @@ class UpdateNotice:
                 raise RuntimeError(
                     f"git ls-remote exited with status {result.returncode}"
                 )
-            found = releases.releases(releases.ls_remote_tags(result.stdout))
+            found = releases.releases(
+                releases.ls_remote_tags(result.stdout), pre=self.pre
+            )
             record = {"checked_at": started, "latest": str(found[0]) if found else None}
         except Exception as exc:  # The notice is optional: log and try again tomorrow.
             logger.warning("Update check failed: %s", exc)

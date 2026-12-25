@@ -740,6 +740,9 @@ def create_app(
 
     update_notice = UpdateNotice(settings)
     worker.update_notice = update_notice
+    from maintenance import Maintenance
+
+    maintenance = Maintenance(settings)
     from ledger_check import LedgerCheck
 
     ledger_check = LedgerCheck(settings)
@@ -920,7 +923,7 @@ def create_app(
     app.state.settings, app.state.drafts, app.state.worker = settings, drafts, worker
     app.state.statements = statements
     app.state.agent_gate, app.state.review_gate = gate, review_gate
-    app.state.update_notice = update_notice
+    app.state.update_notice, app.state.maintenance = update_notice, maintenance
     app.state.ledger_check = ledger_check
     app.state.data_refresh = data_refresh
 
@@ -1150,7 +1153,8 @@ def create_app(
         endpoint = request.scope["path"]
         if (
             not endpoint.startswith("/api/")
-            or endpoint in ("/api/health", "/api/data-status", "/api/save-progress")
+            or endpoint
+            in ("/api/health", "/api/data-status", "/api/save-progress", "/api/update")
             or endpoint.startswith("/api/data/")
         ):
             return await call_next(request)
@@ -1711,8 +1715,18 @@ def create_app(
 
     @app.get("/api/update")
     def update_status(request: Request):
-        # Reading the notice never contacts the remote; the worker checks at most daily.
-        return conditional_json(request, update_notice.status())
+        # Reading never contacts the remote. The worker's daily check does when it is on,
+        # and so does a check that the owner starts.
+        return conditional_json(
+            request, {**update_notice.status(), **maintenance.status()}
+        )
+
+    @app.post("/api/update", status_code=202)
+    def update_request(body: dict):
+        try:
+            return {**update_notice.status(), **maintenance.request(body)}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/ledger-check")
     def ledger_check_status(request: Request):

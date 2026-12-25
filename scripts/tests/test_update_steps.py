@@ -4,11 +4,14 @@ The end-to-end update between tagged releases is test_update.py (make test-updat
 """
 
 from argparse import Namespace
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
+import json
 from pathlib import Path
 import plistlib
 import sys
 import tempfile
+from threading import Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -87,11 +90,13 @@ class ServiceTests(unittest.TestCase):
         ):
             service.ledger_path()
 
-    def service(self, kind, states, *, restart_code=0):
+    def service(self, kind, states, *, restart_code=0, port="", healthy=None):
         self.clock, self.commands = Clock(), []
         states = iter(states)
 
         def run(command, **options):
+            if command[2] == "show":
+                return SimpleNamespace(returncode=0, stdout=port + "\n")
             self.commands.append(command)
             if command[1:3] in (["--user", "restart"], ["kickstart", "-k"]):
                 return SimpleNamespace(
@@ -99,7 +104,8 @@ class ServiceTests(unittest.TestCase):
                     stdout="",
                     stderr="Unit not found.\n" if restart_code else "",
                 )
-            state = next(states)
+            # launchd's definition is read once more after the last state.
+            state = next(states, "running")
             if kind == "systemd":
                 return SimpleNamespace(
                     returncode=0 if state == "active" else 3,
@@ -122,8 +128,57 @@ class ServiceTests(unittest.TestCase):
             else "org.example.agentexpense"
         )
         return update.Service(
-            kind, name, run=run, clock=self.clock, sleep=self.clock.sleep, uid=501
+            kind,
+            name,
+            run=run,
+            clock=self.clock,
+            sleep=self.clock.sleep,
+            uid=501,
+            healthy=healthy,
         )
+
+    def test_a_running_service_must_also_answer(self):
+        answers, ports = iter([False, False, True]), []
+
+        def healthy(port):
+            ports.append(port)
+            return next(answers)
+
+        self.service(
+            "systemd", ["active"] * 10, port="EXPENSES_PORT=8791", healthy=healthy
+        ).restart()
+        self.assertEqual(ports, [8791] * 3)
+        service = self.service(
+            "systemd",
+            ["active"] * 10,
+            port="EXPENSES_PORT=8791",
+            healthy=lambda _: False,
+        )
+        with self.assertRaisesRegex(
+            update.UpdateError, "did not answer on port 8791 within 60 seconds"
+        ):
+            service.restart()
+
+    def test_health_reads_the_server_itself(self):
+        class Health(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok": true}' if self.path == "/api/health" else b"")
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Health)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            self.assertTrue(update.Service.server_answers(server.server_port))
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+        self.assertFalse(update.Service.server_answers(server.server_port))
 
     def test_systemd_waits_until_the_unit_stays_active(self):
         self.service(
@@ -182,7 +237,8 @@ class ServiceTests(unittest.TestCase):
         service.restart()
         self.assertEqual(
             [command[1] for command in commands],
-            ["print", "bootout", "bootstrap", "kickstart", *["print"] * 10],
+            # The last print reads the definition for the server's port.
+            ["print", "bootout", "bootstrap", "kickstart", *["print"] * 11],
         )
         self.assertEqual(commands[2][-1], "/private/tmp/test-expenses.plist")
 
@@ -253,6 +309,7 @@ class Format3UpdateTests(unittest.TestCase):
             restore=lambda previous: checkout(previous["commit"]),
         )
         ledger = SimpleNamespace(root=root, commit=revision)
+        self.result = lambda: json.loads((root / "status.json").read_text())
 
         def run(command, **options):
             nonlocal state
@@ -261,6 +318,8 @@ class Format3UpdateTests(unittest.TestCase):
                 if self.release == "new" and state in ("active", "activating"):
                     self.assertTrue(self.snapshot.is_dir())
                 return SimpleNamespace(returncode=0, stdout=state + "\n")
+            if action == "show":
+                return SimpleNamespace(returncode=0, stdout="LEDGER_DIR=/ledger\n")
             if action == "stop":
                 if self.release == "new":
                     self.assertFalse(self.fence.exists())
@@ -273,7 +332,7 @@ class Format3UpdateTests(unittest.TestCase):
             else:
                 self.assertEqual(action, "restart")
                 self.restarts.append(self.release)
-                self.assertTrue(self.snapshot.is_dir())
+                self.assertEqual(self.snapshot.is_dir(), failure != "checkpoint")
                 if self.fence.exists():
                     # The manager accepted the restart, but server startup hit the fence.
                     state = "failed"
@@ -297,6 +356,7 @@ class Format3UpdateTests(unittest.TestCase):
             environ={},
             out=self.output,
             service_factory=lambda *_: service,
+            status=update.Status(root / "status.json", clock=lambda: 5),
         )
 
         def sqlite_tool(action, source, destination):
@@ -306,6 +366,8 @@ class Format3UpdateTests(unittest.TestCase):
                 (self.snapshot / "revision").write_text(revision())
                 self.marker = f"{self.snapshot.relative_to(root)}\n"
                 self.fence.write_text(self.marker)
+                if failure == "checkpoint":
+                    raise KeyboardInterrupt
                 return self.snapshot
             self.assertEqual(action, "restore-update")
             self.assertEqual(source, self.snapshot)
@@ -355,6 +417,59 @@ class Format3UpdateTests(unittest.TestCase):
         self.assertEqual(self.revision.read_text(), "after-upgrade")
         self.assertFalse(self.fence.exists())
         self.assertFalse(self.snapshot.parent.exists())
+
+    def test_the_result_is_recorded_for_the_page(self):
+        self.apply()
+        self.assertEqual(
+            self.result(),
+            {"step": "Restarting the server", "state": "done", "finished_at": 5},
+        )
+        self.apply(failure="checks")
+        result = self.result()
+        self.assertEqual(
+            (result["state"], result["message"], result["restored"]),
+            ("failed", "Installation check failed.", True),
+        )
+        self.apply(failure="checks", restore_fails=True)
+        self.assertFalse(self.result()["restored"])
+        self.assertIn("SQLite restore-update failed.", self.result()["problems"][0])
+
+    def test_an_interrupted_checkpoint_leaves_the_server_running_and_writable(self):
+        with self.assertRaisesRegex(
+            update.UpdateError, "before installing anything. The server was started"
+        ):
+            self.apply(failure="checkpoint")
+        self.assertEqual(self.restarts, ["previous"])
+        self.assertEqual(self.revision.read_text(), "before-upgrade")
+        self.assertFalse(self.fence.exists())
+        self.assertFalse(self.snapshot.parent.exists())
+
+    def test_an_unfinished_update_is_refused_and_keeps_its_fence(self):
+        self.apply(failure="checks", restore_fails=True)
+        updater = update.Updater(
+            Namespace(yes=True), application=APPLICATION, environ={}
+        )
+        with self.assertRaisesRegex(update.Refusal, "earlier update did not finish"):
+            updater.apply_release(
+                SimpleNamespace(state=lambda: {"commit": "previous", "branch": None}),
+                "new",
+                SimpleNamespace(root=self.fence.parents[1]),
+                None,
+                releases.Version("0.3.2"),
+                releases.Version("0.3.3"),
+                "origin",
+                None,
+            )
+        self.assertEqual(self.fence.read_text(), self.marker)
+
+    def test_only_the_first_interrupt_stops_the_work(self):
+        updater = update.Updater(
+            Namespace(yes=True), application=APPLICATION, environ={}
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            updater.interrupted()
+        updater.holding = True
+        updater.interrupted()
 
     def test_failed_restart_restores_an_unmoved_ledger_and_restarts(self):
         for failure in ("timeout", "inactive"):

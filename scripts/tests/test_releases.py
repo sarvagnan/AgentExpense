@@ -148,14 +148,15 @@ class VersionTests(unittest.TestCase):
 class LocalSettingsTests(unittest.TestCase):
     def test_defaults_and_valid_values(self):
         self.assertEqual(
-            local_settings.update_settings({}), {"remote": "origin", "notice": False}
+            local_settings.update_settings({}),
+            {"remote": "origin", "notice": False, "pre": False},
         )
         self.assertIsNone(local_settings.service_settings({}))
         self.assertEqual(
             local_settings.update_settings(
-                {"updates": {"remote": "upstream", "notice": True}}
+                {"updates": {"remote": "upstream", "notice": True, "pre": True}}
             ),
-            {"remote": "upstream", "notice": True},
+            {"remote": "upstream", "notice": True, "pre": True},
         )
         self.assertEqual(
             local_settings.service_settings(
@@ -175,6 +176,7 @@ class LocalSettingsTests(unittest.TestCase):
             {"updates": []},
             {"updates": {"remote": "--upload-pack=x"}},
             {"updates": {"notice": "yes"}},
+            {"updates": {"pre": "yes"}},
             {"updates": {"other": 1}},
         ):
             with self.subTest(local=local), self.assertRaises(ValueError):

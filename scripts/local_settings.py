@@ -10,7 +10,8 @@ and format 3 sync snapshots.
 `service` names either a `systemd --user` unit (`{"systemd": "<unit>"}`) or a launchd
 label (`{"launchd": "<label>"}`). Without it, make update never touches a service.
 `updates.notice` turns on the dashboard's update notice (off by default); `remote`
-names the git remote that make update and the notice read tags from.
+names the git remote that make update and the notice read tags from, and `pre` (off by
+default) includes pre-releases, for an installation that tests them.
 `snapshots` asks the server to keep one checked snapshot of a format 3 ledger in `folder`,
 taken `delay` seconds (default 60) after saves go quiet (docs/deploy/snapshots.md).
 Standard library only; the agent settings in the same file are read by the server, and
@@ -39,17 +40,18 @@ def read_local(application=APPLICATION):
 
 
 def update_settings(local):
-    """`{'remote': str, 'notice': bool}` from local.json's optional updates object."""
+    """`{'remote': str, 'notice': bool, 'pre': bool}` from local.json's optional updates object."""
     value = local.get("updates", {})
-    if not isinstance(value, dict) or set(value) - {"remote", "notice"}:
-        raise ValueError("local.json updates accepts only remote and notice")
+    if not isinstance(value, dict) or set(value) - {"remote", "notice", "pre"}:
+        raise ValueError("local.json updates accepts only remote, notice and pre")
     remote = value.get("remote", "origin")
     if not isinstance(remote, str) or not REMOTE.fullmatch(remote):
         raise ValueError("local.json updates.remote must name a git remote")
-    notice = value.get("notice", False)
-    if type(notice) is not bool:
-        raise ValueError("local.json updates.notice must be true or false")
-    return {"remote": remote, "notice": notice}
+    flags = {name: value.get(name, False) for name in ("notice", "pre")}
+    for name, flag in flags.items():
+        if type(flag) is not bool:
+            raise ValueError(f"local.json updates.{name} must be true or false")
+    return {"remote": remote, **flags}
 
 
 def service_settings(local):

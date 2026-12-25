@@ -153,8 +153,11 @@ until the retry time.
 ## Installation and exports
 
 **Installation & updates** shows the app version, ledger format, installed
-reader count and update check setting. Daily release checks use the operator's
-update source. For full diagnostics the operator can run `make doctor` and
+reader count and update check setting. Where the server runs as a systemd user unit,
+**Check for updates** contacts the configured update source and shows what a new release
+changes, **Update to …** installs it, and **Restart server** restarts the app
+([details](RELEASING.md#updating-from-the-page)). Saving is unavailable for a minute or
+two during an update. Daily release checks use the same source. For full diagnostics the operator can run `make doctor` and
 `make verify-data`.
 
 **Backups & export → Local snapshots** shows the last local snapshot.

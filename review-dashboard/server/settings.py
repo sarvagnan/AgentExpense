@@ -72,6 +72,7 @@ class Settings:
     available_profiles: tuple = field(default=(), compare=False, repr=False)
     update_notice: bool = False  # local.json updates.notice; off unless turned on.
     update_remote: str = "origin"
+    update_pre: bool = False  # local.json updates.pre
     # local.json snapshots: a format 3 sync folder and the quiet time before each snapshot.
     snapshot_folder: str | None = None
     snapshot_delay: float = 60.0
@@ -266,6 +267,7 @@ class Settings:
             **add,
             update_notice=updates["notice"],
             update_remote=updates["remote"],
+            update_pre=updates["pre"],
             snapshot_folder=snapshots[0],
             snapshot_delay=snapshots[1],
         )

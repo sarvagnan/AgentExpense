@@ -25,7 +25,10 @@ export function consumeInjected422(page, message) {
             : message.text() ===
                 "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
               ? 500
-              : null;
+              : message.text() ===
+                  "Failed to load resource: the server responded with a status of 502 (Bad Gateway)"
+                ? 502
+                : null;
   if (!status) return false;
   const urls = injected.get(page),
     url = message.location().url + " " + status,

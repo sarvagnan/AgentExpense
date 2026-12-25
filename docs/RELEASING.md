@@ -61,7 +61,7 @@ When updating from a release older than this change, export the service's
 `LEDGER_DIR` before running `make update` because the installed updater starts
 the process.
 
-Other options: `--to vX.Y.Z` picks a release other than the newest (never an older
+Other options: `--check` only shows whether an update is available and what it changes, `--to vX.Y.Z` picks a release other than the newest (never an older
 one), `--pre` includes pre-releases, `--remote NAME` reads tags from another remote.
 
 `make update`:
@@ -88,7 +88,8 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    With a ledger, it first runs `make verify-data` (journal generation, strict
    checks and the optional hledger check) and generates dashboard data. Otherwise
    it prints a warning and checks the page without ledger data.
-9. restarts the server when `local.json` names a service, and waits until it stays up:
+9. restarts the server when `local.json` names a service, and waits until it stays up
+   and answers on the `EXPENSES_PORT` that its definition sets:
 
    ```json
    {"service": {"systemd": "expense-dashboard.service"}}
@@ -186,6 +187,26 @@ server still stopped and `LEDGER_DIR` set:
 3. Remove `.format3/update` from the ledger, then start the server.
 4. Once the dashboard works, remove the `.release-checkpoint-…` folder under `drafts/`.
 
+## Updating from the page
+
+**Settings › Installation & updates** can do the same without a terminal when the server
+runs as the systemd user unit that `local.json` names:
+
+- **Check for updates** runs `scripts/update.py --check`: the prerequisites, the checkout
+  and the ledger are checked, the tags are fetched, and the page shows the changelog.
+- **Update to …** installs the release that the last check offered, and no other. It runs
+  `scripts/update.py --yes --to …` in a transient unit, `<service>-update.service`,
+  because stopping the server's own unit would stop the update with it.
+- **Restart server** restarts the unit.
+
+Only someone who may change the ledger can start these ([deployment](deploy/README.md)).
+The updater records each step and its result in `update-run.json` in the server's state
+directory; the page reads it until the server is back. For the full output, run
+`journalctl --user -u expense-dashboard-update.service`.
+
+If the server does not come back, use the terminal: see [Going back by hand](#going-back-by-hand).
+On launchd, and for a server started by hand, the page shows the `make update` command.
+
 ## The update notice
 
 The dashboard can show when a newer release exists. It is off unless `local.json`
@@ -198,7 +219,8 @@ turns it on:
 When on, the server lists the remote's tags with `git ls-remote` at most once a day
 (the time is kept in its state directory, so restarts don't add checks) and sends
 nothing else. Settings then shows the newer version and the `make update` command.
-Opening Settings never contacts the remote.
+Opening Settings never contacts the remote. Without the notice, only **Check for updates**
+does. `"pre": true` includes pre-releases, for an installation that tests them.
 
 ## Continuous integration
 

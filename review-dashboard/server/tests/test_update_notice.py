@@ -29,12 +29,13 @@ class UpdateNoticeTests(unittest.TestCase):
         self.calls, self.started = [], []
         self.reply = SimpleNamespace(returncode=0, stdout=TAGS)
 
-    def notice(self, *, enabled=True, start=None):
+    def notice(self, *, enabled=True, start=None, pre=False):
         settings = SimpleNamespace(
             application=self.root,
             state_dir=self.root / "state",
             update_notice=enabled,
             update_remote="upstream",
+            update_pre=pre,
         )
         return UpdateNotice(
             settings,
@@ -91,6 +92,11 @@ class UpdateNoticeTests(unittest.TestCase):
         self.time = 1_000_000.0 + DAY
         self.assertTrue(notice.tick())
         self.assertEqual(len(self.calls), 2)
+
+    def test_pre_releases_count_when_the_installation_tests_them(self):
+        notice = self.notice(pre=True)
+        notice.tick()
+        self.assertEqual(notice.status()["latest"], "0.3.0-rc.1")
 
     def test_the_last_check_survives_a_restart(self):
         self.notice().tick()
@@ -155,6 +161,7 @@ class UpdateEndpointTests(Fixture):
                 {
                     "enabled": False,
                     "current": (self.application / "VERSION").read_text().strip(),
+                    "manage": False,
                 },
             )
         state = self.settings.state_dir

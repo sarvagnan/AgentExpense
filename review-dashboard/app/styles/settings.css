@@ -203,6 +203,44 @@
 .settings-picker {
   margin-bottom: 14px;
 }
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.update-actions > p {
+  flex-basis: 100%;
+}
+.release-notes > div {
+  max-height: 320px;
+  margin-top: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.release-notes h4 {
+  font: var(--text-body-strong);
+}
+.release-notes h4:first-child {
+  margin-top: 0;
+}
+.release-notes h5 {
+  margin-top: 12px;
+  color: var(--text-secondary);
+}
+.release-notes p {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.release-notes p[data-item] {
+  padding-left: 14px;
+  text-indent: -14px;
+}
+.release-notes p[data-item]::before {
+  content: "•";
+  display: inline-block;
+  width: 14px;
+  text-indent: 0;
+}
 .settings-editor .settings-section:empty,
 .settings-editor .action-error-slot:empty,
 .settings-editor .dialog-footer:empty {

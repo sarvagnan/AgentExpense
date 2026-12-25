@@ -62,7 +62,8 @@ ledger locations are refused.
 | Method and path | Body / effect |
 | --- | --- |
 | GET `api/health` | Health, worker status and `agent: {state, reason}` |
-| GET `api/update` | `{enabled, current}`; when `local.json` sets `updates.notice`, also `latest` (a newer release or null), `checkedAt`, `failed` and `command`. Never contacts the remote |
+| GET `api/update` | `{enabled, current}`; when `local.json` sets `updates.notice`, also `latest` (a newer release or null), `checkedAt`, `failed` and `command`. Never contacts the remote Adds `manage` and, when true, `run`: the last check, update or restart (`maintenance.py`). |
+| POST `api/update` | `{action: check, install or restart, to}` starts it and answers 202 with the same status; 409 while another runs, for a release the last check didn't offer, or when `manage` is false. |
 | POST `api/drafts` | Optional JSON `{text, pieces, client_updated_at, client_time, client_zone}`; returns editing draft (201) |
 | GET `api/drafts` | Active drafts; `?include_added=true` includes retained results |
 | GET `api/drafts/{id}` | Full record, including runs, questions, result and error |

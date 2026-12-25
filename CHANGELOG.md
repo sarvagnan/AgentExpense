@@ -12,6 +12,32 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- **Settings › Installation & updates** checks for a new release, shows what it changes,
+  installs it and restarts the server, without a terminal. The page follows the update
+  while the server is stopped and says whether it worked. It needs a server that runs as
+  the systemd user unit named in `local.json`; other installations still show
+  `make update`.
+- `"pre": true` under `updates` in `local.json` includes pre-releases, for an
+  installation that tests them.
+- `make update ARGS="--check"` says whether an update is available and what it changes.
+
+### Changed
+
+- `make update` finishes only when the restarted server answers, not when its process
+  has stayed up. If the server doesn't answer within a minute, the update rolls back.
+
+### Fixed
+
+- Stopping `make update` while it stops the server or saves the ledger checkpoint starts
+  the server again and lets it save. Before, the server could stay stopped, or refuse
+  every save, while the message said that nothing had changed.
+
+### Upgrade notes
+
+1. Run `make update` in a terminal once more. Later updates can start in Settings.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

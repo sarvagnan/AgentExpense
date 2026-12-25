@@ -20,21 +20,28 @@
    dependencies, native wheel and page, and restore the ledger if its revision permits.
    Restart the service when rollback leaves it safe to run.
 
+`--check` stops after step 3. `--status FILE` also records the progress and the result in
+FILE for the dashboard, which starts both from Settings (server/maintenance.py).
+
 Git fetch reads the configured remote. Dependency installation can also fetch
 the release's wheel and page, and packages from their usual sources.
 """
 
 from __future__ import annotations
 import argparse
+import json
 import os
 from pathlib import Path
 import plistlib
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
 from xml.parsers.expat import ExpatError
 
 APPLICATION = Path(__file__).resolve().parents[1]
@@ -72,6 +79,34 @@ def output(command, cwd, environ=None, check=True):
         )
     # Keep leading spaces: git status --porcelain columns start with one.
     return result.stdout.rstrip() if check else result
+
+
+class Status:
+    """The progress and result of this run, as JSON in --status FILE; nothing without it."""
+
+    def __init__(self, path=None, *, clock=time.time):
+        self.path, self.clock = Path(path) if path else None, clock
+        self.record = {}
+        if self.path:
+            try:
+                value = json.loads(self.path.read_text())
+                self.record = value if isinstance(value, dict) else {}
+            except (OSError, ValueError):
+                pass
+
+    def write(self, **changes):
+        self.record.update(changes)
+        if not self.path:
+            return
+        try:
+            temporary = self.path.with_suffix(".updating")
+            temporary.write_text(json.dumps(self.record) + "\n")
+            temporary.replace(self.path)
+        except OSError as exc:  # The update matters more than its report.
+            print(f"Could not record progress: {exc}", file=sys.stderr, flush=True)
+
+    def finish(self, state, **changes):
+        self.write(state=state, finished_at=self.clock(), **changes)
 
 
 class Checkout:
@@ -219,6 +254,8 @@ class Service:
     interval = 1.0
     # Longer than a crash loop's few seconds up between RestartSec=5 waits.
     stable = 10
+    # Starting reads the ledger and may finish an interrupted save first.
+    answer_timeout = 60.0
 
     def __init__(
         self,
@@ -229,7 +266,9 @@ class Service:
         clock=time.monotonic,
         sleep=time.sleep,
         uid=None,
+        healthy=None,
     ):
+        self.healthy = healthy or self.server_answers
         self.kind, self.name, self.run, self.clock, self.sleep = (
             kind,
             name,
@@ -268,28 +307,26 @@ class Service:
             "",
         )
 
-    def ledger_path(self):
+    def environment(self):
+        """The variables that the service's loaded definition sets."""
         command = (
             ["systemctl", "--user", "show", "-p", "Environment", "--value", self.name]
             if self.kind == "systemd"
             else self.command("status")
         )
+        result = self.run(command, capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError("service lookup failed")
+        if self.kind == "systemd":
+            return dict(word.split("=", 1) for word in shlex.split(result.stdout))
+        definition = Path(self.launchd_definition(result.stdout))
+        if not definition.is_absolute():
+            raise ValueError("missing launchd plist path")
+        return plistlib.loads(definition.read_bytes()).get("EnvironmentVariables", {})
+
+    def ledger_path(self):
         try:
-            result = self.run(command, capture_output=True, text=True)
-            if result.returncode:
-                raise ValueError("service lookup failed")
-            if self.kind == "systemd":
-                environment = dict(
-                    word.split("=", 1) for word in shlex.split(result.stdout)
-                )
-            else:
-                definition = Path(self.launchd_definition(result.stdout))
-                if not definition.is_absolute():
-                    raise ValueError("missing launchd plist path")
-                environment = plistlib.loads(definition.read_bytes()).get(
-                    "EnvironmentVariables", {}
-                )
-            configured = environment.get("LEDGER_DIR")
+            configured = self.environment().get("LEDGER_DIR")
         except (OSError, ValueError, AttributeError, ExpatError) as exc:
             raise Refusal(
                 f"{self.describe()} could not be inspected for LEDGER_DIR. Check the service in local.json "
@@ -368,10 +405,36 @@ class Service:
                 raise UpdateError(f"{self.describe()} stopped after its restart.")
             stable = stable + 1 if state == "up" else 0
             if stable >= self.stable:
-                return
+                return self.wait_for_answer()
             if self.clock() >= deadline:
                 raise UpdateError(
                     f"{self.describe()} was not running steadily {int(self.timeout)} seconds after its restart."
+                )
+            self.sleep(self.interval)
+
+    @staticmethod
+    def server_answers(port):
+        try:
+            # Never through a proxy: the server listens on this computer.
+            with build_opener(ProxyHandler({})).open(
+                f"http://127.0.0.1:{port}/api/health", timeout=5
+            ) as reply:
+                return json.load(reply).get("ok") is True
+        except (OSError, URLError, ValueError, AttributeError):
+            return False
+
+    def wait_for_answer(self):
+        """A process can run without serving. Ask it, when its definition names the port."""
+        try:
+            port = int(self.environment()["EXPENSES_PORT"])
+        except (OSError, ValueError, KeyError, AttributeError, ExpatError):
+            return
+        deadline = self.clock() + self.answer_timeout
+        while not self.healthy(port):
+            if self.clock() >= deadline:
+                raise UpdateError(
+                    f"{self.describe()} is running but did not answer on port {port} "
+                    f"within {int(self.answer_timeout)} seconds."
                 )
             self.sleep(self.interval)
 
@@ -393,7 +456,9 @@ class Updater:
         stdin=None,
         out=None,
         service_factory=Service,
+        status=None,
     ):
+        self.status, self.holding = status or Status(), False
         self.args, self.application = args, Path(application)
         self.environ = dict(os.environ if environ is None else environ)
         # Each make below is a run of its own; never pass on make update's own ARGS.
@@ -406,6 +471,7 @@ class Updater:
         print(text, file=self.out, flush=True)
 
     def make(self, *targets, step, environ=None):
+        self.status.write(step=step)
         self.say(f"\n==> {step}: make {' '.join(targets)}")
         result = subprocess.run(
             ["make", "--no-print-directory", *targets],
@@ -508,6 +574,7 @@ class Updater:
 
     def run(self):
         self.say("==> Checking prerequisites: make doctor")
+        self.status.write(step="Checking prerequisites")
         if subprocess.run(
             ["make", "--no-print-directory", "doctor"],
             cwd=self.application,
@@ -528,7 +595,9 @@ class Updater:
                 + " Commit them elsewhere or discard them, then run make update again."
             )
         local = local_settings.read_local(self.application)
-        remote = self.args.remote or local_settings.update_settings(local)["remote"]
+        updates = local_settings.update_settings(local)
+        remote = self.args.remote or updates["remote"]
+        self.args.pre = self.args.pre or updates["pre"]
         service = local_settings.service_settings(local)
         current = releases.Version((self.application / "VERSION").read_text())
         self.say(
@@ -542,6 +611,7 @@ class Updater:
                 f"AgentExpense {current} is up to date"
                 + (f" (latest release {latest[0].tag})." if latest else ".")
             )
+            self.status.finish("current")
             return 0
         commit = app.commit_of(target.tag)
         base = app.current()
@@ -566,6 +636,10 @@ class Updater:
             f"\nChanges from {current} to {target}:\n\n"
             + (notes or "(The changelog has no sections for these versions.)")
         )
+        self.status.write(to=str(target), notes=notes)
+        if self.args.check:
+            self.status.finish("available")
+            return 0
         if not self.confirm(current, target):
             self.say("Update cancelled; nothing changed.")
             return 1
@@ -589,21 +663,40 @@ class Updater:
         checkpoint = snapshot_dir = controller = None
         if ledger:
             controller = self.service_factory(*service) if service else None
-            stopped = controller.stop() if controller else False
+            self.status.write(step="Saving a checkpoint of the ledger")
+            fence = ledger.root / ".format3/update"
+            if fence.exists():
+                raise Refusal(
+                    "An earlier update did not finish and still holds the ledger. "
+                    'See "Going back" in docs/RELEASING.md.'
+                )
+            # A stop that is interrupted may still take effect, so remember what ran before.
+            running = bool(controller) and controller.status() != "failed"
             try:
+                if controller:
+                    controller.stop()
                 snapshot_dir = Path(
                     tempfile.mkdtemp(
                         prefix=".release-checkpoint-", dir=ledger.root / "drafts"
                     )
                 )
                 snapshot = self.sqlite_tool("publish-update", ledger.root, snapshot_dir)
-            except BaseException:
+                checkpoint = {"commit": ledger.commit(), "snapshot": snapshot}
+            except BaseException as exc:
+                self.holding = True
+                # Nothing is installed yet: lift this update's own fence and carry on as before.
+                with ledger_lock(ledger.root):
+                    fence.unlink(missing_ok=True)
                 if snapshot_dir:
-                    shutil.rmtree(snapshot_dir)
-                if stopped:
+                    shutil.rmtree(snapshot_dir, ignore_errors=True)
+                if running:
                     controller.restart()
+                if isinstance(exc, KeyboardInterrupt):
+                    raise UpdateError(
+                        "Interrupted before installing anything."
+                        + (" The server was started again." if running else "")
+                    ) from exc
                 raise
-            checkpoint = {"commit": ledger.commit(), "snapshot": snapshot}
         if ledger:
             self.say(f"Ledger checkpoint: {checkpoint['commit']}")
         self.say(f"\n==> Checking out {target.tag}")
@@ -613,6 +706,7 @@ class Updater:
             "wheel_checkpoint": wheel_checkpoint,
         }
         try:
+            self.status.write(step=progress["step"])
             app.checkout(commit)
             progress["step"] = "Installing dependencies"
             self.make(
@@ -635,6 +729,7 @@ class Updater:
             if service:
                 progress["step"] = "Restarting the server"
                 self.say(f"\n==> {progress['step']}")
+                self.status.write(step=progress["step"])
                 if controller:
                     with ledger_lock(ledger.root):
                         progress["restart_revision"] = ledger.commit()
@@ -643,6 +738,7 @@ class Updater:
         except (
             BaseException
         ) as exc:  # Including Ctrl-C: never leave a half-updated installation.
+            self.holding = True
             reason = (
                 str(exc)
                 if isinstance(exc, UpdateError)
@@ -670,6 +766,7 @@ class Updater:
             if not controller:
                 (ledger.root / ".format3/update").unlink()
             shutil.rmtree(snapshot_dir)
+        self.status.finish("done")
         self.say(
             f"\nAgentExpense updated from {current} to {target}."
             + (" The server was restarted." if service else "")
@@ -691,6 +788,7 @@ class Updater:
         self.say(
             f'\n==> Update to {target} failed during "{progress["step"]}". Rolling back.'
         )
+        self.status.write(step=f"Going back to {current}")
         done, problems = [], []
         restarted = "server restarted on the previous release"
 
@@ -809,7 +907,16 @@ class Updater:
                 )
             if controller and restarted not in done:
                 self.say(f"  {controller.describe()} was left stopped.")
+        self.status.finish(
+            "failed", message=reason, restored=not problems, problems=problems
+        )
         return not problems
+
+    def interrupted(self, *_):
+        """Ctrl-C, or a stop request from the service manager."""
+        # Once this run is putting things back, finish that instead of stopping halfway.
+        if not self.holding:
+            raise KeyboardInterrupt
 
 
 def main(argv=None):
@@ -832,10 +939,23 @@ def main(argv=None):
         "--to",
         help="update to this release tag instead of the newest one (never older)",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="only say whether an update is available and what it changes",
+    )
+    parser.add_argument(
+        "--status", help="also record progress and the result in this JSON file"
+    )
     args = parser.parse_args(argv)
+    status = Status(args.status)
+    updater = Updater(args, status=status)
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, updater.interrupted)
     try:
-        return Updater(args).run()
+        return updater.run()
     except KeyboardInterrupt:
+        status.finish("failed", message="Interrupted before anything changed.")
         print(
             "\nmake update: cancelled before anything changed.",
             file=sys.stderr,
@@ -843,6 +963,9 @@ def main(argv=None):
         )
         return 1
     except (Refusal, UpdateError, ValueError) as exc:
+        status.finish(
+            "refused" if isinstance(exc, Refusal) else "failed", message=str(exc)
+        )
         print(f"make update: {exc}", file=sys.stderr, flush=True)
         return 2 if isinstance(exc, Refusal) else 1
 
