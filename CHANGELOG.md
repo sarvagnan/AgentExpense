@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- **Forecast › Rules** opens faster on large ledgers by looking up the last payments
+  for all displayed rules in one pass.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`. The
+   database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
