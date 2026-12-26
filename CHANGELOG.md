@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-26
+
 ### Added
 
 - **Fix in words.** Say what is wrong in your own words, from an entry, a recurring rule,
@@ -27,7 +29,8 @@ that fails and keep its output.
 
 ### Upgrade notes
 
-1. Run `make update`. The database does not change.
+1. Install the release in **Settings › Installation & updates**, or run `make update`. The
+   database does not change.
 2. The weekly reviewer's isolation check runs once more by itself after this update,
    because the agent's lookups changed. It uses one short model run.
 
