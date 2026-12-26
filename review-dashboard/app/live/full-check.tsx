@@ -67,13 +67,22 @@ export function FullCheck() {
               </strong>{" "}
               Checked {formatTimestamp(result.finished_at)}.
             </p>
-            <pre>{result.ledger.message}</pre>
+            {result.ledger.ok ? (
+              <details>
+                <summary>Show details</summary>
+                <pre>{result.ledger.message}</pre>
+              </details>
+            ) : (
+              <pre>{result.ledger.message}</pre>
+            )}
             <p>
               <strong>
                 {result.computer.message
                   ? "This computer couldn’t be checked."
                   : problems.length
-                    ? "This computer’s setup needs a look."
+                    ? result.computer.ok
+                      ? "This computer’s setup works. It could be improved:"
+                      : "This computer’s setup has a problem:"
                     : "This computer’s setup is ready."}
               </strong>
             </p>

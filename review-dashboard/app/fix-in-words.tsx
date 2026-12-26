@@ -97,7 +97,16 @@ export function FixInWordsButton({
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="button" disabled={disabled} onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className="button"
+        disabled={disabled}
+        onClick={(e) => {
+          // Safari leaves a clicked button unfocused; the dialog returns focus to it.
+          e.currentTarget.focus();
+          setOpen(true);
+        }}
+      >
         Fix in words
       </button>
       {open && <WordsDialog records={records} subject={subject} close={() => setOpen(false)} />}

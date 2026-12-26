@@ -39,6 +39,8 @@ export async function runFixInWords({
   });
   const dialog = page.getByRole("dialog", { name: "Fix in words" }),
     detail = page.locator(".draft-detail"),
+    // The agent's progress line has a status of its own while it works.
+    state = detail.locator("[aria-label='Next step'] > [role=status]"),
     messages = detail.getByRole("list", { name: "Messages" });
   try {
     await go("explorer/?month=2026-10&q=willow");
@@ -59,7 +61,7 @@ export async function runFixInWords({
     await snap("words-dialog");
     await dialog.getByRole("button", { name: "Ask the agent" }).click();
 
-    await expect(detail.getByRole("status")).toContainText("The agent has a question", {
+    await expect(state).toContainText("The agent has a question", {
       timeout: 60000,
     });
     await expect(messages).toContainText("The rule too.");
@@ -93,7 +95,7 @@ export async function runFixInWords({
     await page.getByRole("button", { name: "Fix in words" }).click();
     await field.fill("Open an account");
     await dialog.getByRole("button", { name: "Ask the agent" }).click();
-    await expect(detail.getByRole("status")).toContainText("can’t do this", { timeout: 60000 });
+    await expect(state).toContainText("can’t do this", { timeout: 60000 });
     await snap("words-cannot");
     await detail.getByRole("button", { name: "Discard", exact: true }).click();
     await expect(page.getByText("Item moved to Trash.").first()).toBeVisible();
@@ -156,7 +158,11 @@ export async function runOwnerTools({ page, base, expect, go, overflow, snap, re
       },
     };
     await expect(checks.getByRole("status")).toContainText("The ledger passed.");
+    await expect(checks).toContainText("setup works. It could be improved:");
     await expect(checks).toContainText("git is missing");
+    await expect(checks.getByText("Generated 40 entries")).toBeHidden();
+    await checks.getByText("Show details").click();
+    await expect(checks.getByText("Generated 40 entries")).toBeVisible();
     await run.scrollIntoViewIfNeeded();
     await overflow("Full checks");
     await snap("settings-full-checks");
