@@ -15,7 +15,8 @@ that fails and keep its output.
 ### Changed
 
 - Switching accounts in Settings reuses the account details from the first
-  lookup until the ledger changes.
+  lookup until the ledger changes. If a save finishes during that lookup,
+  Settings retries once with the updated balances and currency rules.
 
 ### Upgrade notes
 

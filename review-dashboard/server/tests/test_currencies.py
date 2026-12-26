@@ -1,5 +1,6 @@
 """Offline multi-currency proposals, settings commits and statement application."""
 
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import threading
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from support import (
     entry as store_entry,
     posting,
     meta,
+    rule,
 )
 from transactions import to_store, check, ProposalError
 from store import dump, load, read_json, entries
@@ -220,6 +222,93 @@ class CurrencyTests(Fixture):
         )
         dump(self.ledger / "data/expenses/2026.json", [opening])
         self.checkpoint("Shared opening in two currencies")
+
+    def test_grouped_account_details_match_the_full_currency_check(self):
+        from currency_settings import account_details, account_details_index
+
+        self.seed_shared_opening()
+        documents = load(self.ledger)
+        accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
+        accounts["Assets:Points:Club"] = meta(kind="points", currency="CLUBPTS")
+        rows = documents[self.ledger / "data/expenses/2026.json"]
+        start = rows[0]["date"]
+        documents[self.ledger / "ledger.json"] = dict(startDate=start)
+        # Splitting a posting must not count the whole shared opening twice.
+        rows[0]["postings"][0:1] = [
+            posting(BANK, "35.00", "USD"),
+            posting(BANK, "5.00", "USD"),
+        ]
+        zero = posting(
+            "Assets:Cash", "0.00", **{"assert": dict(amount="0.00", commodity="INR")}
+        )
+        rows.append(store_entry("2" * 16, start, "Opening assertion", [zero]))
+        documents[self.ledger / "data/card-statements.json"] = [dict(account=CARD)]
+        documents[self.ledger / "data/forecast.json"] = [
+            rule(
+                identity * 16,
+                start,
+                "Subscription",
+                [
+                    posting(TRAVEL, "-10.00", "EUR"),
+                    posting("Expenses:Food", "10.00", "EUR"),
+                ],
+            )
+            for identity in ("f", "a")
+        ]
+        expected = {
+            name: account_details(self.settings, name, documents=documents)
+            for name, metadata in accounts.items()
+            if metadata.get("currency")
+        }
+        actual = account_details_index(self.settings, documents)
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual[BANK]["openingBalance"], "40.00")
+        self.assertTrue(actual["Assets:Cash"]["currencyEditable"])
+        self.assertIn("filed statement", actual[CARD]["reason"])
+        self.assertIn("f" * 16, actual[TRAVEL]["reason"])
+
+    def test_account_switch_during_cold_read_and_save_shares_the_new_revision(self):
+        from currency_settings import account_details_index
+
+        self.seed_shared_opening()
+        captured, release = threading.Event(), threading.Event()
+        builds = []
+
+        def held(settings, documents):
+            details = account_details_index(settings, documents)
+            builds.append(details[TRAVEL]["currency"])
+            if len(builds) == 1:
+                captured.set()
+                self.assertTrue(release.wait(120))
+            return details
+
+        def read(account):
+            response = client.get("/api/accounts/details", params={"account": account})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        with (
+            self.client(worker=False) as client,
+            patch("currency_settings.account_details_index", held),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            travel = pool.submit(read, TRAVEL)
+            try:
+                self.assertTrue(captured.wait(120))
+                bank = pool.submit(read, BANK)
+                saved = client.post(
+                    "/api/accounts/currency", json=dict(account=TRAVEL, currency="USD")
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+            finally:
+                release.set()
+            first, second = travel.result(120), bank.result(120)
+            self.assertEqual(first["currency"], "USD")
+            self.assertEqual(first["openingBalance"], "50.00")
+            self.assertEqual(second["openingBalance"], "40.00")
+            self.assertEqual(read(TRAVEL), first)
+            self.assertEqual(read(BANK), second)
+            self.assertEqual(builds, ["EUR", "USD"])
 
     def test_currency_retries_keep_the_current_revision_and_shared_opening_postings(
         self,

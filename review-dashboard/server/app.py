@@ -23,6 +23,7 @@ import shutil
 import stat
 from threading import Lock
 import time
+from types import MappingProxyType
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
@@ -1905,15 +1906,30 @@ def create_app(
     def account_details_read(request: Request, account: str):
         from currency_settings import BALANCE_ACCOUNT_REQUIRED, account_details_index
 
+        def capture():
+            revision, documents, *_ = committed_inputs(settings.ledger)
+            details = account_details_index(settings, documents)
+            # Drop all document references before checking the revision or retrying.
+            return revision, {
+                name: JSONResponse(body).body for name, body in details.items()
+            }
+
+        def pin():
+            # A save can finish while we group postings. Retry inside the cache's
+            # rebuild lock so concurrent switches share the replacement snapshot.
+            for _ in range(2):
+                revision, bodies = capture()
+                if revision == account_details_cache.signature(settings.ledger):
+                    return revision, bodies
+            raise LedgerLockTimeout
+
         try:
-            details = account_details_cache.committed(
-                lambda _, documents, *history: account_details_index(
-                    settings, documents
-                )
-            )
-            if account not in details:
+            _, _, bodies = account_details_cache.snapshot(MappingProxyType, pin=pin)
+            if account not in bodies:
                 raise ValueError(BALANCE_ACCOUNT_REQUIRED)
-            return conditional_json(request, details[account])
+            return conditional_json(
+                request, Response(bodies[account], media_type="application/json")
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

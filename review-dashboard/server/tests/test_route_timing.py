@@ -571,6 +571,34 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(client.get(path).json(), changed)
             self.assertNotEqual(self.head(), head)
 
+    def test_account_details_bound_retries_and_recover_after_overlapping_saves(self):
+        from currency_settings import account_details_index
+
+        cash = "Assets:Cash"
+        route = "/api/accounts/details?account=" + cash
+        changes = iter(("a" * 16, "b" * 16))
+
+        def save_during_build(settings, documents):
+            result = account_details_index(settings, documents)
+            purchase = entry(
+                next(changes),
+                "2026-10-01",
+                "Lunch",
+                [posting(cash, "-20.00"), posting("Expenses:Food", "20.00")],
+            )
+            self.revise(documents={"data/expenses/2026.json": [purchase]})
+            return result
+
+        with self.client(worker=False) as client:
+            with patch("currency_settings.account_details_index", save_during_build):
+                busy = client.get(route)
+                self.assertEqual(busy.status_code, 503)
+                self.assertIn("Retry-After", busy.headers)
+            current = client.get(route)
+            self.assertEqual(current.status_code, 200, current.text)
+            self.assertFalse(current.json()["currencyEditable"])
+            self.assertIn("b" * 16, current.json()["reason"])
+
     def test_new_revision_invalidates_a_warm_retention_read(self):
         limits = "/api/settings/retention"
         with self.client() as client:
