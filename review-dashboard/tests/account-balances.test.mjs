@@ -88,6 +88,71 @@ test("position values use the entry date", () => {
     { day: "2026-02-02", value: 24, cost: 20 },
   ]);
 });
+const position = (date, balance, cost) => ({ entry: { date }, balance, cost });
+test("portfolio values use the final same-day balance after ordering transactions", () => {
+  const entries = [
+    transaction("sale", "2026-02-02", 3, -1, "FUND"),
+    transaction("opening", "2026-01-31", 1, 2, "FUND"),
+    transaction("purchase", "2026-02-02", 2, 3, "FUND"),
+  ];
+  entries[1].postings[0].cost = 20;
+  entries[2].postings[0].cost = 40;
+  const activity = accountActivity(entries, "Assets:Bank:Savings Account", "FUND", "2026-02-03");
+  const prices = { commodity: "FUND", dates: ["2026-01-31", "2026-02-02"], navs: [11, 13] };
+  assert.deepEqual(valueSeries([{ activity, prices }], "2026-02-01", "2026-02-03"), [
+    { day: "2026-02-01", value: 22, cost: 20 },
+    { day: "2026-02-02", value: 52, cost: 48 },
+    { day: "2026-02-03", value: 52, cost: 48 },
+  ]);
+});
+test("portfolio values carry sparse prices and costs across the union of NAV dates", () => {
+  const holdings = [
+    {
+      prices: { commodity: "A", dates: ["2026-01-01", "2026-01-04"], navs: [10, 12] },
+      activity: [position("2026-01-03", 2, 20), position("2026-01-06", 0, 0)],
+    },
+    {
+      prices: { commodity: "B", dates: ["2026-01-05", "2026-01-08"], navs: [7, 8] },
+      activity: [position("2026-01-01", 3, 18), position("2026-01-09", 4, 25)],
+    },
+    { activity: [position("2026-01-05", 1, 5)], prices: undefined },
+  ];
+  assert.deepEqual(valueSeries(holdings, "2026-01-02", "2026-01-07"), [
+    { day: "2026-01-02", value: 0, cost: 18 },
+    { day: "2026-01-04", value: 24, cost: 38 },
+    { day: "2026-01-05", value: 45, cost: 43 },
+    { day: "2026-01-07", value: 21, cost: 23 },
+  ]);
+});
+test("portfolio values keep the last eligible input row even for unordered activity", () => {
+  const dates = ["2026-01-01", "2026-01-02", "2026-01-03"];
+  const prices = { commodity: "A", dates, navs: [2, 3, 4] };
+  const activity = [position(dates[1], 2, 4), position(dates[0], 1, 2), position(dates[2], 3, 6)];
+  assert.deepEqual(valueSeries([{ activity, prices }], dates[0], dates[2]), [
+    { day: dates[0], value: 2, cost: 2 },
+    { day: dates[1], value: 3, cost: 2 },
+    { day: dates[2], value: 12, cost: 6 },
+  ]);
+});
+test("portfolio ranges include each endpoint once and reject mixed quotes", () => {
+  const dates = ["2026-01-01", "2026-01-02", "2026-01-03"];
+  const prices = { commodity: "A", currency: "INR", dates, navs: [1, 2, 3] };
+  const holding = { prices, activity: [] };
+  assert.deepEqual(valueSeries([], dates[0], dates[0]), [{ day: dates[0], value: 0, cost: 0 }]);
+  assert.deepEqual(valueSeries([holding], dates[2], dates[0]), [
+    { day: dates[0], value: 0, cost: 0 },
+    { day: dates[2], value: 0, cost: 0 },
+  ]);
+  assert.throws(
+    () =>
+      valueSeries(
+        [holding, { prices: { ...prices, currency: "USD" }, activity: [] }],
+        dates[0],
+        dates[2],
+      ),
+    /one quote currency/,
+  );
+});
 test("every selected account balance reconciles to hledger at historical and current cutoffs", () => {
   const data = JSON.parse(readFileSync(dashboardDataPath("app/data/dashboard.json"), "utf8"));
   const ledger = path.join(ledgerRoot(), "expense_ledger.ledger");

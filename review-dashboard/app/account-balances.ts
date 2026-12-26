@@ -281,22 +281,20 @@ export function valueSeries(
       asOf,
     ]),
   ].sort();
-  return days.map((day) => {
-    let value = 0;
-    let cost = 0;
-    for (let i = 0; i < holdings.length; i++) {
-      const { activity, prices } = holdings[i];
-      let row: (typeof activity)[number] | undefined;
-      for (let k = activity.length - 1; k >= 0; k--) {
-        if (activity[k].entry.date <= day) {
-          row = activity[k];
-          break;
-        }
-      }
-      const price = priceOn(prices, day);
-      if (row && price) value += marketValue(row.balance, price.nav);
-      if (row) cost += row.cost;
+  const points = days.map((day) => ({ day, value: 0, cost: 0 }));
+  for (const { activity, prices } of holdings) {
+    // A row too late for this day is also too late for every earlier day.
+    // Walk back once, keeping the last eligible row even for same-day trades.
+    let k = activity.length - 1;
+    for (let i = points.length - 1; i >= 0; i--) {
+      const point = points[i];
+      while (k >= 0 && activity[k].entry.date > point.day) k--;
+      if (k < 0) break;
+      const row = activity[k];
+      const price = priceOn(prices, point.day);
+      if (price) point.value += marketValue(row.balance, price.nav);
+      point.cost += row.cost;
     }
-    return { day, value, cost };
-  });
+  }
+  return points;
 }

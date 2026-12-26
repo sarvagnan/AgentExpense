@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Portfolio charts
+
+- The portfolio and individual fund charts load faster when you view years of
+  daily prices and frequent trades.
+
+#### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates** or run `make update`.
+   No ledger changes are needed.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
