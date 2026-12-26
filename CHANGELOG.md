@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- The idle server checks for a new local day every 30 seconds without unpacking
+  the entire dashboard again when the file is unchanged.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   The database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
