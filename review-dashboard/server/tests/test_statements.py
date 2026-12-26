@@ -139,6 +139,57 @@ class StatementTests(Fixture):
         self.assertEqual(replanned["items"][0]["rule"], "needs_you")
         self.assertEqual(replanned["items"][2], items[2])
 
+    def test_card_reversal_agrees_with_scan_in_every_row_order(self):
+        from itertools import permutations
+        from statement_rules import plan
+
+        documents, year, entry, statement, _ = self.matching_statement()
+        charge, credit = statement["rows"]
+        entry["statement"] = dict(serial=charge["serial"])
+        other = dict(charge, serial="other")
+        documents[year].append(
+            store_entry(
+                "c" * 16,
+                entry["date"],
+                "Train fare",
+                [posting("Expenses:Travel", "120.00"), posting(CARD, "-120.00")],
+                statement=dict(serial="other"),
+            )
+        )
+        accounts = {charge["serial"]: "Expenses:Food", "other": "Expenses:Travel"}
+        unknown = dict(charge, serial="unknown")
+        credit.update(description="zx 9987", amount=charge["amount"])
+        foreign = dict(credit, foreignAmount="2.00", foreignCurrency="USD")
+        pending = dict(
+            row=unknown,
+            decision=dict(action="pending"),
+            entry_id=None,
+            rule="needs_you",
+        )
+        for refund in (credit, foreign):
+            for rows in permutations([charge, other, unknown, refund]):
+                statement["rows"] = list(rows)
+                position = rows.index(refund)
+                for fixed in ({}, {"unknown": pending}):
+                    # All three debits share the normalized name and exact amount.
+                    # Scan in statement order as the original planner did.
+                    visible = (
+                        set(accounts)
+                        | set(fixed)
+                        | {r["serial"] for r in rows[:position]}
+                    )
+                    first = next(r["serial"] for r in rows if r["serial"] in visible)
+                    result = plan(documents, statement, self.ledger, fixed=fixed)
+                    item = result["items"][position]
+                    if first in accounts:
+                        self.assertEqual(item["rule"], "reversal")
+                        self.assertEqual(
+                            item["postings"][0]["account"], accounts[first]
+                        )
+                    else:
+                        self.assertEqual(item["rule"], "needs_you")
+                        self.assertIsNone(item["postings"])
+
     def test_card_large_history_and_repeated_reversals_normalize_linearly(self):
         from statement_rules import normal, plan
 
