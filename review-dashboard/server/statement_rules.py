@@ -67,6 +67,38 @@ def saved_choices(session):
     }
 
 
+def _card_history(actual, account, end, wanted):
+    """Latest eligible entry per requested description or merchant, first on ties."""
+    descriptions, merchants = {}, {}
+    if not wanted:
+        return descriptions, merchants
+
+    def remember(index, name, entry):
+        if name not in wanted:
+            return
+        previous = index.get(name)
+        if previous is None or (entry["date"], entry["statement"]["end"]) > (
+            previous["date"],
+            previous["statement"]["end"],
+        ):
+            index[name] = entry
+
+    prefix = "statement merchant: "
+    for entry in actual:
+        if ((entry["statement"] or {}).get("end") or "9999") >= end or not activity(
+            entry, account
+        ):
+            continue
+        description = entry["description"]
+        remember(descriptions, normal(description), entry)
+        if " — " in description:
+            remember(descriptions, normal(description.rsplit(" — ", 1)[1]), entry)
+        for note in entry.get("notes", []):
+            if note.startswith(prefix):
+                remember(merchants, normal(note.removeprefix(prefix)), entry)
+    return descriptions, merchants
+
+
 def plan(documents, statement, root, *, fixed=None):
     fixed = fixed or {}
     if statement.get("kind") == "bank":
@@ -208,29 +240,30 @@ def plan(documents, statement, root, *, fixed=None):
             )
     for serial in tied:
         decisions[serial]["tiebreak"] = True
-    history = [
-        e
-        for e in actual
-        if ((e["statement"] or {}).get("end") or "9999") < statement["periodEnd"]
-        and activity(e, account)
-    ]
+    names = {r["serial"]: normal(r["description"]) for r in rows}
+    wanted = {
+        names[r["serial"]]
+        for r in rows
+        if r["serial"] not in decisions and not r.get("foreignAmount")
+    }
+    descriptions, merchants = _card_history(
+        actual, account, statement["periodEnd"], wanted
+    )
+    first_debit, first_decided = {}, {}
+    for row in rows:
+        if row["direction"] == "Debit":
+            serial = row["serial"]
+            key = names[serial], row["amount"]
+            first_debit.setdefault(key, serial)
+            if serial in decisions:
+                first_decided.setdefault(key, decisions[serial])
     for row in rows:
         if row["serial"] in decisions:
             continue
-        n = normal(row["description"])
-        precedents = [
-            e
-            for e in history
-            if normal(e["description"].split(" — ")[-1]) == n
-            or normal(e["description"]) == n
-        ]
-        if precedents:
-            last = max(precedents, key=lambda e: (e["date"], e["statement"]["end"]))
-            postings = (
-                None
-                if row.get("foreignAmount")
-                else scaled_postings(last, row, account)
-            )
+        n = names[row["serial"]]
+        last = descriptions.get(n)
+        if last and not row.get("foreignAmount"):
+            postings = scaled_postings(last, row, account)
             if postings:
                 settle(
                     row,
@@ -239,21 +272,12 @@ def plan(documents, statement, root, *, fixed=None):
                     postings=postings,
                 )
                 continue
-        # Evidenced reversal of a charge on this very statement, including a
-        # charge already recorded before the statement arrived.
-        opposite = [
-            r
-            for r in rows
-            if r["serial"] != row["serial"]
-            and normal(r["description"]) == n
-            and r["amount"] == row["amount"]
-            and r["direction"] != row["direction"]
-        ]
-        pair = next(
-            (decisions[r["serial"]] for r in opposite if r["serial"] in decisions), None
-        )
-        if pair and row["direction"] == "Credit":
-            template = by_id.get(pair["entry_id"])
+        if row["direction"] == "Credit":
+            # The first debit wins once visited, even if it needs review. Until
+            # then only decisions made before this pass are visible ahead of us.
+            key = n, row["amount"]
+            pair = decisions.get(first_debit.get(key)) or first_decided.get(key)
+            template = by_id.get(pair["entry_id"]) if pair else None
             postings = scaled_postings(template, row, account) if template else None
             if postings:
                 settle(
@@ -263,22 +287,9 @@ def plan(documents, statement, root, *, fixed=None):
                     postings=postings,
                 )
                 continue
-        merchants = [
-            e
-            for e in history
-            if any(
-                note.startswith("statement merchant: ")
-                and normal(note.removeprefix("statement merchant: ")) == n
-                for note in e.get("notes", [])
-            )
-        ]
-        if merchants:
-            last = max(merchants, key=lambda e: (e["date"], e["statement"]["end"]))
-            postings = (
-                None
-                if row.get("foreignAmount")
-                else scaled_postings(last, row, account)
-            )
+        last = merchants.get(n)
+        if last and not row.get("foreignAmount"):
+            postings = scaled_postings(last, row, account)
             if postings:
                 settle(
                     row,

@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Card statement checklists open faster for large statements and long purchase
+  histories. The matching rules are unchanged.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   No database changes are needed.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
