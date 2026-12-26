@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Arrow keys move between entries faster in **Explorer** and **Journal** when the
+  details pane is closed, especially in months with many entries.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`. The
+   database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
