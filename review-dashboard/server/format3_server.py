@@ -289,7 +289,9 @@ def finish_statements(store, statements):
     clears (only here, at startup). Applied periods file their other attempts again."""
     from statements import apply_key
 
-    for s in statements.all():
+    sessions = statements.all()
+    filing = None
+    for s in sessions:
         if s["state"] == "applying" and s.get("apply_started"):
             saved = next(
                 (
@@ -304,7 +306,11 @@ def finish_statements(store, statements):
                 s.update(state="applied", result=saved, waiting=None)
             statements.put(s)
         if s["state"] == "applied" and not s.get("discarded_until"):
-            statements.file_others(s)
+            # The startup ledger lock pins the summaries. Load them only when needed,
+            # after any earlier receipt recovery has been persisted.
+            if filing is None:
+                filing = statements.filing_index(sessions)
+            statements.file_others(s, filing=filing)
 
 
 @contextmanager
