@@ -77,14 +77,6 @@ def apply_key(session):
     ).hexdigest()
 
 
-def filing_period(session):
-    """A completed session can still need upload cleanup without a known period."""
-    statement = session.get("statement") or {}
-    if statement.get("account") and statement.get("periodEnd"):
-        return statement["account"], statement["periodEnd"]
-    return None
-
-
 def checklist_revision(session):
     if "plan" not in session:
         return None
@@ -1866,47 +1858,41 @@ class Statements:
             self.in_flight.discard(s["id"])
         return True
 
-    def filing_index(self, sessions=None):
-        """Pending attempts in session order, grouped by committed account and period."""
-        path = "data/card-statements.json"
-        summaries = {}
-        for item in self.documents(path)[self.ledger / path]:
-            summaries.setdefault((item["account"], item["end"]), item)
-
-        attempts = {}
-        if sessions is None:
-            sessions = self.all()
-        for other in sessions:
-            if other.get("discarded_until") or other["state"] in (
-                "applied",
-                "already_filed",
-            ):
-                continue
-            period = filing_period(other)
-            if summary := summaries.get(period):
-                attempts.setdefault(period, []).append((other, summary))
-        return attempts
-
-    def file_others(self, s, *, filing=None):
-        """File each period once, after a commit or during startup recovery."""
+    def file_others(self, s):
+        """Other attempts at an applied period are history too. Only after a commit, never from an
+        uncommitted summary a list request might see; format 3 recovery repeats it from the store."""
         with self.mutex:
-            if filing is None:
-                filing = self.filing_index()
-            for other, summary in filing.pop(filing_period(s), ()):
-                if other["id"] == s["id"]:
-                    continue
-                # Keep the startup scan intact for later receipt checks. A stale
-                # replay cannot overwrite this generation through put().
-                filed = dict(
-                    other,
-                    state="already_filed",
-                    filed=summary,
-                    apply_started=False,
-                    waiting=None,
-                    generation=other.get("generation", 0) + 1,
-                )
-                self.put(filed, force=True)
-                self.remove_files(filed)
+            summary = next(
+                (
+                    item
+                    for item in self.documents("data/card-statements.json")[
+                        self.ledger / "data/card-statements.json"
+                    ]
+                    if item["account"] == s["statement"]["account"]
+                    and item["end"] == s["statement"]["periodEnd"]
+                ),
+                None,
+            )
+            for other in self.all():
+                if (
+                    summary
+                    and other["id"] != s["id"]
+                    and not other.get("discarded_until")
+                    and other["state"] not in ("applied", "already_filed")
+                    and other.get("statement", {}).get("account")
+                    == s["statement"]["account"]
+                    and other.get("statement", {}).get("periodEnd")
+                    == s["statement"]["periodEnd"]
+                ):
+                    other.update(
+                        state="already_filed",
+                        filed=summary,
+                        apply_started=False,
+                        waiting=None,
+                        generation=other.get("generation", 0) + 1,
+                    )
+                    self.put(other, force=True)
+                    self.remove_files(other)
         self.remove_files(s)
 
 

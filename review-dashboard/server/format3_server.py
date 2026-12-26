@@ -290,7 +290,12 @@ def finish_statements(store, statements):
     from statements import apply_key
 
     sessions = statements.all()
-    filing = None
+    # Before workers start, a scan containing only completed sessions cannot
+    # have another attempt to file. Mixed queues need fresh reads after each
+    # Apply because filing can advance a later session's generation.
+    completed_only = all(
+        s.get("state") in ("applied", "already_filed") for s in sessions
+    )
     for s in sessions:
         if s["state"] == "applying" and s.get("apply_started"):
             saved = next(
@@ -306,11 +311,13 @@ def finish_statements(store, statements):
                 s.update(state="applied", result=saved, waiting=None)
             statements.put(s)
         if s["state"] == "applied" and not s.get("discarded_until"):
-            # The startup ledger lock pins the summaries. Load them only when needed,
-            # after any earlier receipt recovery has been persisted.
-            if filing is None:
-                filing = statements.filing_index(sessions)
-            statements.file_others(s, filing=filing)
+            statement = s.get("statement") or {}
+            if completed_only or not (
+                statement.get("account") and statement.get("periodEnd")
+            ):
+                statements.remove_files(s)
+            else:
+                statements.file_others(s)
 
 
 @contextmanager

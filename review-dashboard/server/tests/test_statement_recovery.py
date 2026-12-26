@@ -41,7 +41,46 @@ class StatementRecoveryTests(TestCase):
     def upload(self, session):
         return self.sessions.folder(session["id"]) / "read.pdf"
 
-    def test_one_scan_and_projection_file_only_matching_attempts_once(self):
+    def test_completed_sessions_only_need_one_scan_and_upload_cleanup(self):
+        first = self.session(1, "applied")
+        second = self.session(2, "applied")
+        filed = self.session(3, "already_filed")
+        discarded = self.session(4, "applied", discarded_until=now())
+        original = self.sessions.folder(first["id"]) / "original.pdf"
+        original.touch()
+        with (
+            patch.object(self.sessions, "all", wraps=self.sessions.all) as scan,
+            patch.object(self.sessions, "put", wraps=self.sessions.put) as put,
+        ):
+            finish_statements(self.store, self.sessions)
+        scan.assert_called_once_with()
+        put.assert_not_called()
+        self.documents.assert_not_called()
+        self.store.receipts.assert_not_called()
+        self.assertFalse(original.exists())
+        for session in (first, second):
+            self.assertFalse(self.upload(session).exists())
+        for session in (filed, discarded):
+            self.assertTrue(self.upload(session).exists())
+
+    def test_cleanup_failure_stops_in_order_and_is_retried_at_restart(self):
+        sessions = [self.session(i, "applied") for i in range(3)]
+        blocked = self.upload(sessions[1])
+        blocked.unlink()
+        blocked.mkdir()
+        with (
+            patch.object(self.sessions, "all", return_value=sessions),
+            self.assertRaises(OSError),
+        ):
+            finish_statements(self.store, self.sessions)
+        self.assertFalse(self.upload(sessions[0]).exists())
+        self.assertTrue(self.upload(sessions[2]).exists())
+        blocked.rmdir()
+        blocked.touch()
+        finish_statements(self.store, self.sessions)
+        self.assertFalse(any(self.upload(s).exists() for s in sessions))
+
+    def test_mixed_sessions_use_normal_filing_and_only_match_once(self):
         first = self.session(1, "applied")
         second = self.session(2, "applied")
         stale = self.session(3, "applied", "Stale")
@@ -52,10 +91,21 @@ class StatementRecoveryTests(TestCase):
             self.session(7, "already_filed"),
             self.session(8, "applied", discarded_until=now()),
         ]
-        with patch.object(self.sessions, "all", wraps=self.sessions.all) as scan:
+        scan = self.sessions.all
+        with (
+            patch.object(
+                self.sessions,
+                "all",
+                side_effect=lambda: sorted(scan(), key=lambda s: s["id"]),
+            ),
+            patch.object(
+                self.sessions, "file_others", wraps=self.sessions.file_others
+            ) as file_others,
+        ):
             finish_statements(self.store, self.sessions)
-        scan.assert_called_once_with()
-        self.documents.assert_called_once_with("data/card-statements.json")
+        self.assertEqual(
+            file_others.call_args_list, [call(first), call(second), call(stale)]
+        )
         self.store.receipts.assert_not_called()
         for session in (first, second, stale, other):
             self.assertFalse(self.upload(session).exists())

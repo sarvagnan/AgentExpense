@@ -14,8 +14,8 @@ that fails and keep its output.
 
 ### Changed
 
-- The server starts faster when it still holds several recently applied statements.
-  It checks the saved statements and their other upload attempts in one pass.
+- The server starts faster when all retained statement sessions are complete.
+  It cleans up leftover uploads without checking for other attempts to file.
 
 ### Upgrade notes
 
