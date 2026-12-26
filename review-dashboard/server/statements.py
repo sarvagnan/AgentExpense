@@ -77,6 +77,14 @@ def apply_key(session):
     ).hexdigest()
 
 
+def filing_period(session):
+    """A completed session can still need upload cleanup without a known period."""
+    statement = session.get("statement") or {}
+    if statement.get("account") and statement.get("periodEnd"):
+        return statement["account"], statement["periodEnd"]
+    return None
+
+
 def checklist_revision(session):
     if "plan" not in session:
         return None
@@ -1874,8 +1882,7 @@ class Statements:
                 "already_filed",
             ):
                 continue
-            statement = other.get("statement") or {}
-            period = statement.get("account"), statement.get("periodEnd")
+            period = filing_period(other)
             if summary := summaries.get(period):
                 attempts.setdefault(period, []).append((other, summary))
         return attempts
@@ -1885,8 +1892,7 @@ class Statements:
         with self.mutex:
             if filing is None:
                 filing = self.filing_index()
-            period = s["statement"]["account"], s["statement"]["periodEnd"]
-            for other, summary in filing.pop(period, ()):
+            for other, summary in filing.pop(filing_period(s), ()):
                 if other["id"] == s["id"]:
                     continue
                 # Keep the startup scan intact for later receipt checks. A stale

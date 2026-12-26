@@ -67,6 +67,23 @@ class StatementRecoveryTests(TestCase):
         for session in untouched:
             self.assertTrue(self.upload(session).exists())
 
+    def test_applied_without_a_period_cleans_up_only_its_own_upload(self):
+        missing = self.session(1, "applied")
+        del missing["statement"]
+        self.sessions.put(missing)
+        partial = self.session(2, "applied")
+        del partial["statement"]["periodEnd"]
+        self.sessions.put(partial)
+        pending = self.session(3, "review")
+
+        finish_statements(self.store, self.sessions)
+
+        for session in (missing, partial):
+            self.assertFalse(self.upload(session).exists())
+            self.assertEqual(self.sessions.get(session["id"])["state"], "applied")
+        self.assertTrue(self.upload(pending).exists())
+        self.assertEqual(self.sessions.get(pending["id"])["state"], "review")
+
     def test_interrupted_apply_without_matching_receipt_only_clears_marker(self):
         pending = self.session(1, "applying", apply_started=True, generation=2)
         queued = self.session(2, "applying")
