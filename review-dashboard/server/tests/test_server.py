@@ -659,15 +659,21 @@ class ApiTests(Fixture):
         photo = png().ljust(limit, b"\0")
         statement = b"Date,Amount\n" + b"2026-10-01,2\n" * 100_000
         read = tempfile.SpooledTemporaryFile.read
+        readinto = tempfile.SpooledTemporaryFile.readinto
 
         def bounded_read(stream, size=-1):
             self.assertTrue(0 <= size <= 1024 * 1024, size)
-            return read(stream, size)
+            return read(stream, min(size, 65537))
+
+        def short_readinto(stream, buffer):
+            self.assertLessEqual(len(buffer), 1024 * 1024)
+            return readinto(stream, memoryview(buffer)[:7])
 
         with (
             self.client(worker=False) as client,
             patch("app.UPLOAD_FILE_BYTES", limit),
             patch.object(tempfile.SpooledTemporaryFile, "read", bounded_read),
+            patch.object(tempfile.SpooledTemporaryFile, "readinto", short_readinto),
         ):
             identity = self.create(client, upload=False)
             path = f"/api/drafts/{identity}/files"
@@ -696,15 +702,71 @@ class ApiTests(Fixture):
                     client.get(f"/api/drafts/{identity}").json()["files"], files
                 )
 
+    def test_failed_image_probe_can_close_its_stream_before_pdf_validation(self):
+        from pypdf import PdfWriter
+
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        data = io.BytesIO()
+        writer.write(data)
+
+        def reject(stream):
+            self.assertEqual(stream.read(5), b"%PDF-")
+            stream.close()
+            raise OSError("not a photo")
+
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            path = f"/api/drafts/{identity}/files"
+            with patch("app.Image.open", side_effect=reject) as probe:
+                response = client.post(
+                    path, files={"files": ("photo.jpg", data.getvalue())}
+                )
+            probe.assert_called_once()
+            self.assertEqual(response.status_code, 201, response.text)
+            file = response.json()["files"][0]
+            self.assertEqual(file["extension"], ".pdf")
+            self.assertEqual(
+                client.get(path + "/" + file["id"]).content, data.getvalue()
+            )
+
+    def test_upload_collision_preserves_existing_file_and_rolls_back_batch(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            path = f"/api/drafts/{identity}"
+            folder = client.app.state.drafts.folder(identity) / "files"
+            first, second = "a" * 32, "b" * 32
+            kept = folder / (second + ".png")
+            kept.write_bytes(b"retained for Cancel")
+            batch = [("files", ("receipt.png", png()))] * 2
+            with patch("app.secrets") as tokens:
+                tokens.token_hex.side_effect = [first, second]
+                response = client.post(path + "/files", files=batch)
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(list(folder.iterdir()), [kept])
+            self.assertEqual(kept.read_bytes(), b"retained for Cancel")
+            self.assertEqual(client.get(path).json()["files"], [])
+            # Different extensions cannot make two attachments with the same id.
+            with patch("app.secrets") as tokens:
+                tokens.token_hex.return_value = first
+                response = client.post(
+                    path + "/files",
+                    files=[batch[0], ("files", ("bank.csv", b"Date,Amount"))],
+                )
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(list(folder.iterdir()), [kept])
+            self.assertEqual(client.get(path).json()["files"], [])
+
     def test_interrupted_upload_copy_removes_whole_batch_and_can_retry(self):
         copy = shutil.copyfileobj
-        copies = 0
 
         def interrupted(source, target, length):
             nonlocal copies
             copies += 1
             if copies == 2:
                 target.write(source.read(10))
+                if early_eof:
+                    return
                 raise OSError("interrupted upload")
             copy(source, target, length)
 
@@ -714,13 +776,21 @@ class ApiTests(Fixture):
             folder = client.app.state.drafts.folder(identity) / "files"
             before = client.get(path).json()["files"]
             batch = [("files", ("receipt.png", png()))] * 2
-            with (
-                patch("app.shutil.copyfileobj", interrupted),
-                self.assertRaisesRegex(OSError, "interrupted upload"),
-            ):
-                client.post(path + "/files", files=batch)
-            self.assertEqual([p.name for p in folder.iterdir()], [before[0]["name"]])
-            self.assertEqual(client.get(path).json()["files"], before)
+            for early_eof, error in [
+                (True, "Incomplete attachment copy"),
+                (False, "interrupted upload"),
+            ]:
+                copies = 0
+                with (
+                    self.subTest(early_eof=early_eof),
+                    patch("app.shutil.copyfileobj", interrupted),
+                    self.assertRaisesRegex(OSError, error),
+                ):
+                    client.post(path + "/files", files=batch)
+                self.assertEqual(
+                    [p.name for p in folder.iterdir()], [before[0]["name"]]
+                )
+                self.assertEqual(client.get(path).json()["files"], before)
             retry = client.post(path + "/files", files=batch)
             self.assertEqual(retry.status_code, 201, retry.text)
             self.assertEqual(len(retry.json()["files"]), 3)
