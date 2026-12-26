@@ -1,7 +1,16 @@
 import * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { reloadData, observeDataStatus, savedViewRevision } from "../data";
-import { api, type ApiError, type Draft, request, isRemoved, rememberRemoved } from "./api";
+import {
+  api,
+  type ApiError,
+  type Draft,
+  request,
+  isRemoved,
+  rememberRemoved,
+  removalRevision,
+  restoreListedItem,
+} from "./api";
 import type { ReviewQueue } from "../review/weekly-api";
 import type { AgentStatus } from "./agent-status";
 import { statementsApi, type StatementQueueItem } from "./statements-api";
@@ -135,6 +144,7 @@ export function useDrafts(ready = true) {
           clearTimeout(retry.current);
           retry.current = undefined;
           if (superseded()) continue;
+          const started = removalRevision;
           const [{ drafts: listed, review: weekly, fresh }, status, statementList, trash, check] =
             await Promise.all([
               api.queue(requestController.signal),
@@ -143,7 +153,7 @@ export function useDrafts(ready = true) {
                 conditional: true,
               }),
               statementsApi.queue(requestController.signal, latestStatements.current),
-              request<{ items: unknown[]; fresh?: false }>("trash", {
+              request<{ items: { id: string }[]; fresh?: false }>("trash", {
                 signal: requestController.signal,
                 conditional: true,
               }),
@@ -161,9 +171,18 @@ export function useDrafts(ready = true) {
           if (superseded()) return;
           for (const d of listed) if (d.trashed_at) rememberRemoved(d);
           stale.current = fresh === false || statementList.fresh === false || trash.fresh === false;
-          const next = newestFirst(listed.filter((d) => !d.trashed_at && !isRemoved(d.id)));
-          const nextStatements = statementList.sessions.filter(
-            (s) => !s.trashed_at && !isRemoved(s.id),
+          // Only a published poll can retire a removal. The lists and Trash
+          // can straddle a write, so wait for agreement before showing the row.
+          const visible = (item: { id: string; trashed_at?: string | null }, current: boolean) => {
+            if (item.trashed_at) return false;
+            if (!isRemoved(item.id)) return true;
+            if (!current || trash.fresh === false) return false;
+            if (trash.items.some((entry) => entry.id === item.id)) return false;
+            return restoreListedItem(item.id, started);
+          };
+          const next = newestFirst(listed.filter((d) => visible(d, fresh !== false)));
+          const nextStatements = statementList.sessions.filter((s) =>
+            visible(s, statementList.fresh !== false),
           );
           if (mounted.current && token === runToken.current) {
             if (trash.fresh !== false && trash.items.length !== lastTrashCount.current) {
@@ -346,7 +365,8 @@ export function useDrafts(ready = true) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A change in running work restarts the poll immediately.
   }, [abortActive, ready, runRefresh, running]);
   useEffect(() => {
-    const restored = () => setDiscarded("");
+    const restored = (event: Event) =>
+      setDiscarded((id) => (id === (event as CustomEvent<string>).detail ? "" : id));
     window.addEventListener("item-restored", restored);
     return () => window.removeEventListener("item-restored", restored);
   }, []);

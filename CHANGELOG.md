@@ -17,11 +17,18 @@ that fails and keep its output.
 - Background Queue checks download only statement status and display details.
   Opening a statement still loads the complete checklist.
 
+### Fixed
+
+- Queue and Add show statements and drafts restored in another tab after
+  a refresh or when you return to the tab. Add retries a failed result lookup
+  even when the list has not changed.
+
 ### Upgrade notes
 
 1. Install the release in **Settings › Installation & updates**, or run `make update`.
    No database changes are needed.
-2. Reload open dashboard tabs to use the smaller statement checks.
+2. Reload open dashboard tabs once to use the smaller statement checks and
+   pick up restores from other tabs.
 
 ## [0.4.2] - 2026-12-26
 

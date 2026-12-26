@@ -33,6 +33,7 @@ test("Discard suppresses later result GETs and stale list rows", async () => {
   const run = (removed) => {
     vm.runInNewContext(compile("../app/live/add-results.tsx"), {
       exports,
+      AbortController,
       window: { addEventListener() {}, removeEventListener() {} },
       require: (name) =>
         name === "react"
@@ -178,6 +179,7 @@ test("Just added follows the actual ledger after Delete and Restore", () => {
       };
     vm.runInNewContext(compile("../app/live/add-results.tsx"), {
       exports,
+      AbortController,
       window: { addEventListener() {}, removeEventListener() {} },
       require: (name) =>
         name === "react"
