@@ -15,7 +15,7 @@ from support import (
 )
 from audit import records
 from drafts import Drafts
-from retention_service import AdditionTimes, Retention
+from retention_service import AdditionTimes, Retention, coverage
 from replacements import entry_hash
 from store import load, dump, entries
 
@@ -406,6 +406,90 @@ class RetentionTests(Fixture):
                 ),
                 ("editing", None, None),
             )
+
+    def test_delete_preview_matches_individual_coverage_with_one_sort(self):
+        day = "2026-10-15"
+        bank = posting("bank", "-1")
+        credit = posting("bank", "1")
+        card = posting("card", "-1")
+        cash = posting("cash", "-1")
+        wallet = posting("wallet", "-1")
+        other = posting("other", "-1")
+
+        def payment(name, *postings, date=day, **fields):
+            return store_entry(name, date, name, list(postings), **fields)
+
+        candidates = [
+            payment("after", bank, date="2026-10-16"),
+            payment("direct", cash, statement={"end": day}),
+            payment("member", cash),
+            payment("assertion", cash),
+            payment("shared", cash),
+            payment("equal", bank),
+            payment("two payers", other, bank),
+            payment("refund", credit, posting("card", "1")),
+            payment("negative category", posting("expense", "-1"), credit),
+            payment("cash paid", cash, credit),
+            payment("wallet paid", credit, wallet),
+            payment("card paid", card, credit),
+            payment("other bank", other, credit),
+            payment("before", bank, date="2026-10-14"),
+        ]
+        statements = [
+            {"assertion-id": "assertion", "members": [{"entry-id": "shared"}]},
+            {"members": [{"entry-id": "member"}, {"entry-id": "shared"}, {}]},
+        ]
+        balance = {"assert": {"amount": "5", "commodity": "INR"}}
+        rows = [
+            *candidates,
+            payment("latest", posting("bank", "0", **balance)),
+            payment("older", posting("bank", "0", **balance), date="2026-10-01"),
+            payment("card balance", posting("card", "0", **balance)),
+        ]
+        docs = {
+            self.ledger / "data/expenses/2026.json": rows,
+            self.ledger / "data/card-statements.json": statements,
+            self.ledger / "data/accounts.json": {
+                "accounts": {
+                    name: {"kind": kind}
+                    for name, kind in [
+                        ("bank", "bank"),
+                        ("other", "bank"),
+                        ("cash", "cash"),
+                        ("wallet", "wallet"),
+                        ("card", "card"),
+                    ]
+                }
+            },
+        }
+        added = (self.now - timedelta(days=10)).isoformat()
+        self.service.history.times = {e["id"]: added for e in candidates}
+        before = dict(delete_days=7, trash_days=7, saved_hours=24)
+
+        def preview():
+            with patch("retention_service.entries", wraps=entries) as sorted_rows:
+                result = self.service.preview(
+                    dict(before, delete_days=30),
+                    documents=docs,
+                    lines=[],
+                    before=before,
+                )
+            sorted_rows.assert_called_once_with(docs)
+            expected = [
+                dict(id=e["id"], description=e["description"])
+                for e in entries(docs)
+                if e in candidates and not coverage(docs, self.ledger, e)
+            ]
+            self.assertEqual(result["deletable_again"], expected)
+            return [e["id"] for e in expected]
+
+        self.assertEqual(
+            preview(), ["cash paid", "wallet paid", "card paid", "other bank", "after"]
+        )
+        # A second preview sees changed claims and balances, even for the same IDs.
+        statements.clear()
+        rows[:] = candidates
+        self.assertEqual(len(preview()), len(candidates) - 1)
 
     def test_settings_preview_immediate_effects_and_permanent_removal(self):
         e = self.add()

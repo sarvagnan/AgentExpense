@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- When you extend the Delete time limit in Settings, the list of entries you can
+  delete again loads faster on large ledgers.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   The database and time limits stay unchanged.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

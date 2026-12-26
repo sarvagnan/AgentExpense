@@ -114,6 +114,45 @@ def coverage(documents, root, entry, *, restoring=False):
     return None
 
 
+def _preview_coverage(documents, root, rows):
+    """Index Delete coverage for this preview only. Saves recheck with coverage()."""
+    kinds = {
+        name: account.get("kind")
+        for name, account in documents[root / "data/accounts.json"]["accounts"].items()
+    }
+    claimed = set()
+    for statement in documents[root / "data/card-statements.json"]:
+        claimed.add(statement.get("assertion-id"))
+        claimed.update(m.get("entry-id") for m in statement.get("members", []))
+
+    # entries() is chronological. Even an ineligible row can cover earlier payments.
+    bank_through = {}
+    for row in rows:
+        for posting in row["postings"]:
+            account = posting["account"]
+            if posting["assert"] and kinds.get(account) == "bank":
+                bank_through[account] = row["date"]
+
+    def covered(entry):
+        if (entry["statement"] or {}).get("end") or entry["id"] in claimed:
+            return True
+        payers = {
+            p["account"]
+            for p in entry["postings"]
+            if kinds.get(p["account"]) in ("bank", "card", "cash", "wallet")
+            and Decimal(p["amount"]) < 0
+        }
+        if not payers:
+            payers = {
+                p["account"]
+                for p in entry["postings"]
+                if kinds.get(p["account"]) in ("bank", "card")
+            }
+        return any(bank_through.get(account, "") >= entry["date"] for account in payers)
+
+    return covered
+
+
 def file_plan(documents, root, entry, reserved=(), *, evidence_root=None):
     owned, kept = [], []
     for source in entry["evidence"]:
@@ -355,7 +394,9 @@ class Retention:
                     additions.setdefault(line["entry_id"], line["time"])
             oldest = now - timedelta(days=values["delete_days"])
             newest = now - timedelta(days=before["delete_days"])
-            for e in entries(docs):
+            rows = entries(docs)
+            covered = _preview_coverage(docs, root, rows)
+            for e in rows:
                 identity = e["id"]
                 if identity in history.initial:
                     continue
@@ -363,7 +404,7 @@ class Retention:
                 if (
                     added
                     and oldest < datetime.fromisoformat(added) <= newest
-                    and not coverage(docs, root, e)
+                    and not covered(e)
                 ):
                     reopened.append(dict(id=identity, description=e["description"]))
         return dict(
