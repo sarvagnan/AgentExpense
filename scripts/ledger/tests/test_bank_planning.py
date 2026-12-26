@@ -1,12 +1,14 @@
 """Bank planning against mixed filed and unfiled activity."""
 
+from copy import deepcopy
+import os
 from pathlib import Path
 from random import Random
-import re
 import unittest
 from unittest.mock import patch
 
 from test_ledger import entry, posting, statement_row
+import bank_plan_reference
 import reconcile_bank
 
 BANK = "Assets:Bank:Savings Account"
@@ -47,109 +49,183 @@ def plan(payments, rows, members=(), *, debt=False, **options):
     return reconcile_bank.bank_plan(documents, statement, root, **options)
 
 
-class FullScan:
-    """The pre-index search space and precedent rule, independent of the indexes."""
+def mixed_history(seed):
+    """Generate a reproducible in-memory ledger and an overlapping statement."""
+    rng = Random(seed)
+    root = Path("fixture")
+    currency = rng.choice(["INR", "EUR"])
+    foreign = rng.choice(["USD", "GBP"])
+    payments, rows = [], []
+    first, second, current = [], [], []
+    for i in range(rng.randint(12, 24)):
+        day = rng.randint(5, 19)
+        amount = rng.choice(["10", "10.00", "15.00", "25.00"])
+        name = rng.choice(["Straße_商店", "STRASSE 商店", "Rail", "Cafe", "!!!"])
+        ref = rng.choice([None, "POS-1", "POS-2", f"TX-{i}"])
+        e = payment(
+            i,
+            day,
+            amount,
+            f"Expenses:Shop{i}",
+            description=name,
+            references={"reference": ref},
+        )
+        payments.append(e)
+        printed = row(
+            f"old{i}",
+            day,
+            amount,
+            name,
+            reference=ref,
+            balance=rng.choice([None, "100.00", "90"]),
+        )
+        if rng.randrange(5) == 0:
+            printed["direction"] = "Credit"
+            e["postings"] = [
+                posting("Expenses:Refund", "-" + amount),
+                posting(BANK, amount),
+            ]
+        if i % 2:
+            if rng.randrange(3) == 0:
+                e["status"] = "pending"
+            continue
+        member = {**printed, "entry-id": e["id"]}
+        if day <= 12:
+            first.append(member)
+        if 8 <= day <= 18:
+            second.append(member)
+        if day == 19:
+            current.append(member)
+            rows.append(printed)
+        end = 12 if day <= 12 else 18 if day <= 18 else 28
+        e["statement"] = statement_row(end=f"2026-01-{end}", serial=printed["serial"])
+        if 8 <= day <= 18:
+            rows.append(
+                dict(
+                    printed,
+                    serial=f"new{i}",
+                    reference=rng.choice([ref, None]),
+                    balance=rng.choice([printed["balance"], None, "90.00"]),
+                )
+            )
 
-    def __init__(self, previous, available, account):
-        self.previous = previous
-        self.available = available
-
-    def members(self, row):
-        return self.previous
-
-    def candidates(self, row):
-        return self.available
-
-    def precedent(self, row):
-        def normal(value):
-            return re.sub(r"[\W_]+", " ", value.casefold()).strip()
-
-        name = normal(row["description"])
-        matches = [
-            e
-            for e in self.available
-            if name
-            and e["status"] == "confirmed"
-            and e["date"] < row["date"]
-            and normal(e["description"]) == name
+    # A repeated signed amount makes two equally good pairings. The prior
+    # description also ties on date but must use the first entry in ledger order.
+    for i in (30, 31):
+        payments.append(
+            payment(i, 21, "42", f"Expenses:Tie{i}", description="Straße_商店")
+        )
+        rows.append(row(f"tie{i}", 21, "42.00", "STRASSE 商店"))
+    rows.append(row("prior", 22, "32", "Strasse / 商店"))
+    payments.append(payment(36, 22, "39", description="Straße_商店"))
+    split = payment(32, 20, "10")
+    split["postings"][:1] = [posting("Expenses:A", "4"), posting("Expenses:B", "6")]
+    estimate = payment(33, 20, "9.50")
+    if seed % 2:
+        estimate["postings"][0] = posting(
+            "Expenses:Travel",
+            "2",
+            foreign,
+            cost=dict(amount="9.50", commodity=currency, per="total"),
+        )
+    else:
+        estimate["original-amount"] = dict(amount="-2", commodity=foreign)
+    held = payment(34, 25, "10", references={"reference": "held"})
+    fixed = row("held", 25, reference="held")
+    if seed % 4 == 0:
+        # Multiple account postings must not reject a previously filed, reserved
+        # entry. The original planner checks only entries eligible for this row.
+        held["postings"][1:] = [posting(BANK, "-4"), posting(BANK, "-6")]
+        current.append({**fixed, "entry-id": held["id"]})
+    payments.extend([split, estimate, held, payment(35, 29)])
+    pending = seed % 4 == 1
+    choice = dict(
+        row=fixed,
+        rule="manual",
+        needs_user=False,
+        decision=dict(action="pending", account="Expenses:Uncategorized")
+        if pending
+        else dict(action="match", entry_id=held["id"]),
+    )
+    rows.extend(
+        [
+            fixed,
+            row("foreign", 20, "11", foreignAmount="2.00", foreignCurrency=foreign),
+            row(
+                "alias",
+                15,
+                amount=payments[0]["postings"][1]["amount"].lstrip("-"),
+                reference="old0",
+            ),
+            row("ordinary", 20, "10"),
+            row("refund", 13, "15") | {"direction": "Credit"},
         ]
-        return max(matches, key=lambda e: e["date"], default=None)
+    )
+    debt = seed % 3 == 0
+    if debt:
+        # An older card statement can bill an entry without a bank member row.
+        payments.append(
+            payment(
+                37, 17, "15", statement=statement_row(end="2026-01-18", serial="billed")
+            )
+        )
+        rows.append(row("later", 18, "15", "Rail"))
+    for e in payments:
+        for p in e["postings"]:
+            if p["commodity"] == "INR":
+                p["commodity"] = currency
+    rng.shuffle(payments)
+    rng.shuffle(rows)
+    documents = {
+        root / "data/accounts.json": {"accounts": {BANK: {"currency": currency}}},
+        root / "data/expenses/2026.json": payments,
+        root / "data/card-statements.json": [
+            dict(account=BANK, start="2026-01-01", end="2026-01-12", members=first),
+            dict(account=BANK, start="2026-01-08", end="2026-01-18", members=second),
+            dict(account=BANK, start="2026-01-08", end="2026-01-28", members=current),
+        ],
+    }
+    statement = dict(
+        account=BANK,
+        kind="bank",
+        periodStart="2026-01-08",
+        periodEnd="2026-01-28",
+        rows=rows,
+    )
+    if debt:
+        statement["sourceBalanceStyle"] = "debt"
+    options = dict(
+        start_date="2026-01-10",
+        fixed={"held": choice},
+        reserved=[] if pending else [held["id"]],
+    )
+    return documents, statement, root, options
 
 
 class BankPlanningTests(unittest.TestCase):
     def test_complete_plans_match_full_scans_for_mixed_history(self):
-        # The same merchant and amounts recur across overlapping exports and
-        # manual entries. Vary row order, ledger ties, references and balances.
-        for seed in range(40):
-            rng = Random(seed)
-            payments, members, rows = [], [], []
-            for i in range(18):
-                day = rng.randint(1, 6)
-                amount = rng.choice(["10", "10.00", "15.00", "25.00"])
-                name = rng.choice(["Straße_商店", "STRASSE 商店", "Rail", "Cafe"])
-                ref = rng.choice([None, "POS-1", "POS-2", f"TX-{i}"])
-                e = payment(
-                    i,
-                    day,
-                    amount,
-                    f"Expenses:Shop{i}",
-                    description=name,
-                    references={"reference": ref},
-                )
-                payments.append(e)
-                if i < 9:
-                    e["statement"] = statement_row(end="2026-01-15", serial=f"old{i}")
-                    old = row(
-                        f"old{i}",
-                        day,
-                        amount,
-                        name,
-                        reference=ref,
-                        balance=rng.choice([None, "100.00", "90"]),
-                    )
-                    members.append({**old, "entry-id": e["id"]})
-                    rows.append(
-                        dict(
-                            old,
-                            serial=f"new{i}",
-                            reference=rng.choice([ref, None]),
-                            balance=rng.choice([old["balance"], None, "90.00"]),
-                        )
-                    )
-            estimate = payment(20, 5, "9.50")
-            estimate["postings"][0] = posting(
-                "Expenses:Travel",
-                "2",
-                "USD",
-                cost=dict(amount="9.50", commodity="INR", per="total"),
-            )
-            payments.append(estimate)
-            rows.extend(
-                [
-                    row(
-                        "foreign", 5, "11", foreignAmount="2.00", foreignCurrency="USD"
-                    ),
-                    row(
-                        "alias",
-                        4,
-                        payments[0]["postings"][0]["amount"],
-                        reference="old0",
-                    ),
-                    row("ordinary", 5, "10"),
-                    row("prior", 5, "32", "Strasse / 商店"),
-                    row("refund", 5, "15") | {"direction": "Credit"},
-                ]
-            )
-            rng.shuffle(rows)
-            options = dict(
-                debt=seed % 3 == 0,
-                start_date="2026-01-02",
-                reserved=[payments[-2]["id"]],
-            )
+        # Increase AGENTEXPENSE_BANK_CASES for a larger offline sweep.
+        cases = max(64, int(os.environ.get("AGENTEXPENSE_BANK_CASES", "64")))
+        for seed in range(cases):
             with self.subTest(seed=seed):
-                with patch.object(reconcile_bank, "_History", FullScan):
-                    expected = plan(payments, rows, members, **options)
-                self.assertEqual(plan(payments, rows, members, **options), expected)
+                inputs = mixed_history(seed)
+                docs, statement, root, options = deepcopy(inputs)
+                expected = bank_plan_reference.bank_plan(
+                    docs, statement, root, **options
+                )
+                docs, statement, root, options = inputs
+                self.assertEqual(
+                    reconcile_bank.bank_plan(docs, statement, root, **options), expected
+                )
+
+    def test_eligible_multi_posting_refusal_matches_full_scan(self):
+        docs, statement, root, options = mixed_history(4)
+        statement["rows"].append(row("retry", 26, reference="held"))
+        with self.assertRaisesRegex(ValueError, "exactly one card posting") as expected:
+            bank_plan_reference.bank_plan(docs, statement, root, **options)
+        with self.assertRaises(ValueError) as actual:
+            reconcile_bank.bank_plan(docs, statement, root, **options)
+        self.assertEqual(actual.exception.args, expected.exception.args)
 
     def test_multiple_account_postings_are_checked_only_when_eligible(self):
         split = payment(1, references={"reference": "paid"})
