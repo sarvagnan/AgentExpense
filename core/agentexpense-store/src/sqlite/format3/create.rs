@@ -91,7 +91,7 @@ pub fn create(
 
 #[cfg(test)]
 mod tests {
-    use super::super::identity;
+    use super::super::{identity, setup_status};
     use super::*;
     use serde_json::json;
 
@@ -141,6 +141,45 @@ mod tests {
         // A second creation never touches an existing database.
         assert!(create(&path, &documents(), INCARNATION, "t", "Again").is_err());
         assert_eq!(identity(&path).unwrap().2, 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn setup_reads_a_statement_without_entries_and_accounts_in_declaration_order() {
+        let folder = folder("setup");
+        let path = folder.join("ledger.sqlite3");
+        create(&path, &documents(), INCARNATION, "t", "Create").unwrap();
+        assert_eq!(
+            setup_status(&path, ID, INCARNATION).unwrap(),
+            (true, vec![])
+        );
+        assert!(setup_status(&path, ID, "another incarnation").is_err());
+
+        // Exercise the statement gate independently of entries. An ordinary
+        // statement import would also record entries for its rows.
+        let mut db = Connection::open(&path).unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch(
+            r#"INSERT INTO accounts(id,position,name,body) VALUES
+                 (1,2,'Assets:Cash','{"kind":"cash"}'),
+                 (2,1,'Equity:Opening Balances','{}'),
+                 (3,0,'Liabilities:Card','{"kind":"card"}');
+               INSERT INTO object_ids VALUES ('aaaaaaaaaaaaaaaa','statement');
+               INSERT INTO statements(id,position,account_id,body) VALUES
+                 ('aaaaaaaaaaaaaaaa',0,3,'{"id":"aaaaaaaaaaaaaaaa","kind":"card",
+                 "start":"2026-01-01","end":"2026-01-31","rows":0,"credits":"0.00"}');"#,
+        )
+        .unwrap();
+        assert_eq!(
+            setup_status(&path, ID, INCARNATION).unwrap(),
+            (true, vec![])
+        );
+        tx.commit().unwrap();
+        assert_eq!(
+            setup_status(&path, ID, INCARNATION).unwrap(),
+            (false, vec!["Liabilities:Card".into(), "Assets:Cash".into()])
+        );
+        drop(db);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

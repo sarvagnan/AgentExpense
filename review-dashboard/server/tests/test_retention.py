@@ -77,6 +77,7 @@ class RetentionTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             out = response.json()
             self.assertEqual(entries(load(self.view)), [])
+            self.assertTrue(client.get("/api/setup").json()["fresh"])
             self.assertFalse((self.ledger / e["evidence"][0]).exists())
             self.assertTrue(client.post(path, json=body).json()["replayed"])
             self.assertEqual(
@@ -88,6 +89,7 @@ class RetentionTests(Fixture):
             )
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(entries(load(self.view)), [before])
+            self.assertFalse(client.get("/api/setup").json()["fresh"])
             self.assertEqual((self.ledger / e["evidence"][0]).read_bytes(), file)
             self.assertEqual(
                 (self.view / expense_path.relative_to(self.ledger)).read_bytes(),

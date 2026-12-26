@@ -128,7 +128,7 @@ API_COMMITTED_READ_SLOTS = 8
 GZIP_MINIMUM_SIZE = 1024
 COMMITTED_GET = re.compile(
     r"/api/(?:accounts/details|drafts|entries/[^/]+/retention|review(?:/details|/weekly|/sources/[^/]+)?"
-    r"|settings/retention|statements|trash)"
+    r"|settings/retention|setup|statements|trash)"
 )
 
 TRUE_QUERY = {"1", "on", "t", "true", "y", "yes"}
@@ -1952,8 +1952,7 @@ def create_app(
     def first_run_status():
         from first_run import status
 
-        with committed_reader() as reader:
-            return status(reader)
+        return status(settings)
 
     @app.post("/api/setup/about")
     def first_run_about(body: dict = Body(...)):
