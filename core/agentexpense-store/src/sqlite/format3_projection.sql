@@ -1,6 +1,6 @@
 -- Assemble the compatibility documents from the normalized rows. Replacing
 -- null placeholders preserves the original field order in each object.
-WITH wanted(path) AS (SELECT value FROM json_each(?1))
+wanted(path) AS (SELECT value FROM json_each(?1))
 SELECT 'ledger.json', json_set(body,'$.extensions',json((
     SELECT json_group_object(name,json_object('ask',json(iif(ask,'true','false'))) ORDER BY position)
     FROM extensions
@@ -15,21 +15,8 @@ SELECT 'data/accounts.json', json_object(
     ) ORDER BY a.position) FROM accounts a))
 ) WHERE ?1 IS NULL OR 'data/accounts.json' IN wanted
 UNION ALL
-SELECT d.path, (SELECT json_group_array(json(
-    json_set(
-        CASE WHEN json_type(e.body,'$.references')='object' THEN json_set(e.body,'$.references."order-id"',json((
-            SELECT json_group_array(value ORDER BY position) FROM entry_order_ids WHERE entry_id=e.id
-        ))) ELSE e.body END,
-        '$.notes',json((SELECT json_group_array(note ORDER BY position) FROM entry_notes WHERE entry_id=e.id)),
-        '$.evidence',json((SELECT json_group_array(source ORDER BY position) FROM evidence_citations WHERE entry_id=e.id)),
-        '$.postings',json((SELECT json_group_array(json(json_set(p.body,'$.account',a.name)) ORDER BY p.position)
-            FROM entry_postings p JOIN accounts a ON a.id=p.account_id WHERE p.entry_id=e.id)),
-        '$.extensions',json((SELECT json_group_object(x.name,json(v.body) ORDER BY x.position)
-            FROM extensions x LEFT JOIN entry_extensions v ON v.name=x.name AND v.entry_id=e.id)),
-        '$."possible-duplicate-of"',json((SELECT json_group_array(json_object('id',other_id,'reason',reason) ORDER BY position)
-            FROM duplicate_links WHERE entry_id=e.id))
-    )
-) ORDER BY e.position) FROM entries e WHERE e.path=d.path)
+SELECT d.path, (SELECT json_group_array(json(e.body) ORDER BY e.position)
+    FROM entry_rows e WHERE e.path=d.path)
 FROM documents d WHERE d.path GLOB 'data/expenses/*.json' AND (?1 IS NULL OR d.path IN wanted)
 UNION ALL
 SELECT 'data/forecast.json', (SELECT json_group_array(json(

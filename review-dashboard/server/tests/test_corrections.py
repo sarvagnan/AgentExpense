@@ -663,12 +663,19 @@ class CorrectionTests(Fixture):
     def test_identity_year_metadata_evidence_commit_and_audit_replay(self):
         before = self.seed(rule=True)
         body = self.body(before)
+        pending = open_form(self.settings, Drafts(self.ledger), before["id"])
         body["proposal"]["entry"].update(
             date="2027-01-02", description="Willow corrected"
         )
         op = secrets.token_hex(16)
         result = self.save(before, body, op)
         current = entries(self.load())[0]
+        with self.client(worker=False) as client:
+            status = client.get(f"/api/drafts/{pending['id']}/edit-status")
+            self.assertEqual(
+                status.json(),
+                dict(entry_id=before["id"], changed=True, date="2027-01-02"),
+            )
         self.assertEqual(current["id"], before["id"])
         self.assertEqual(current["references"], before["references"])
         self.assertEqual(current["classification"], before["classification"])
@@ -993,6 +1000,10 @@ class CorrectionTests(Fixture):
         rows = ReviewTests.seed(self, statement=True)
         e = next(r for r in rows if (r["statement"] or {}).get("end"))
         body = self.body(e)
+        opened = open_form(self.settings, Drafts(self.ledger), e["id"])
+        self.assertTrue(opened["correction"]["locked"])
+        self.assertEqual(opened["correction"]["before"], e)
+        self.assertEqual(opened["hand_form"], body["proposal"])
         body["proposal"]["entry"].update(
             description="Corrected statement workshop", date="2027-01-02"
         )
@@ -1027,6 +1038,10 @@ class CorrectionTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [e])
         self.checkpoint("Fictional unit conversion baseline")
         body = self.body(e)
+        opened = open_form(self.settings, Drafts(self.ledger), e["id"])
+        self.assertEqual(opened["correction"]["before"], e)
+        self.assertEqual(opened["correction"]["sources"], e["evidence"])
+        self.assertEqual(opened["hand_form"], body["proposal"])
         body["proposal"]["entry"]["notes"].append("A receipt note")
         self.save(e, body)
         after = entries(self.load())[0]

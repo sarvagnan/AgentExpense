@@ -180,9 +180,16 @@ class Session:
         return self._snapshots[paths]
 
     def _read_snapshot(self, paths):
-        versions, documents, data_version = self.store.snapshot(
-            paths, include_data_version=True
+        return self._pin_snapshot(
+            *self.store.snapshot(paths, include_data_version=True)
         )
+
+    def correction_documents(self, entry_id):
+        """Partial expense years for the form only. Never cache as a planner snapshot."""
+        _, documents = self._pin_snapshot(*self.store.correction_snapshot(entry_id))
+        return {self.ledger / path: value for path, value in documents.items()}
+
+    def _pin_snapshot(self, versions, documents, data_version):
         if self._versions is not None and (
             self._versions["ledger"] != versions["ledger"]
             or self._data_version != data_version

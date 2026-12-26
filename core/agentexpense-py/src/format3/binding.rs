@@ -4,8 +4,8 @@ use agentexpense_core::Decode;
 use agentexpense_core::commands::{self, Plan, plan};
 use agentexpense_core::documents::Posting;
 use agentexpense_store::sqlite::format3::{
-    Compatibility, EvidenceBusy as Busy, Format3, Result, committed_read, create, identity,
-    sha256_bytes, sha256_file,
+    Compatibility, EvidenceBusy as Busy, Format3, Result, Selection, committed_read, create,
+    identity, sha256_bytes, sha256_file,
 };
 use agentexpense_store::write::{ApplyError, WriteStore};
 use pyo3::prelude::*;
@@ -70,9 +70,30 @@ pub(crate) fn format3_committed_read(
     cutover: bool,
 ) -> PyResult<Bound<'_, PyAny>> {
     let inputs = py
-        .detach(|| committed_read(&database, paths.as_deref(), audit, entry_origins, cutover))
+        .detach(|| {
+            committed_read(
+                &database,
+                Selection::Documents(paths.as_deref()),
+                audit,
+                entry_origins,
+                cutover,
+            )
+        })
         .map_err(value_error)?;
     to_python(py, &inputs)
+}
+
+#[pyfunction]
+pub(crate) fn format3_committed_entry<'py>(
+    py: Python<'py>,
+    database: PathBuf,
+    entry_id: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (_, documents, ..) = py
+        .detach(|| committed_read(&database, Selection::Entry(entry_id), false, false, false))
+        .map_err(value_error)?;
+    let entry = documents.values().next().and_then(|rows| rows.get(0));
+    to_python(py, &entry)
 }
 
 impl Compatibility for Host {
@@ -240,13 +261,27 @@ impl SqliteCandidate {
         paths: Option<Vec<String>>,
         include_data_version: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let (versions, documents, data_version) =
-            self.0.snapshot(paths.as_deref()).map_err(value_error)?;
+        let (versions, documents, data_version) = self
+            .0
+            .snapshot(Selection::Documents(paths.as_deref()))
+            .map_err(value_error)?;
         if include_data_version {
             to_python(py, &(versions, documents, data_version))
         } else {
             to_python(py, &(versions, documents))
         }
+    }
+
+    fn correction_snapshot<'py>(
+        &self,
+        py: Python<'py>,
+        entry_id: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let inputs = self
+            .0
+            .snapshot(Selection::CorrectionForm(entry_id))
+            .map_err(value_error)?;
+        to_python(py, &inputs)
     }
 
     fn extension_definitions(&self) -> PyResult<std::collections::BTreeMap<String, String>> {
