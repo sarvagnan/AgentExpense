@@ -12,6 +12,15 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- An entry's review history opens faster after a save, especially in large ledgers.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   The database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
