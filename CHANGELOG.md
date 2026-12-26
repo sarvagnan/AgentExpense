@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Uploading several large photos or statements to a draft uses less server memory.
+  The server checks the whole batch before saving any attachments.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   The database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
