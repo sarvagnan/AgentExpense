@@ -236,8 +236,9 @@ and every other row that could use it is at least three days farther away.
 Close groups pair only where the assignment is unique across all minimum-distance
 pairings. An original-currency match can convert to the billed amount under
 the same rules. Conflicting references or original amounts and currencies
-block automatic matching. The normalized merchant must match the description
-or an explicit statement merchant note. Candidates remain available for the
+block automatic matching. The normalized merchant must match the full
+description (optionally followed by “payment”) or an explicit statement
+merchant note. Candidates remain available for the
 owner to decide. See [card matching](../scripts/statements/README.md) for
 refunds and historical allocations.
 Uncertain matches can be applied pending with `imported-after-start` when

@@ -1214,7 +1214,9 @@ class ReviewTests(Fixture):
             self.assertIn("uncommitted", response.json()["detail"])
         self.assertEqual(records(self.view), [])
 
-    def test_same_day_card_match_settles_only_for_a_unique_candidate(self):
+    def test_same_day_card_match_requires_a_unique_candidate_and_compatible_merchant(
+        self,
+    ):
         from statement_rules import plan
 
         self.seed(statement=True)
@@ -1237,15 +1239,22 @@ class ReviewTests(Fixture):
             periodEnd="2026-11-28",
             totalDue="25.00",
         )
-        for printed in ("Cable fees", "FABLE SHOP PAYMENT"):
+        for printed, needs_user in (
+            ("Cable fees", True),
+            ("Fable Shop 2", True),
+            ("FABLE SHOP PAYMENT", False),
+            ("Fable-Shop", False),
+        ):
             with self.subTest(printed=printed):
                 item = plan(
                     docs,
                     {**statement, "rows": [{**row, "description": printed}]},
                     self.ledger,
                 )["items"][0]
-                self.assertFalse(item["needs_user"])
-                self.assertEqual(item["entry_id"], candidate["id"])
+                self.assertIs(item["needs_user"], needs_user)
+                self.assertEqual(
+                    item["entry_id"], None if needs_user else candidate["id"]
+                )
                 self.assertEqual(
                     [c["entryId"] for c in item["candidates"]], [candidate["id"]]
                 )

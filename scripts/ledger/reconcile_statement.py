@@ -333,7 +333,10 @@ def match_conflict(row, entry, currency, *, tied=False):
             "Several assignments fit the dates equally well. Choose the correct entry."
         )
     name = merchant_name(row["description"])
-    if name and name == merchant_name(entry["description"]):
+    recorded_name = merchant_name(entry["description"])
+    # A statement may append a payment label. Require the entire merchant
+    # name so that a shared word or a branch number cannot settle the match.
+    if recorded_name and name in (recorded_name, recorded_name + " payment"):
         return None
     prefix = "statement merchant: "
     if name and any(
