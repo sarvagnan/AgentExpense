@@ -3,6 +3,7 @@
 from copy import deepcopy
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from itertools import product
 import secrets
 from threading import Event, Thread
 from unittest.mock import patch
@@ -109,6 +110,11 @@ class RetentionTests(Fixture):
         self.assertTrue(self.service.committed_status(e["id"])["offered"])
         self.now += timedelta(days=8)
         self.assertIn("window", self.service.committed_status(e["id"])["reason"])
+        preview = self.service.committed_preview(
+            dict(delete_days=30, trash_days=7, saved_hours=24)
+        )
+        self.assertIn(e["id"], [row["id"] for row in preview["deletable_again"]])
+        # An intervening balance must still block a Delete inside the original window.
         self.now -= timedelta(days=8)
         docs = self.load()
         docs[self.ledger / "data/accounts.json"]["accounts"][
@@ -490,6 +496,66 @@ class RetentionTests(Fixture):
         statements.clear()
         rows[:] = candidates
         self.assertEqual(len(preview()), len(candidates) - 1)
+
+    def test_delete_preview_matches_coverage_across_payment_pairs_and_dates(self):
+        accounts = {
+            "first": {"kind": "bank"},
+            "second": {"kind": "bank"},
+            "card": {"kind": "card"},
+            "cash": {"kind": "cash"},
+            "wallet": {"kind": "wallet"},
+            "category": {},
+        }
+        days = ["2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02"]
+        amounts = [("-1", "1"), ("0", "-0.00"), ("1", "1"), ("-1", "-0.01")]
+        members = []
+        statements = [{"members": members}]
+        by_year = {"2025": [], "2026": []}
+        history = AdditionTimes()
+        added = (self.now - timedelta(days=10)).isoformat()
+        for i, (day, a, b, (x, y)) in enumerate(
+            product(days, accounts, accounts, amounts)
+        ):
+            identity = f"{i:016x}"
+            row = store_entry(
+                identity, day, f"{a} and {b}", [posting(a, x), posting(b, y)]
+            )
+            if i % 13 == 0:
+                row["statement"] = {"end": day}
+            if i % 17 == 0:
+                members.append({"entry-id": identity})
+            if i % 19 == 0:
+                statements.append({"assertion-id": identity})
+            by_year[day[:4]].append(row)
+            history.times[identity] = added
+
+        # Ineligible assertions cover different dates on each bank. A later card
+        # assertion must not extend either bank's coverage or lock card payments.
+        for account, day in zip(("first", "second", "card"), days[1:], strict=True):
+            balance = posting(
+                account, "0", **{"assert": {"amount": "1", "commodity": "INR"}}
+            )
+            by_year[day[:4]].append(store_entry(account, day, "Balance", [balance]))
+        docs = {
+            self.ledger / "data/accounts.json": {"accounts": accounts},
+            self.ledger / "data/card-statements.json": statements,
+            self.ledger / "data/expenses/2025.json": by_year["2025"],
+            self.ledger / "data/expenses/2026.json": by_year["2026"],
+        }
+        before = dict(delete_days=7, trash_days=7, saved_hours=24)
+        result = self.service.preview(
+            dict(before, delete_days=30),
+            documents=docs,
+            lines=[],
+            before=before,
+            history=history,
+        )
+        expected = [
+            row["id"]
+            for row in entries(docs)
+            if row["id"] in history.times and not coverage(docs, self.ledger, row)
+        ]
+        self.assertEqual([row["id"] for row in result["deletable_again"]], expected)
 
     def test_settings_preview_immediate_effects_and_permanent_removal(self):
         e = self.add()
