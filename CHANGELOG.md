@@ -16,6 +16,7 @@ that fails and keep its output.
 
 - Card statement checklists open faster for large statements and long purchase
   histories. The matching rules are unchanged.
+- Bank statement matching is faster on ledgers with a long payment history.
 
 ### Upgrade notes
 
