@@ -16,6 +16,7 @@ from setup_writes import change_context, documents_at, plan_setup
 SETUP_REQUEST_CHANGED = (
     "This setup request changed. Check the saved accounts before starting again."
 )
+BALANCE_ACCOUNT_REQUIRED = "Choose a declared balance-sheet account"
 
 
 class SettingsRecords:
@@ -129,6 +130,39 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
     )
 
 
+def account_details_index(settings, documents):
+    """Group references for one revision, retaining only the final account details."""
+    root = settings.ledger
+    accounts = root / "data/accounts.json"
+    manifest = root / "ledger.json"
+    statements = root / "data/card-statements.json"
+    relevant = {
+        account: {
+            accounts: documents[accounts],
+            manifest: documents[manifest],
+            statements: [],
+        }
+        for account, metadata in documents[accounts]["accounts"].items()
+        if metadata.get("currency")
+    }
+    for statement in documents[statements]:
+        if statement["account"] in relevant:
+            relevant[statement["account"]][statements].append(statement)
+
+    # Preserve the first blocking transaction in document and row order. Keep
+    # whole rows for the equity checks, once even for multiple matching postings.
+    for path, rows in documents.items():
+        if path.name == "forecast.json" or path.parent.name == "expenses":
+            for row in rows:
+                for account in {p["account"] for p in row["postings"]}:
+                    if account in relevant:
+                        relevant[account].setdefault(path, []).append(row)
+    return {
+        account: account_details(settings, account, documents=subset)
+        for account, subset in relevant.items()
+    }
+
+
 def account_details(settings, account, *, documents=None):
     from decimal import Decimal
     from store import entries, load_readonly
@@ -138,7 +172,7 @@ def account_details(settings, account, *, documents=None):
         account
     )
     if not metadata or not metadata.get("currency"):
-        raise ValueError("Choose a declared balance-sheet account")
+        raise ValueError(BALANCE_ACCOUNT_REQUIRED)
     editable, reason = can_change_currency(documents, settings.ledger, account)
     opening = (
         sum(

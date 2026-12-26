@@ -343,10 +343,6 @@ class CommittedReadTests(Fixture):
                         self.assertRegex(revision, r"^[0-9a-f]{16}$")
                         body = expected[route] = dict(body, snapshot_revision=revision)
                     self.assertEqual(response.content, JSONResponse(body).body)
-            for route in (*account_routes, account_routes[0]):
-                self.assertEqual(
-                    client.get(route).content, JSONResponse(expected[route]).body
-                )
             for values, body in previews:
                 response = client.post("/api/settings/retention-preview", json=values)
                 self.assertEqual(response.status_code, 200, response.text)
@@ -358,7 +354,7 @@ class CommittedReadTests(Fixture):
                 ),
             ):
                 for route, body in expected.items():
-                    if route in (weekly_route, account_routes[1]):
+                    if route == weekly_route:
                         continue
                     with self.subTest(route=route, phase="warm"):
                         self.assertEqual(

@@ -1903,21 +1903,17 @@ def create_app(
 
     @app.get("/api/accounts/details")
     def account_details_read(request: Request, account: str):
-        from currency_settings import account_details
+        from currency_settings import BALANCE_ACCOUNT_REQUIRED, account_details_index
 
         try:
-            result = account_details_cache.committed(
-                lambda _, documents, *history: account_details(
-                    settings, account, documents=documents
-                ),
-                key=account,
+            details = account_details_cache.committed(
+                lambda _, documents, *history: account_details_index(
+                    settings, documents
+                )
             )
-            return conditional_json(
-                request,
-                Response(result, media_type="application/json")
-                if isinstance(result, bytes)
-                else result,
-            )
+            if account not in details:
+                raise ValueError(BALANCE_ACCOUNT_REQUIRED)
+            return conditional_json(request, details[account])
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

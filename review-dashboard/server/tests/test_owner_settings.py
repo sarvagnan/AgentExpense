@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import secrets
+from unittest.mock import patch
 from support import Fixture, dump, load
 from store import entries
 
@@ -82,6 +83,52 @@ class OwnerTests(Fixture):
                 c, "opening", start="2024-01-01", amount="24", account=account
             )
             self.assertEqual(self.view_settings(c)["start"], "2024-01-01")
+
+    def test_account_details_share_one_read_until_opening_or_currency_changes(self):
+        cash, bank = "Assets:Cash", "Assets:Bank:Willow"
+        with self.client() as c:
+            self.save_setting(c, "create", kind="bank", label="Willow", currency="INR")
+
+            def details(account, etag=None):
+                return c.get(
+                    "/api/accounts/details",
+                    params={"account": account},
+                    headers={"If-None-Match": etag} if etag else {},
+                )
+
+            before = self.head(), self.bytes()
+            initial = details(bank)
+            self.assertEqual(initial.json()["openingBalance"], "0")
+            tag = initial.headers["etag"]
+            with patch(
+                "agentexpense_core.format3_committed_read",
+                side_effect=AssertionError("Switching accounts reloaded the ledger"),
+            ):
+                self.assertEqual(details(cash, tag).json()["account"], cash)
+                for invalid in ("Expenses:Food", "Assets:Missing"):
+                    refused = details(invalid)
+                    self.assertEqual(refused.status_code, 409)
+                    self.assertEqual(
+                        refused.json()["detail"],
+                        "Choose a declared balance-sheet account",
+                    )
+                self.assertEqual(details(bank, tag).status_code, 304)
+                self.assertEqual(details(bank).content, initial.content)
+            self.assertEqual((self.head(), self.bytes()), before)
+
+            self.save_setting(
+                c, "opening", start="2024-01-01", amount="24", account=bank
+            )
+            opened = details(bank, tag)
+            self.assertEqual(opened.json()["openingBalance"], "24.00")
+            saved = c.post(
+                "/api/accounts/currency", json=dict(account=bank, currency="USD")
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(details(cash).json()["currency"], "INR")
+            changed = details(bank, opened.headers["etag"]).json()
+            self.assertEqual(changed["currency"], "USD")
+            self.assertEqual(changed["openingBalance"], "24.00")
 
     def test_fuel(self):
         with self.client() as c:
