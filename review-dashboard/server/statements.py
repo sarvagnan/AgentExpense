@@ -36,7 +36,12 @@ from statement_pdf import (
     printed_currency,
     account_currency,
 )
-from statement_rules import MATCH_RULE_VERSION, plan, saved_choices
+from statement_rules import (
+    MATCH_RULE_VERSION,
+    plan,
+    saved_choices,
+    review_dependent_refund,
+)
 from statement_commands import matched_id
 from first_run import is_fresh
 from reconcile_statement import select_account, reconciliation_path
@@ -1576,6 +1581,8 @@ class Statements:
                 i is not item and matched_id(i) == selected for i in s["plan"]["items"]
             ):
                 raise ValueError("That entry is already assigned to another row.")
+            if selected != matched_id(item):
+                review_dependent_refund(s["plan"], item["row"])
             item["decision"] = decision
             s["decisions"].append(
                 dict(serial=serial, time=now(), **(decision or {"action": "reset"}))
@@ -1607,6 +1614,10 @@ class Statements:
                     "The ledger changed. Open this statement again to rebuild its checklist."
                     if "rows" in s.get("statement", {})
                     else "Upload this statement again to rebuild the checklist."
+                )
+            if s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
+                raise ValueError(
+                    "Matching rules changed. Open the statement to review it again."
                 )
             if any(i["needs_user"] and not i["decision"] for i in s["plan"]["items"]):
                 raise ValueError("Decide every row that needs you before applying.")
@@ -1732,7 +1743,10 @@ class Statements:
                 s.get("first_run")
                 and not s.get("apply_started")
                 and not s.get("committed_result")
-                and fingerprint(self.ledger) != s.get("fingerprint")
+                and (
+                    s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION
+                    or fingerprint(self.ledger) != s.get("fingerprint")
+                )
             ):
                 self.first_run_replan(s)
             else:
@@ -1936,6 +1950,12 @@ class StatementTransaction(Transaction):
         from statement_commands import apply_plan, file_version
 
         s = self.draft
+        # The worker checks for an existing receipt before getting here. Never
+        # file an uncommitted, previously queued plan under obsolete rules.
+        if s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
+            raise StaleChecklist(
+                "Matching rules changed. Open the statement to review it again."
+            )
         folder = self.drafts.folder(s["id"])
         session_file = folder / "session.json"
         suffix = (

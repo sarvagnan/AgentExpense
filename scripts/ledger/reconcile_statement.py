@@ -10,6 +10,7 @@ from difflib import SequenceMatcher
 import json
 from pathlib import Path
 import re
+import unicodedata
 
 from store import ROOT, empty_entry, entries, load, posting, read_json
 from statement_readers import signed
@@ -296,6 +297,84 @@ def foreign(entry, currency):
         commodity, amount = next(iter(totals.items()))
         return dict(commodity=commodity, amount=str(amount))
     return None
+
+
+def foreign_mismatch(entry, row, currency):
+    original = foreign(entry, currency) if row.get("foreignAmount") else None
+    return bool(original) and (
+        original["commodity"] != row["foreignCurrency"]
+        or abs(Decimal(original["amount"])) != abs(Decimal(row["foreignAmount"]))
+    )
+
+
+def merchant_name(value):
+    """Retain letters, digits and their combining marks across writing systems."""
+    if value.isascii():
+        return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+    chars = []
+    for char in unicodedata.normalize("NFC", value.casefold()):
+        if char.isalnum():
+            chars.append(char)
+        elif chars and chars[-1] != " ":
+            chars.append(char if unicodedata.category(char).startswith("M") else " ")
+    return "".join(chars).rstrip()
+
+
+def match_conflict(row, entry, currency, *, tied=False):
+    """Veto a proposed match without hiding candidates or making rivals look unique."""
+    printed = row.get("reference")
+    recorded = (entry.get("references") or {}).get("reference")
+    if printed and recorded and printed != recorded:
+        return "The printed and recorded references differ. Check the transaction."
+    if foreign_mismatch(entry, row, currency):
+        return "The original currency or foreign amount differs. Check the transaction."
+    if tied:
+        return (
+            "Several assignments fit the dates equally well. Choose the correct entry."
+        )
+    name = merchant_name(row["description"])
+    if name and name == merchant_name(entry["description"]):
+        return None
+    prefix = "statement merchant: "
+    if name and any(
+        note.startswith(prefix) and name == merchant_name(note[len(prefix) :])
+        for note in entry.get("notes") or ()
+    ):
+        return None
+    return "The merchant names do not match. Check the transaction."
+
+
+def review_conflicts(items, actual, account, currency, used, fixed):
+    """Run after competition, before projecting refunds or counting unmatched entries."""
+    for item in items:
+        row, identity = item["row"], item.get("entry_id")
+        if not identity or row["serial"] in fixed or item["needs_user"]:
+            continue
+        entry = actual[identity]
+        why = match_conflict(row, entry, currency, tied=item.get("tiebreak", False))
+        if not why:
+            continue
+        # A direct serial match may have bypassed candidate generation entirely.
+        if not item["candidates"]:
+            item["candidates"] = row_candidates(row, [entry], account, currency)
+        used.discard(identity)
+        item.pop("conversion", None)
+        if item["rule"] == "already_in_ledger":
+            # Keep the overlap route so pending review cannot book a second movement.
+            rule = "overlap"
+            item["duplicate_reason"] = "overlapping-statements"
+        elif any(c.get("conversion") for c in item["candidates"]):
+            rule = "foreign_currency"
+        else:
+            rule = "needs_you"
+        item.update(
+            needs_user=True,
+            rule=rule,
+            why=why,
+            entry_id=None,
+            entry_description=None,
+            decision=None,
+        )
 
 
 def row_candidates(row, available, account, currency):
@@ -685,6 +764,9 @@ def reconcile(
             if (entry["statement"] or {}).get("end"):
                 proposal["existingStatementEnd"] = entry["statement"]["end"]
                 problems.append("Different statement membership requires owner review")
+        if not problems and (reason := match_conflict(row, entry, currency)):
+            proposal["matchConflict"] = reason
+            result["warnings"].append(f"{row['serial']}: {reason}")
         if problems:
             proposal["warnings"] = problems
             result["warnings"].extend(
@@ -727,9 +809,12 @@ def reconcile(
                 ],
             )
             result["newRows"].append(dict(row=row, proposedEntry=proposal))
+    by_identity = {entry["id"]: entry for entry in available}
     usage = candidate_usage(item["candidates"] for item in result["candidateRows"])
     for item in result["candidateRows"]:
-        if unique_amount_match(item["candidates"], usage):
+        if unique_amount_match(item["candidates"], usage) and not match_conflict(
+            item["row"], by_identity[item["candidates"][0]["entryId"]], currency
+        ):
             item["uniqueMatch"] = True
             matched_ids.add(item["candidates"][0]["entryId"])
     result["unmatchedUnbilled"] = [

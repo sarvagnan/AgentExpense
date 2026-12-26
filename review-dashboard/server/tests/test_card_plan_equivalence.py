@@ -98,7 +98,10 @@ def card_case(root, rng):
     if rng.randrange(2):
         row("unknown", "Oak market", "40.00")
     row("refund", "Oak/Market", rng.choice(["40.00", "40.0"]), "Credit")
-    row("partial", "Oak Market", rng.choice(["0.01", "19.99", "39.99"]), "Credit")
+    if rng.randrange(2):
+        row("partial", "Oak Market", rng.choice(["0.01", "19.99", "39.99"]), "Credit")
+    purchase("Bakery", "6.25")
+    row("clear", "Bakery", "6.25")
     if rng.randrange(2):
         row("precision", "Oak Market", "40.0", "Credit")
 

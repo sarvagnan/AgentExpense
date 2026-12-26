@@ -9,7 +9,7 @@ from unittest.mock import patch
 from pypdf import PdfWriter
 from support import Fixture, external_locks
 from statement_fixtures import TEXT
-from statements import Statements
+from statements import Statements, MATCH_RULE_VERSION
 
 
 class StatementFixTests(Fixture):
@@ -21,7 +21,11 @@ class StatementFixTests(Fixture):
         sessions = sessions if sessions is not None else Statements(self.settings)
         with sessions.mutex:
             s = sessions.create(output.getvalue(), "fixture.pdf")
-            s.update(state="review", plan={"items": []}, fingerprint="stale")
+            s.update(
+                state="review",
+                plan={"items": [], "match_rule_version": MATCH_RULE_VERSION},
+                fingerprint="stale",
+            )
             sessions.put(s)
         return sessions, s
 

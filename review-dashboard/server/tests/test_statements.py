@@ -16,6 +16,7 @@ from support import (
     posting,
 )
 from statements import Statements, StatementTransaction
+from statement_rules import MATCH_RULE_VERSION
 from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf, statement_answer
 
@@ -49,7 +50,7 @@ class StatementTests(Fixture):
         entry = store_entry(
             "b" * 16,
             "2026-01-02",
-            "Weekly groceries",
+            "ZX-9987",
             [posting("Expenses:Food", "120.00"), posting(CARD, "-120.00")],
         )
         year = self.ledger / "data/expenses/2026.json"
@@ -206,6 +207,29 @@ class StatementTests(Fixture):
                 plan(documents, statement, self.ledger)["items"][1]["needs_user"]
             )
 
+    def test_overriding_the_charge_invalidates_the_automatic_refund(self):
+        from statement_rules import plan
+
+        documents, _, entry, statement, text = self.matching_statement()
+        charge, credit = statement["rows"]
+        credit.update(description=charge["description"], amount=charge["amount"])
+        sessions = Statements(self.settings)
+        s = sessions.create(statement_pdf(text), "refund.pdf")
+        s.update(
+            state="review",
+            statement=statement,
+            plan=plan(documents, statement, self.ledger),
+        )
+        self.assertEqual(s["plan"]["items"][1]["rule"], "reversal")
+        sessions.put(s)
+        updated = sessions.decide(s["id"], charge["serial"], dict(action="pending"))
+        refund = updated["plan"]["items"][1]
+        self.assertTrue(refund["needs_user"])
+        self.assertIsNone(refund["postings"])
+        self.assertNotIn("reversal", updated["plan"]["counts"])
+        with self.assertRaisesRegex(ValueError, "Decide every row"):
+            sessions.queue_apply(s["id"])
+
     def test_card_duplicate_debits_or_credits_never_choose_a_reversal_by_order(self):
         from itertools import permutations
         from statement_rules import plan
@@ -216,8 +240,8 @@ class StatementTests(Fixture):
             description=charge["description"], statement=dict(serial=charge["serial"])
         )
         credit.update(description="zx 9987", amount="120.00")
-        for duplicate in (charge, credit):
-            extra = dict(duplicate, serial="extra", amount="120.0")
+        for duplicate in (charge, credit, dict(credit, amount="1.00")):
+            extra = dict(duplicate, serial="extra")
             pending = dict(
                 row=extra,
                 rule="needs_you",
@@ -294,6 +318,70 @@ class StatementTests(Fixture):
         self.assertEqual(
             result["counts"], {"familiar_merchant": 150, "needs_you": 1000}
         )
+
+    def test_both_planners_keep_conflicting_candidates_for_explicit_review(self):
+        from statement_rules import plan
+
+        documents, year, entry, statement, _ = self.matching_statement()
+        debit = statement["rows"][0]
+        entry.update(description="दवा", references={"reference": "R-1"})
+        entry["original-amount"] = dict(commodity="USD", amount="3.00")
+        for kind in ("card", "bank"):
+            for change, reason in [
+                (dict(description="दव"), "merchant"),
+                (dict(description="Pharmacy"), "merchant"),
+                (dict(description="Pharmacy", reference="R-1"), "merchant"),
+                (dict(reference="R-2"), "references"),
+                (dict(foreignCurrency="EUR"), "currency"),
+                (dict(foreignAmount="3.01"), "currency"),
+            ]:
+                with self.subTest(kind=kind, change=change):
+                    row = dict(
+                        debit,
+                        description="दवा",
+                        foreignAmount="3.0",
+                        foreignCurrency="USD",
+                    )
+                    statement.update(kind=kind, rows=[row])
+                    ok = plan(documents, statement, self.ledger)["items"][0]
+                    self.assertEqual(ok["entry_id"], entry["id"])
+                    row.update(change)
+                    result = plan(documents, statement, self.ledger)
+                    item = result["items"][0]
+                    self.assertTrue(item["needs_user"])
+                    self.assertIn(reason, item["why"])
+                    self.assertIsNone(item["entry_id"])
+                    self.assertIsNone(item["decision"])
+                    self.assertEqual(item["candidates"][0]["entryId"], entry["id"])
+                    self.assertIn(
+                        entry["id"], [e["entry_id"] for e in result["unmatched"]]
+                    )
+
+    def test_merchant_conflict_on_a_serial_cannot_supply_a_refund(self):
+        from statement_rules import plan
+
+        documents, _, entry, statement, _ = self.matching_statement()
+        debit, credit = statement["rows"]
+        entry.update(description="Trains", statement=dict(serial=debit["serial"]))
+        credit.update(amount=debit["amount"], description=debit["description"])
+        first, second = plan(documents, statement, self.ledger)["items"]
+        self.assertTrue(first["needs_user"])
+        self.assertEqual(first["candidates"][0]["entryId"], entry["id"])
+        self.assertTrue(second["needs_user"])
+        self.assertIsNone(second["postings"])
+
+    def test_automatic_conversion_is_not_a_saved_owner_choice(self):
+        from statement_rules import saved_choices
+
+        decision = dict(action="conversion", entry_id="a" * 16)
+        item = dict(row=dict(serial="printed"), decision=decision)
+        events = []
+        session = dict(plan=dict(items=[item]), decisions=events)
+        self.assertEqual(saved_choices(session), {})
+        events.append(dict(serial="printed", **decision))
+        self.assertEqual(saved_choices(session), {"printed": item})
+        events.append(dict(serial="printed", action="reset"))
+        self.assertEqual(saved_choices(session), {})
 
     def test_card_match_uses_signed_amount_and_reciprocal_uniqueness(self):
         from statement_rules import plan
@@ -815,6 +903,7 @@ class StatementTests(Fixture):
             extraction="parser",
             statement=statement,
             plan=dict(
+                match_rule_version=MATCH_RULE_VERSION,
                 items=[
                     dict(
                         row=row,
@@ -942,7 +1031,7 @@ class StatementTests(Fixture):
         sessions.queue_apply(identity)
         return identity, pdf
 
-    def apply_pending_card(self, documents, year, text, *, older=False):
+    def apply_pending_card(self, documents, year, text, *, choices=None):
         from store import dump
 
         dump(year, documents[year])
@@ -966,15 +1055,14 @@ class StatementTests(Fixture):
                 account="Assets:Bank:Savings Account",
             ),
         )
-        queued = sessions.queue_apply(identity)
-        if older:
-            from statement_rules import MATCH_RULE_VERSION
-
-            queued["plan"]["match_rule_version"] = MATCH_RULE_VERSION - 1
-            for item in queued["plan"]["items"]:
-                item.pop("tiebreak", None)
-            sessions.put(queued)
-            sessions.recover_work()
+        if choices:
+            with self.assertRaisesRegex(ValueError, "Decide every row"):
+                sessions.queue_apply(identity)
+            for serial, entry_id in choices.items():
+                sessions.decide(
+                    identity, serial, dict(action="match", entry_id=entry_id)
+                )
+        sessions.queue_apply(identity)
         sessions.work(threading.Event())
         saved = sessions.get(identity)
         self.assertEqual(saved["state"], "applied", saved.get("error"))
@@ -1029,28 +1117,28 @@ class StatementTests(Fixture):
         self.assertEqual(by_id[receipt["id"]]["status"], "pending")
         self.assertEqual(by_id[unmatched["id"]], unmatched)
 
-    def test_older_queued_card_checklist_files_without_confirming(self):
-        documents, year, matched, _, text = self.matching_statement()
-        matched["status"] = "pending"
-        second = {**deepcopy(matched), "id": "c" * 16}
-        documents[year].append(second)
-        text = (
-            text.replace("Purchases: 120.00", "Purchases: 240.00").replace(
-                "Total due: 90.00", "Total due: 210.00"
-            )
-            + "2026-01-02 | EX-003 | ZX-9987 | 120.00 | Debit | |\n"
-        )
-        result, items = self.apply_pending_card(documents, year, text, older=True)
-        self.assertTrue(items["EX-001"]["tiebreak"])
-        self.assertEqual(result["changed"], 2)
-        self.assertNotIn("confirmed", result)
-        actual = {e["id"]: e for e in entries(self.load())}
-        for entry in (matched, second):
-            saved = actual[entry["id"]]
-            self.assertEqual(saved["status"], "pending")
-            self.assertEqual(saved["statement"]["end"], "2026-01-28")
+    def test_old_checklist_cannot_be_queued_or_filed_after_upgrade(self):
+        self.setup_card()
+        sessions = Statements(self.settings)
+        identity, _ = self.queue_card(sessions)
+        queued = sessions.get(identity)
+        queued["plan"]["match_rule_version"] = MATCH_RULE_VERSION - 1
+        sessions.put(queued)
+        before = self.head()
+        sessions.recover_work()
+        sessions.work(threading.Event())
+        failed = sessions.get(identity)
+        self.assertEqual(self.head(), before)
+        self.assertEqual(failed["failure_reason"], "stale_checklist")
+        failed.update(state="review", failure_reason=None)
+        sessions.put(failed)
+        with self.assertRaisesRegex(ValueError, "Matching rules changed"):
+            sessions.queue_apply(identity)
+        fresh = sessions.replan_pending(failed)
+        self.assertEqual(fresh["plan"]["match_rule_version"], MATCH_RULE_VERSION)
+        self.assertTrue(all(i["decision"] for i in fresh["plan"]["items"]))
 
-    def test_card_apply_leaves_tiebreak_and_foreign_mismatch_pending(self):
+    def test_card_apply_requires_explicit_matches_for_ties_and_foreign_conflicts(self):
         documents, year, first, _, text = self.matching_statement()
         first["status"] = "pending"
         second = deepcopy(first)
@@ -1071,35 +1159,31 @@ class StatementTests(Fixture):
             + "2026-01-02 | EX-003 | ZX-9987 | 120.00 | Debit | |\n"
             + "2026-01-06 | EX-004 | ZX-9987 | 50.00 | Debit | 2.00 | USD\n"
         )
-        result, items = self.apply_pending_card(documents, year, text)
-        for serial, entry in (
-            ("EX-001", first),
-            ("EX-003", second),
-            ("EX-004", foreign),
-        ):
-            self.assertEqual(items[serial]["entry_id"], entry["id"])
+        choices = {
+            "EX-001": second["id"],
+            "EX-003": first["id"],
+            "EX-004": foreign["id"],
+        }
+        result, items = self.apply_pending_card(documents, year, text, choices=choices)
+        for serial, identity in choices.items():
+            self.assertTrue(items[serial]["needs_user"])
+            self.assertIsNone(items[serial]["entry_id"])
+            self.assertIsNone(items[serial]["decision"])
+            self.assertIn(identity, [c["entryId"] for c in items[serial]["candidates"]])
+        self.assertTrue(items["EX-001"]["tiebreak"])
         kept = {e["id"]: e for e in result["pending_matches"]}
-        self.assertEqual(set(kept), {first["id"], second["id"], foreign["id"]})
-        for entry in (first, second):
-            self.assertEqual(
-                kept[entry["id"]]["reason"], "Other entries matched equally well."
-            )
+        self.assertEqual(set(kept), {foreign["id"]})
         self.assertEqual(
             kept[foreign["id"]]["reason"], "The foreign amount differs from the entry."
         )
-        self.assertEqual(
-            (kept[foreign["id"]]["date"], kept[foreign["id"]]["amount"]),
-            ("2026-01-06", "50.00"),
-        )
         actual = {e["id"]: e for e in entries(self.load())}
-        self.assertTrue(
-            all(actual[entry_id]["status"] == "pending" for entry_id in kept)
+        self.assertEqual(actual[foreign["id"]]["status"], "pending")
+        self.assertEqual(
+            set(records(self.view)[-1]["confirmed_entry_ids"]),
+            {first["id"], second["id"]},
         )
-        self.assertNotIn("confirmed_entry_ids", records(self.view)[-1])
-        self.assertIn(
-            "Confirmed: none",
-            self.last_change(),
-        )
+        for serial, identity in choices.items():
+            self.assertEqual(actual[identity]["statement"]["serial"], serial)
 
     def test_format3_card_apply_publishes_and_replays_by_session_and_generation(self):
         self.setup_card()
@@ -1130,6 +1214,9 @@ class StatementTests(Fixture):
                 self.assertEqual(audit[-1]["id"], saved["result"]["audit_id"])
                 # A stop after the receipt and before the session update replays the same key.
                 saved.update(state="applying", apply_started=True, result=None)
+                saved["plan"]["match_rule_version"] = (
+                    4  # Receipt replay survives a rule upgrade.
+                )
                 sessions.put(saved, force=True)
                 request.reset_mock()
                 sessions.work(threading.Event())

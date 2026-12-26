@@ -3,9 +3,10 @@
 from collections import Counter
 from decimal import ROUND_FLOOR, Decimal
 import re
-import unicodedata
+from reconcile_statement import merchant_name as normal
 from statement_readers import money_text
 from reconcile_statement import (
+    review_conflicts,
     DATE_CLEAR,
     EXACT_MATCH,
     FOREIGN_CLEAR,
@@ -20,20 +21,7 @@ from reconcile_statement import (
 )
 from store import entries, posting
 
-MATCH_RULE_VERSION = 4
-
-
-def normal(value):
-    """Keep letters, digits and their combining marks across writing systems."""
-    if value.isascii():
-        return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
-    chars = []
-    for char in unicodedata.normalize("NFC", value.casefold()):
-        if char.isalnum():
-            chars.append(char)
-        elif chars and chars[-1] != " ":
-            chars.append(char if unicodedata.category(char).startswith("M") else " ")
-    return "".join(chars).rstrip()
+MATCH_RULE_VERSION = 5
 
 
 def _purchase_expenses(entry, account, currency, *, expected=None):
@@ -78,11 +66,44 @@ def fixed_matches(fixed):
 
 
 def saved_choices(session):
+    # Bank plans also store automatic conversions in "decision". Only carry
+    # those forward if the owner actually chose them on the checklist.
+    last = {choice["serial"]: choice for choice in session.get("decisions", ())}
     return {
         item["row"]["serial"]: item
         for item in session["plan"]["items"]
-        if item.get("decision")
+        if (choice := item.get("decision"))
+        and (
+            choice["action"] != "conversion"
+            or (
+                (event := last.get(item["row"]["serial"], {})).get("action")
+                == "conversion"
+                and event.get("entry_id") == choice.get("entry_id")
+            )
+        )
     }
+
+
+def review_dependent_refund(checklist, charge):
+    """A different charge selection invalidates any allocation derived from it."""
+    if charge["direction"] != "Debit":
+        return
+    for item in checklist["items"]:
+        if item["rule"] != "reversal":
+            continue
+        refund = item["row"]
+        if Decimal(refund["amount"]) != Decimal(charge["amount"]) or normal(
+            refund["description"]
+        ) != normal(charge["description"]):
+            continue
+        item.update(
+            rule="needs_you",
+            why="The matching charge changed. Check the refund allocation.",
+            needs_user=True,
+            postings=None,
+        )
+        checklist["counts"] = dict(Counter(i["rule"] for i in checklist["items"]))
+        return
 
 
 def _card_history(actual, account, currency, end, wanted):
@@ -146,18 +167,28 @@ def _reversal_sources(rows, names, decisions):
         r["direction"] == "Credit" and r["serial"] not in decisions for r in rows
     ):
         return {}
-    debits, credits = {}, {}
+    # Include credits the owner has already resolved. A partial refund
+    # alongside a full refund can exceed the same purchase even when their
+    # amounts differ. Leave the allocation to the owner in that case.
+    debits, credits, credited = {}, {}, {}
     for row in rows:
         name = names[row["serial"]]
         if not name:
             continue
         key = name, Decimal(row["amount"])
+        if row["direction"] == "Credit":
+            credited[name] = credited.get(name, Decimal(0)) + key[1]
         index = debits if row["direction"] == "Debit" else credits
         index[key] = row if key not in index else None
     return {
         credit["serial"]: debit["serial"]
         for key, credit in credits.items()
-        if credit and (debit := debits.get(key)) and debit["date"] <= credit["date"]
+        if credit
+        and not credit.get("foreignAmount")
+        and credited[key[0]] == key[1]
+        and (debit := debits.get(key))
+        and not debit.get("foreignAmount")
+        and debit["date"] <= credit["date"]
     }
 
 
@@ -325,6 +356,7 @@ def plan(documents, statement, root, *, fixed=None):
             )
     for serial in tied:
         decisions[serial]["tiebreak"] = True
+    review_conflicts(decisions.values(), by_id, account, currency, used, fixed)
     names = {r["serial"]: normal(r["description"]) for r in rows}
     wanted = {
         names[r["serial"]]

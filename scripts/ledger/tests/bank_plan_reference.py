@@ -9,10 +9,11 @@ from collections import Counter
 from datetime import date
 from decimal import Decimal
 from difflib import SequenceMatcher
-import re
+from reconcile_statement import merchant_name as normal
 from statement_readers import signed, money_text, card_debt
 from store import entries, posting
 from reconcile_statement import (
+    review_conflicts,
     AUTO_MATCH_DAYS,
     DATE_CLEAR,
     EXACT_MATCH,
@@ -108,9 +109,6 @@ def identifiers(entry):
 
 
 def prior_category(available, row, account, currency):
-    def normal(text):
-        return re.sub(r"[\W_]+", " ", text.casefold()).strip()
-
     name = normal(row["description"])
     amount = signed(row)
     if not name or not amount:
@@ -384,6 +382,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
                     ],
                     needs_user=False,
                 )
+    review_conflicts(result, actual, account, currency, used, fixed)
     # A card's earlier billed purchases are settled by their own statement,
     # whatever their dates; only unbilled entries can be missing from this one.
     billed = (

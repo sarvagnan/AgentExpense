@@ -15,13 +15,19 @@ that fails and keep its output.
 ### Changed
 
 - Card statement checklists open faster for large statements and long purchase
-  histories. The matching rules are unchanged.
+  histories.
 - Bank statement matching is faster on ledgers with a long payment history.
+- Statement checklists ask for review when references, merchants, dates or
+  original currencies disagree. They distinguish Unicode merchant names,
+  leave uncertain overlaps and split allocations for review, and reverse
+  only a verified full charge without competing refunds.
 
 ### Upgrade notes
 
 1. Install the release in **Settings › Installation & updates**, or run `make update`.
-   No database changes are needed.
+   No database changes are needed. Reopen pending statements to review
+   updated matches. Older queued checklists must be reviewed before filing.
+   Completed saves retain their receipts.
 
 ## [0.4.2] - 2026-12-26
 

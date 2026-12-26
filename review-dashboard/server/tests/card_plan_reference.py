@@ -11,6 +11,7 @@ import re
 import unicodedata
 from statement_readers import money_text
 from reconcile_statement import (
+    review_conflicts,
     DATE_CLEAR,
     EXACT_MATCH,
     FOREIGN_CLEAR,
@@ -24,7 +25,7 @@ from reconcile_statement import (
 )
 from store import entries, posting
 
-MATCH_RULE_VERSION = 4
+MATCH_RULE_VERSION = 5
 
 
 def normal(value):
@@ -117,7 +118,16 @@ def _scan(row, rows, history, decisions, by_id, account, currency):
             and Decimal(r["amount"]) == amount
         ]
         if (
-            len(peers) != 1
+            row.get("foreignAmount")
+            or any(
+                other["direction"] == "Credit"
+                and other["serial"] != row["serial"]
+                and _name(other["description"]) == name
+                and Decimal(other["amount"])
+                for other in rows
+            )
+            or len(peers) != 1
+            or peers[0].get("foreignAmount")
             or peers[0]["direction"] != "Debit"
             or peers[0]["date"] > row["date"]
         ):
@@ -313,6 +323,7 @@ def plan(documents, statement, root, *, fixed=None, legacy=False):
             )
     for serial in tied:
         decisions[serial]["tiebreak"] = True
+    review_conflicts(decisions.values(), by_id, account, currency, used, fixed)
     history = [
         e
         for e in actual

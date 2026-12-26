@@ -75,11 +75,15 @@ legacy month-card filenames remain readable.
    same account and currency settles when the dates make it clear: it is within
    two days and every other candidate, and every other row that could use it, is
    at least three days farther away. Close rows and entries with as many rows as
-   entries pair up when exactly one pairing has the smallest total day difference
-   (date order breaks a tie). A foreign charge whose original amount matches one
-   clear entry converts to the billed amount the same way. Checklists ask only
-   when the dates do not decide, and ask for an account for a new row that has
-   neither a candidate nor a known classification.
+   entries pair up when exactly one pairing has the smallest total day difference. A tie requires review. A foreign charge whose
+   original amount matches one clear entry can convert to the billed amount.
+   Conflicting references, currencies, foreign amounts or merchant names
+   require an explicit choice. Merchant names preserve Unicode letters and
+   combining marks. A recorded statement merchant can also identify an entry.
+   Earlier card purchases must agree on one expense account for the chosen
+   name. Full names take priority over aliases. Uncertain splits, partial
+   refunds and repeated refunds need review. A unique full reversal can undo
+   the actual postings of a confirmed charge on the same statement.
    A restricted second reading may recover extraction failures and must pass
    the same totals checks.
 4. Apply files the PDF under `Bills/<period-end>/`, writes membership, summary and

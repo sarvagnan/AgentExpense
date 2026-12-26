@@ -3,10 +3,11 @@
 from collections import Counter, defaultdict
 from functools import cached_property
 from decimal import Decimal
-import re
+from reconcile_statement import merchant_name as _normal
 from statement_readers import signed, money_text, card_debt
 from store import entries, posting
 from reconcile_statement import (
+    review_conflicts,
     AUTO_MATCH_DAYS,
     DATE_CLEAR,
     EXACT_MATCH,
@@ -60,14 +61,11 @@ def identifiers(entry):
     )
 
 
-def _normal(value):
-    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
-
-
 class _History:
     """Narrow the original scans without changing ledger order or deciding matches."""
 
-    def __init__(self, previous, available, account, currency):
+    def __init__(self, previous, available, account, currency, rows):
+        self.rows = rows
         self.available = available
         self.account = account
         self.currency = currency
@@ -98,15 +96,21 @@ class _History:
         return self.by_amount.get(signed(row), ())
 
     @cached_property
+    def row_names(self):
+        return {row["serial"]: _normal(row["description"]) for row in self.rows}
+
+    @cached_property
     def by_description(self):
         # entries() is in date order. Remember when each category first appeared.
         # None records a complex precedent which cannot safely be copied.
         groups = defaultdict(dict)
+        wanted = set(self.row_names.values())
+        wanted.discard("")
         for entry in self.available:
             if entry["status"] != "confirmed":
                 continue
             name = _normal(entry["description"])
-            if not name:
+            if name not in wanted:
                 continue
             postings = entry["postings"]
             bank = [p for p in postings if p["account"] == self.account]
@@ -133,7 +137,7 @@ class _History:
         """Only copy a single consistent category for this direction of payment."""
         if not signed(row):
             return None
-        key = _normal(row["description"]), row["direction"]
+        key = self.row_names[row["serial"]], row["direction"]
         categories = [
             category
             for category, first in self.by_description.get(key, {}).items()
@@ -178,7 +182,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
     fixed = fixed or {}
     used, result = set(reserved), []
     debt = card_debt(statement)
-    history = _History(previous, available, account, currency)
+    history = _History(previous, available, account, currency, rows)
     reference_counts = Counter(r["reference"] for r in rows if r.get("reference"))
     owners = _reference_owners(rows, previous, available)
     review_references = set()
@@ -393,6 +397,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
                     ],
                     needs_user=False,
                 )
+    review_conflicts(result, actual, account, currency, used, fixed)
     # A card's earlier billed purchases are settled by their own statement,
     # whatever their dates; only unbilled entries can be missing from this one.
     billed = (
