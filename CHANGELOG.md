@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Forecast reuses the list of recurring expenses with possible payment matches
+  until the ledger changes, so reopening it is faster on large ledgers.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   The database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

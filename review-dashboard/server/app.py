@@ -787,6 +787,7 @@ def create_app(
     queue_review_cache = ReadCache(settings.ledger)
     retention_cache = ReadCache(settings.ledger)
     rule_match_cache = ReadCache(settings.ledger)
+    payment_summary_cache = ReadCache(settings.ledger)
     empty_typing = (
         ([], {}, {"defaultCurrency": None}),
         None,
@@ -1517,6 +1518,14 @@ def create_app(
         from payment_matches import preview
 
         try:
+            if not (target or issue or payment):
+                # Forecast compares stored payment and due dates, independent of today.
+                return payment_summary_cache.committed(
+                    lambda _, documents, lines, *_history: preview(
+                        settings, inputs=(documents, lines)
+                    ),
+                    audit=True,
+                )
             return preview(settings, target, issue, payment)
         except ValueError as exc:
             raise HTTPException(409, error_detail(exc)) from exc
