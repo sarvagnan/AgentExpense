@@ -1864,7 +1864,9 @@ def create_app(
             paths.append("data/accounts.json")
         try:
             revision, documents, *_ = committed_inputs(root, paths)
-            manifest = documents[root / "ledger.json"]
+            if revision is None:
+                raise ValueError("Expected a SQLite ledger")
+            manifest = documents.get(root / "ledger.json")
             validate_manifest(manifest, manifest_schema())
             result = dict(
                 name=manifest["name"],
@@ -1872,10 +1874,19 @@ def create_app(
                 commit_id=revision,
             )
             if account:
-                accounts = documents[root / "data/accounts.json"]["accounts"]
-                currency = accounts.get(account, {}).get("currency")
+                from store import commodities
+                from store_models import Accounts
+
+                path = root / "data/accounts.json"
+                declarations = documents.get(path)
+                check_document(path, declarations, root, model=Accounts)
+                currency = declarations["accounts"].get(account, {}).get("currency")
                 if not currency:
                     raise ValueError("Choose a declared balance-sheet account")
+                if currency not in commodities(declarations):
+                    raise ValueError(
+                        f"{account}: account currency is not a declared commodity"
+                    )
                 result.update(account=account, account_currency=currency)
             return result
         except ValueError as exc:

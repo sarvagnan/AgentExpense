@@ -667,6 +667,69 @@ class CommittedSettingsTests(Fixture):
                         {"detail": "Choose a declared balance-sheet account"},
                     )
 
+    def test_recovery_ignores_uncommitted_currency_and_receipt(self):
+        from currency_settings import update_currency
+        from format3_store import Compatibility
+
+        url = "/api/settings?account=Assets:Cash"
+        with self.client(worker=False) as client:
+            before = client.get(url).json()
+            pending = []
+
+            def read_before_commit(point):
+                # All rows written, SQLite transaction still open.
+                if point == "receipt":
+                    pending.append(client.get(url).json())
+
+            with patch.object(
+                Compatibility, "fault", staticmethod(read_before_commit), create=True
+            ):
+                saved = update_currency(self.settings, "USD", "Assets:Cash")
+            self.assertEqual(pending, [before])
+            self.assertNotEqual(saved["commit_id"], before["commit_id"])
+            self.assertEqual(
+                client.get(url).json(),
+                dict(before, account_currency="USD", commit_id=saved["commit_id"]),
+            )
+
+    def test_recovery_refuses_invalid_account_currency(self):
+        from agentexpense_core import format3_committed_read
+
+        def invalid_currency(*args):
+            snapshot = format3_committed_read(*args)
+            accounts = snapshot[1]["data/accounts.json"]["accounts"]
+            accounts["Assets:Cash"]["currency"] = currency
+            return snapshot
+
+        with (
+            self.client(worker=False) as client,
+            patch(
+                "agentexpense_core.format3_committed_read", side_effect=invalid_currency
+            ),
+        ):
+            for currency, detail in (
+                (["USD"], "data/accounts.json"),
+                ("EUR", "account currency is not a declared commodity"),
+            ):
+                with self.subTest(currency=currency):
+                    response = client.get("/api/settings?account=Assets:Cash")
+                    self.assertEqual(response.status_code, 409, response.text)
+                    self.assertIn(detail, response.json()["detail"])
+
+    def test_recovery_refuses_a_pending_restore(self):
+        from ledger_manifest import RESTORE_PENDING
+
+        with self.client(worker=False) as client:
+            self.assertTrue(client.app.state.data_refresh.wait_idle())
+            pending = self.ledger / ".format3/pending"
+            pending.touch()
+            try:
+                response = client.get("/api/settings")
+            finally:
+                pending.unlink()
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json(), {"detail": RESTORE_PENDING})
+
     def test_recover_account_currency_after_losing_the_save_response(self):
         def drop_response(response):
             self.assertEqual(response.status_code, 200)

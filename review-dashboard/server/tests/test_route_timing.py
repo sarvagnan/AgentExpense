@@ -432,6 +432,41 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(result.content, JSONResponse(expected).body)
                 lease.assert_any_call(generation, fcntl.LOCK_SH)
 
+    def test_settings_keep_the_captured_revision_when_a_save_overtakes_the_read(self):
+        from agentexpense_core import format3_committed_read
+
+        url = "/api/settings?account=Assets:Cash"
+        with self.client(worker=False) as client:
+            before = client.get(url).json()
+            manifest = self.stored("ledger.json")
+            accounts = self.stored("data/accounts.json")
+            manifest.update(name="River Ledger", defaultCurrency="USD")
+            accounts["accounts"]["Assets:Cash"]["currency"] = "USD"
+
+            def commit_after_capture(*args):
+                captured = format3_committed_read(*args)
+                self.revise(
+                    documents={"ledger.json": manifest, "data/accounts.json": accounts}
+                )
+                return captured
+
+            with patch(
+                "agentexpense_core.format3_committed_read",
+                side_effect=commit_after_capture,
+            ):
+                self.assertEqual(client.get(url).json(), before)
+            self.assertNotEqual(self.head(), before["commit_id"])
+            self.assertEqual(
+                client.get(url).json(),
+                dict(
+                    before,
+                    name="River Ledger",
+                    currency="USD",
+                    account_currency="USD",
+                    commit_id=self.head(),
+                ),
+            )
+
     def test_review_pairs_audit_and_documents_and_invalidates_review_and_queue(self):
         from agentexpense_core import format3_committed_read
         from app import create_app
