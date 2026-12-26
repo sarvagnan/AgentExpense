@@ -125,6 +125,47 @@ test("fuel switches gate composer pieces, recovered edits and confirmed links", 
   assert.equal(fuelLedgerEntry(reading, asha.dashboard.transactions, off), undefined);
 });
 
+test("Fuel Log scans once and checks each reading against all candidates with its ID", async () => {
+  const { setData } = await server.ssrLoadModule("/app/data.ts");
+  const { default: FuelLog } = await server.ssrLoadModule("/app/review/fuel-log.tsx");
+  const dashboard = structuredClone(asha.dashboard);
+  const reading = asha.fuel.entries.find((row) => row.ledgerStatus === "Linked");
+  const entry = fuelLedgerEntry(reading, dashboard.transactions, dashboard.meta.ledger);
+  const otherTrip = { ...reading, id: "other-trip", tripKm: reading.tripKm + 1 };
+  const otherEntry = {
+    ...entry,
+    description: "Other trip",
+    fuelLog: { ...entry.fuelLog, tripKm: otherTrip.tripKm },
+  };
+  let visits = 0;
+  const unrelated = {
+    ...entry,
+    get id() {
+      visits++;
+      return "unrelated";
+    },
+  };
+  const render = (entries, transactions) => {
+    dashboard.transactions = [unrelated, ...transactions];
+    setData({ dashboard, fuel: { meta: {}, entries } });
+    return renderToStaticMarkup(createElement(FuelLog, { onClose: () => {} }));
+  };
+  const html = render([reading, otherTrip], [entry, otherEntry]);
+  assert.equal(visits, 1);
+  assert.equal(html.match(/class="fuel-entry-link"/g)?.length, 2);
+  assert.match(html, /title="Other trip"/);
+  assert.match(render([reading], [entry, { ...entry }]), /reference unavailable/);
+  assert.match(render([{ ...reading, tripKm: null }], [otherEntry]), /fuel-entry-link/);
+  assert.match(render([reading], [{ ...entry, status: "Pending" }]), /reference unavailable/);
+  visits = 0;
+  assert.match(render([{ ...reading, ledgerStatus: "Unlinked" }], [entry]), /Unlinked/);
+  assert.match(render([{ ...reading, litres: null }], [entry]), /reference unavailable/);
+  assert.match(render([{ ...reading, entryId: undefined }], [entry]), /reference unavailable/);
+  assert.equal(visits, 0);
+  dashboard.meta.ledger.extensions = {};
+  assert.match(render([reading], [entry]), /reference unavailable/);
+});
+
 test("Review and investment sections render only when enabled; unpriced units retain cost", async () => {
   const dataModule = await server.ssrLoadModule("/app/data.ts");
   const { default: Review } = await server.ssrLoadModule("/app/review/page.tsx");
