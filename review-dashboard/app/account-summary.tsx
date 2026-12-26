@@ -52,6 +52,7 @@ import {
   accountActivity,
   balanceAccounts,
   groups,
+  holdingActivities,
   isFund,
   marketValue,
   priceOn,
@@ -1200,15 +1201,9 @@ function DetailedAccounts() {
   }, [portfolio]);
   // Fund units at the latest NAV on or before the date, against the cost of the units held.
   const { holdings, holdingsByKey } = useMemo(() => {
-    const items: Holding[] = accounts
-      .filter((account) => isFund(account.currency))
-      .map((account) => {
-        const fundActivity = accountActivity(
-          snapshot.transactions,
-          account.account,
-          account.currency,
-          asOf,
-        );
+    const funds = accounts.filter((account) => isFund(account.currency));
+    const items: Holding[] = holdingActivities(snapshot.transactions, funds, asOf).map(
+      ({ account, activity: fundActivity }) => {
         const series =
           snapshot.prices.find(
             (item) =>
@@ -1234,7 +1229,8 @@ function DetailedAccounts() {
           value: price ? marketValue(account.balance, price.nav) : costs[currency] || 0,
           cost: costs[currency] || 0,
         };
-      });
+      },
+    );
     return {
       holdings: items,
       holdingsByKey: new Map(items.map((item) => [item.account.key, item])),
