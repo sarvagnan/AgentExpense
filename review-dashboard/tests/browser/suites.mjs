@@ -1380,7 +1380,18 @@ export async function runSuite({
           continue;
         }
         if (process.env.BROWSER_FOCUS === "fix-in-words") {
-          const tools = { page, base, expect, control, go, overflow, snap, record, quiesce };
+          const tools = {
+            page,
+            base,
+            persona,
+            expect,
+            control,
+            go,
+            overflow,
+            snap,
+            record,
+            quiesce,
+          };
           await runFixInWords(tools);
           await runOwnerTools(tools);
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
@@ -2994,7 +3005,7 @@ export async function runSuite({
             ["runOwnerTools", runOwnerTools],
           ])
             await timed(name, () =>
-              run({ page, base, expect, control, go, overflow, snap, record, quiesce }),
+              run({ page, base, persona, expect, control, go, overflow, snap, record, quiesce }),
             );
           await timed("runRetention", () =>
             runRetention({

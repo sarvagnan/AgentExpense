@@ -108,7 +108,7 @@ export async function runFixInWords({
 }
 
 /** Settings that replaced terminal steps: openings, the whole rules file and full checks. */
-export async function runOwnerTools({ page, base, expect, go, overflow, snap, record }) {
+export async function runOwnerTools({ page, base, persona, expect, go, overflow, snap, record }) {
   const settings = page.getByRole("dialog", { name: "Settings", exact: true }),
     task = (name) => settings.locator(".settings-tasks").getByRole("button", { name }),
     editor = settings.locator(".owner-settings");
@@ -183,7 +183,10 @@ export async function runOwnerTools({ page, base, expect, go, overflow, snap, re
     saved = await amount.inputValue();
     if (saved) break;
   }
-  assert.ok(saved, "One account already has a starting balance");
+  if (!saved) {
+    assert.equal(persona, "empty", "Only the empty ledger has no starting balance to correct");
+    return;
+  }
   await amount.fill(saved + "x");
   await editor.getByRole("button", { name: "Preview" }).click();
   await expect(editor.getByText(`Opening balance · ${saved} → ${saved}x`)).toBeVisible();
