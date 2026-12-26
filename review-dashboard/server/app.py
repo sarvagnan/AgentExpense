@@ -3591,10 +3591,34 @@ def create_app(
         except (FileNotFoundError, ValueError):
             raise HTTPException(404, "Unknown statement session")
 
-    @app.get("/api/statements")
-    def statement_list(request: Request):
+    def statement_queue_item(session):
+        # Queue and Add use the file's status and caption. Keep rows, matching
+        # decisions and any future session fields out of the global poll.
+        keys = (
+            "id",
+            "state",
+            "original_name",
+            "created_at",
+            "error",
+            "duplicate_of",
+            "trashed_at",
+        )
+        item = {k: session[k] for k in keys if k in session}
+        if statement := session.get("statement"):
+            item["statement"] = {
+                k: statement[k]
+                for k in ("account", "accountLabel", "currency", "periodEnd")
+                if k in statement
+            }
+        return item
 
-        statements.purge()
+    @app.get("/api/statements")
+    def statement_list(request: Request, view: str = ""):
+        def active(s):
+            return not s.get("discarded_until") and s["state"] not in (
+                "applied",
+                "already_filed",
+            )
 
         def ledger_metadata(documents=None):
             root = settings.ledger
@@ -3624,12 +3648,21 @@ def create_app(
                 accounts=list(documents[root / "data/accounts.json"]["accounts"]),
             )
 
-        for session in statements.all():
+        sessions = statements.purge()
+        reread = False
+        for session in sessions:
             if statements.needs_replan(session):
+                reread = True
                 try:
                     statements.replan_pending(session, blocking=False)
                 except BlockingIOError:
                     break
+        if view == "queue-v1":
+            if reread:
+                sessions = statements.all()
+            items = [statement_queue_item(s) for s in sessions if active(s)]
+            return conditional_json(request, dict(sessions=items))
+
         metadata = statement_metadata_cache.committed(
             lambda _, documents, *history: ledger_metadata(documents),
             paths=["data/accounts.json", "data/card-statements.json"],
@@ -3639,12 +3672,7 @@ def create_app(
             request,
             dict(
                 **metadata,
-                sessions=[
-                    s
-                    for s in sessions
-                    if not s.get("discarded_until")
-                    and s["state"] not in ("applied", "already_filed")
-                ],
+                sessions=[s for s in sessions if active(s)],
                 recoverable=[
                     s
                     for s in sessions

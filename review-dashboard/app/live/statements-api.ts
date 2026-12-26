@@ -141,6 +141,22 @@ export type StatementSession = {
     refresh_error?: string;
   } | null;
 };
+export type StatementQueueItem = Pick<
+  StatementSession,
+  | "id"
+  | "state"
+  | "original_name"
+  | "created_at"
+  | "error"
+  | "discarded_until"
+  | "duplicate_of"
+  | "trashed_at"
+> & {
+  statement?: Pick<
+    NonNullable<StatementSession["statement"]>,
+    "account" | "accountLabel" | "currency" | "periodEnd"
+  >;
+};
 type AppliedMatch = {
   id: string;
   description: string;
@@ -168,7 +184,15 @@ const json = (method: string, body?: unknown): RequestInit => ({
     : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
 });
 const readList = conditionalList<StatementList>("statements");
+// Older servers ignore the view and return a compatible full list. Keep the
+// validators and pending removals separate so detail never receives a summary.
+const readQueue = conditionalList<{ sessions: StatementQueueItem[] }>("statements?view=queue-v1");
+const visibleQueue = new Map<string, StatementQueueItem>();
 export const statementsApi = {
+  queue: async (signal?: AbortSignal) => {
+    const value = await readQueue(signal);
+    return { ...value, sessions: keepPendingItems("statements", value.sessions, visibleQueue) };
+  },
   mapping: (id: string, enabled: boolean) =>
     request<StatementSession>(`statements/${id}/mapping`, json("POST", { enabled })),
   retry: (id: string) => request<StatementSession>(`statements/${id}/retry`, json("POST")),

@@ -88,7 +88,7 @@ vm.runInNewContext(source, {
       : name === "../data"
         ? { reloadData: async () => {}, savedViewRevision: () => 0 }
         : name === "./statements-api"
-          ? { statementsApi: { list: async () => ({ sessions: [] }) } }
+          ? { statementsApi: { queue: async () => ({ sessions: [] }) } }
           : {
               isRemoved: () => false,
               rememberRemoved() {},

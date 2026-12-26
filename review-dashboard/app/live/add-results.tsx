@@ -5,7 +5,7 @@ import { announce, money, useQueryState, Icon } from "../ui";
 import { plainReason } from "../first-run-state";
 import { ruleHref } from "../entry-links";
 import { api, type Draft, isRemoved } from "./api";
-import { statementsApi, statementHref, filedHref, type StatementSession } from "./statements-api";
+import { statementsApi, statementHref, filedHref, type StatementQueueItem } from "./statements-api";
 import { readVisit, forgetResult, type VisitResult } from "./add-visit";
 import { RuleSaved } from "./rule-saved";
 import ReceiptReading from "./receipt-reading";
@@ -26,7 +26,7 @@ export function draftStatus(d: Draft) {
           ? "Failed"
           : "Working";
 }
-export function statementStatus(s: StatementSession) {
+export function statementStatus(s: StatementQueueItem) {
   return s.state === "applied"
     ? "Applied"
     : ["found", "review"].includes(s.state)
@@ -45,7 +45,7 @@ export function statementStatus(s: StatementSession) {
 }
 export function useAddResults(live: LiveDrafts) {
   const [ids, setIds] = useState(readVisit),
-    [saved, setSaved] = useState<Record<string, Draft | StatementSession>>({});
+    [saved, setSaved] = useState<Record<string, Draft | StatementQueueItem>>({});
   const statuses = useRef<Record<string, string>>({}),
     initialIds = useRef(new Set(ids.map((x) => x.id)));
   useEffect(() => {
@@ -76,7 +76,10 @@ export function useAddResults(live: LiveDrafts) {
         try {
           return [
             item.id,
-            item.type === "draft" ? await api.get(item.id) : await statementsApi.get(item.id),
+            item.type === "draft"
+              ? await api.get(item.id)
+              : (live.statements.find((s) => s.id === item.id) ??
+                (await statementsApi.get(item.id))),
           ] as const;
         } catch {
           return null;
@@ -114,7 +117,9 @@ export function useAddResults(live: LiveDrafts) {
                 : listed || found,
           };
         })
-        .filter((item): item is VisitResult & { value: Draft | StatementSession } => !!item.value),
+        .filter(
+          (item): item is VisitResult & { value: Draft | StatementQueueItem } => !!item.value,
+        ),
     [ids, saved, live.drafts, live.statements],
   );
   useEffect(() => {
@@ -122,7 +127,7 @@ export function useAddResults(live: LiveDrafts) {
       const status =
         row.type === "draft"
           ? draftStatus(row.value as Draft)
-          : statementStatus(row.value as StatementSession);
+          : statementStatus(row.value as StatementQueueItem);
       const old = statuses.current[row.id];
       if (
         (old && old !== status) ||
@@ -131,7 +136,7 @@ export function useAddResults(live: LiveDrafts) {
           ["Added", "Applied", "Needs an answer", "Needs decisions"].includes(status))
       )
         announce(
-          `${status}: ${row.type === "draft" ? (row.value as Draft).result?.description || (row.value as Draft).text : (row.value as StatementSession).original_name}`,
+          `${status}: ${row.type === "draft" ? (row.value as Draft).result?.description || (row.value as Draft).text : (row.value as StatementQueueItem).original_name}`,
         );
       statuses.current[row.id] = status;
     }
@@ -157,7 +162,7 @@ export function useAddResults(live: LiveDrafts) {
     [rows, removed, stale, transactions],
   );
 }
-const hasPaymentReceipt = (value: Draft | StatementSession | undefined) =>
+const hasPaymentReceipt = (value: Draft | StatementQueueItem | undefined) =>
   value?.state === "added" && (!!value.result?.usual_payment || value.result?.outcome === "bill");
 export const AddResults = memo(function AddResults({
   live,
@@ -231,13 +236,13 @@ function ResultRow({
 }: {
   onOpen: (id: string) => void;
   type: VisitResult["type"];
-  value: Draft | StatementSession;
+  value: Draft | StatementQueueItem;
   live: LiveDrafts;
 }) {
   const [more, setMore] = useState(false),
     [error, setError] = useState("");
   if (type === "statement") {
-    const s = value as StatementSession,
+    const s = value as StatementQueueItem,
       status = statementStatus(s),
       [reason, detail] = plainReason(s.error || "");
     const href =

@@ -12,6 +12,17 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Background Queue checks download only statement status and display details.
+  Opening a statement still loads the complete checklist.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   No database changes are needed.
+2. Reload open dashboard tabs to use the smaller statement checks.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

@@ -771,6 +771,7 @@ export const pendingRemovalItem = <T>(id: string) =>
 export function keepPendingItems<T extends { id: string; trashed_at?: string | null }>(
   kind: "drafts" | "statements",
   items: T[],
+  visible = visibleItems,
 ): T[] {
   const pending = writeSnapshot()
     .filter(
@@ -782,13 +783,13 @@ export function keepPendingItems<T extends { id: string; trashed_at?: string | n
     )
     .map((item) => item.path.split("/")[1]);
   const result = items.map((item) => {
-    if (pending.includes(item.id)) return (visibleItems.get(item.id) || item) as T;
-    if (!item.trashed_at) visibleItems.set(item.id, item);
+    if (pending.includes(item.id)) return (visible.get(item.id) || item) as T;
+    if (!item.trashed_at) visible.set(item.id, item);
     return item;
   });
   for (const id of pending)
-    if (!result.some((item) => item.id === id) && visibleItems.has(id))
-      result.push(visibleItems.get(id) as T);
+    if (!result.some((item) => item.id === id) && visible.has(id))
+      result.push(visible.get(id) as T);
   return result;
 }
 // A removal tombstone outlives in-flight list/result reads on this page.

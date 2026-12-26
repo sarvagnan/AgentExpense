@@ -976,3 +976,45 @@ test("Overlapping attachment removals serialize per draft and keep both files re
     h.close();
   }
 });
+
+test("Add uses a live statement caption and fetches the filed result when it leaves Queue", async () => {
+  const summary = {
+    id,
+    state: "review",
+    original_name: "fictional.pdf",
+    statement: { accountLabel: "Card", currency: "INR", account: "Main", periodEnd: "2026-01-28" },
+  };
+  const live = { drafts: [], statements: [summary] };
+  let gets = 0;
+  const resultsFile = "../app/live/add-results.tsx";
+  const h = hookHarness(resultsFile, {
+    ...stubImports(resultsFile),
+    "react/jsx-runtime": {},
+    "../data": { dashboard: { transactions: [] } },
+    "../ui": { announce() {} },
+    "./api": { isRemoved: () => false },
+    "./statements-api": {
+      statementsApi: {
+        get: async () => {
+          gets++;
+          return { ...summary, state: "applied" };
+        },
+      },
+    },
+    "./add-visit": { readVisit: () => [{ id, type: "statement" }] },
+  });
+  try {
+    const render = () => h.render((m) => m.useAddResults(live));
+    render();
+    await h.settle();
+    assert.equal(gets, 0);
+    assert.equal(h.current[0].value.statement.accountLabel, "Card");
+    live.statements = [];
+    render();
+    await h.settle();
+    assert.equal(gets, 1);
+    assert.equal(h.current[0].value.state, "applied");
+  } finally {
+    h.close();
+  }
+});

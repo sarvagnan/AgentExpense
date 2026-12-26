@@ -4,7 +4,7 @@ import { reloadData, observeDataStatus, savedViewRevision } from "../data";
 import { api, type ApiError, type Draft, request, isRemoved, rememberRemoved } from "./api";
 import type { ReviewQueue } from "../review/weekly-api";
 import type { AgentStatus } from "./agent-status";
-import { statementsApi, type StatementSession } from "./statements-api";
+import { statementsApi, type StatementQueueItem } from "./statements-api";
 import type { LedgerCheckStatus } from "./ledger-check";
 
 const useStableMemo: typeof React.useMemo =
@@ -12,7 +12,7 @@ const useStableMemo: typeof React.useMemo =
 const payloadSignature = (value: unknown) =>
   value === undefined ? "undefined" : JSON.stringify(value);
 const INITIAL_AGENT: AgentStatus = { state: "checking", reason: null };
-export const statementNeedsAttention = (s: StatementSession) =>
+export const statementNeedsAttention = (s: StatementQueueItem) =>
   [
     "account_needed",
     "currency_mismatch",
@@ -41,7 +41,7 @@ const reviewWaiting = (review?: ReviewQueue) =>
 /** The background ledger check counts as running work: its result shows within three seconds. */
 export const pollDelay = (
   drafts: Draft[],
-  statements: StatementSession[] = [],
+  statements: StatementQueueItem[] = [],
   ledgerCheck: LedgerCheckStatus | null = null,
   review?: ReviewQueue,
 ) =>
@@ -61,7 +61,7 @@ export function useDrafts(ready = true) {
     lastReviewSig = useRef(payloadSignature(undefined));
   const [agent, setAgent] = useState<AgentStatus>(INITIAL_AGENT),
     lastAgentSig = useRef(payloadSignature(INITIAL_AGENT));
-  const [statements, setStatements] = useState<StatementSession[]>([]),
+  const [statements, setStatements] = useState<StatementQueueItem[]>([]),
     lastStatementsSig = useRef("[]");
   const [ledgerCheck, setLedgerCheck] = useState<LedgerCheckStatus | null>(null),
     latestCheck = useRef<LedgerCheckStatus | null>(null),
@@ -75,7 +75,7 @@ export function useDrafts(ready = true) {
     [error, setError] = useState("");
   const [reloadError, setReloadError] = useState("");
   const latest = useRef<Draft[]>([]),
-    latestStatements = useRef<StatementSession[]>([]),
+    latestStatements = useRef<StatementQueueItem[]>([]),
     reloaded = useRef(new Set<string>()),
     busy = useRef<{
       token: number;
@@ -147,7 +147,7 @@ export function useDrafts(ready = true) {
                 signal: requestController.signal,
                 conditional: true,
               }),
-              statementsApi.list(requestController.signal),
+              statementsApi.queue(requestController.signal),
               request<{ items: unknown[]; fresh?: false }>("trash", {
                 signal: requestController.signal,
                 conditional: true,
