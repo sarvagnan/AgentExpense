@@ -446,7 +446,7 @@ class BankApply(Fixture):
         )
         self.check_statements()
 
-    def test_bank_tie_stays_pending_when_an_overlapping_statement_matches_its_members(
+    def test_bank_tie_requires_choices_and_overlap_reuses_those_members(
         self,
     ):
         sessions = self.setup_bank()
@@ -471,12 +471,25 @@ class BankApply(Fixture):
             b"2026-01-02,Fictional print order,-8.00,84.00,REF-002\n"
         )
         first = self.read_bank(sessions, csv_data)
-        self.assertTrue(all(i["tiebreak"] for i in first["plan"]["items"]))
-        applied = self.apply_bank(sessions, first)
-        self.assertEqual(
-            {i["id"]: i["reason"] for i in applied["result"]["pending_matches"]},
-            dict.fromkeys(pending_ids, "Other entries matched equally well."),
-        )
+        # Dates and amount cannot assign a reference to either payment.
+        with self.assertRaisesRegex(ValueError, "Decide every row"):
+            sessions.queue_apply(first["id"])
+        chosen = {}
+        for item, identity in zip(
+            first["plan"]["items"], sorted(pending_ids, reverse=True), strict=True
+        ):
+            self.assertTrue(item["tiebreak"] and item["needs_user"])
+            self.assertIsNone(item["entry_id"])
+            self.assertEqual({c["entryId"] for c in item["candidates"]}, pending_ids)
+            chosen[item["row"]["reference"]] = identity
+            sessions.decide(
+                first["id"],
+                item["row"]["serial"],
+                dict(action="match", entry_id=identity),
+            )
+        applied = self.apply_bank(sessions, sessions.get(first["id"]))
+        self.assertEqual({e["id"] for e in applied["result"]["confirmed"]}, pending_ids)
+        self.assertEqual(applied["result"]["added"], 0)
         declarations_path = self.ledger / "data/accounts.json"
         declarations = self.load()[declarations_path]
         declarations["accounts"][BANK]["statement"]["options"]["period"]["end"] = (
@@ -493,22 +506,15 @@ class BankApply(Fixture):
             [i["rule"] for i in second["plan"]["items"]],
             ["already_in_ledger", "already_in_ledger", "needs_you"],
         )
+        self.assertEqual(
+            {i["row"]["reference"]: i["entry_id"] for i in second["plan"]["items"][:2]},
+            chosen,
+        )
         applied = self.apply_bank(sessions, second)
         self.assertNotIn("confirmed", applied["result"])
-        self.assertEqual(
-            {i["id"]: i["reason"] for i in applied["result"]["pending_matches"]},
-            dict.fromkeys(
-                pending_ids, "This entry was matched on an earlier statement."
-            ),
-        )
-        self.assertEqual(
-            {
-                e["id"]: e["status"]
-                for e in entries(self.load())
-                if e["id"] in pending_ids
-            },
-            dict.fromkeys(pending_ids, "pending"),
-        )
+        self.assertEqual(applied["result"]["added"], 1)
+        self.assertEqual(applied["result"]["skipped"], 2)
+        self.check_statements()
 
     def test_bank_confirmation_reports_the_entry_date_for_its_explorer_link(self):
         options = deepcopy(OPTIONS)

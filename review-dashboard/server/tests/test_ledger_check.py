@@ -531,6 +531,8 @@ class LedgerCheckTests(Fixture):
     # Statement Apply (and so a confirmed balance) waits for the accounts involved.
 
     def session(self, client, account):
+        from statement_rules import MATCH_RULE_VERSION
+
         session = dict(
             id=secrets.token_hex(16),
             state="review",
@@ -540,6 +542,7 @@ class LedgerCheckTests(Fixture):
             waiting=None,
             statement=dict(account=account, periodEnd="2026-10-31", kind="bank"),
             plan=dict(
+                match_rule_version=MATCH_RULE_VERSION,
                 items=[
                     dict(
                         needs_user=False,
@@ -547,7 +550,7 @@ class LedgerCheckTests(Fixture):
                         rule="match",
                         row=dict(serial="1"),
                     )
-                ]
+                ],
             ),
             decisions=[],
         )
