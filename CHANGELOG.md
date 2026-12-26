@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- **Settings › Instructions & access › Whole rules file** shows the preview faster and
+  uses less memory when you make a few edits far apart in a long file.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`. The
+   database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

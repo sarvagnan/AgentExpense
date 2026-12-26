@@ -12,16 +12,7 @@ export function lineChanges(before: string, after: string): LineChange[] {
     oldEnd--;
     nextEnd--;
   }
-  // The longest run of kept lines between the first and last difference.
-  const kept = Array.from({ length: oldEnd - start + 1 }, () =>
-    Array.from({ length: nextEnd - start + 1 }, () => 0),
-  );
-  for (let i = oldEnd - start - 1; i >= 0; i--)
-    for (let j = nextEnd - start - 1; j >= 0; j--)
-      kept[i][j] =
-        old[start + i] === next[start + j]
-          ? kept[i + 1][j + 1] + 1
-          : Math.max(kept[i + 1][j], kept[i][j + 1]);
+  const kept = keptLines(old, next, start, oldEnd, nextEnd);
   const changes: LineChange[] = [];
   let i = start,
     j = start;
@@ -29,12 +20,32 @@ export function lineChanges(before: string, after: string): LineChange[] {
     if (i < oldEnd && j < nextEnd && old[i] === next[j]) {
       i++;
       j++;
-    } else if (
-      j >= nextEnd ||
-      (i < oldEnd && kept[i - start + 1][j - start] >= kept[i - start][j - start + 1])
-    )
+    } else if (j >= nextEnd || (i < oldEnd && kept(i + 1, j) >= kept(i, j + 1)))
       changes.push({ kind: "removed", text: old[i++], line: i });
     else changes.push({ kind: "added", text: next[j++], line: j });
   }
   return changes;
+}
+
+// Count the longest common subsequence of each pair of remaining ranges.
+// A few edits far apart need only a narrow band around the diagonal.
+function keptLines(old: string[], next: string[], start: number, oldEnd: number, nextEnd: number) {
+  for (let band = Math.max(4, Math.abs(oldEnd - nextEnd)); ; band *= 2) {
+    const rows: Uint32Array[] = [];
+    const first = (i: number) => Math.max(start, i - band);
+    const kept = (i: number, j: number) => rows[i]?.[j - first(i)] ?? 0;
+    for (let i = oldEnd - 1; i >= start; i--) {
+      const from = first(i),
+        end = Math.min(nextEnd, i + band + 1);
+      const row = new Uint32Array(end - from);
+      rows[i] = row;
+      for (let j = end - 1; j >= from; j--)
+        row[j - from] =
+          old[i] === next[j] ? kept(i + 1, j + 1) + 1 : Math.max(kept(i + 1, j), kept(i, j + 1));
+    }
+    // A path keeping k lines removes oldEnd - start - k and adds nextEnd - start - k.
+    // If both fit the band, every equally good or better path stays inside it,
+    // including the one that prefers removal on ties.
+    if (Math.max(oldEnd, nextEnd) - start - kept(start, start) <= band) return kept;
+  }
 }
