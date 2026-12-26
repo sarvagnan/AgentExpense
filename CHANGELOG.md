@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Weekly review loads faster when several decisions cite the same statement.
+  The links share one availability check and still open their respective pages.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`. The
+   database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added
