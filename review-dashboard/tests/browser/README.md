@@ -895,6 +895,13 @@ deadlines, a held Retry after its first timeout (queued/count 1), receipt Dismis
 saved-payment totals, and resolved ledger-fix notices/Discard. Provider error text is
 never used to simulate a local deadline.
 
+`PERSONA=asha BROWSER_FOCUS=statement-poll make browser-tests` exercises Queue
+and Add in two tabs across the selected browsers, themes and sizes. The full
+suite includes the light 1440px case for Asha in each engine. Playwright holds
+real responses across a simulated page resume and a Discard, truncates an Add
+poll and resets its retry. The tests check the visible rows, conditional
+requests after recovery and a single DELETE and Trash item for one click.
+
 `BROWSER_FOCUS=ui-intent` exercises explicit Queue selection, the desktop empty
 detail prompt, Edit entry Back/Cancel, the discard question, a held autosave during
 Cancel, reload recovery, edit Trash Restore, URL-persisted Rules sorting and hash
