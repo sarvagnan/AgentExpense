@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
 ### Added
 
 - **Settings › Installation & updates** checks for a new release, shows what it changes,
