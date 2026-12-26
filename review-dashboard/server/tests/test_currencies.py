@@ -615,7 +615,7 @@ class CurrencyTests(Fixture):
 
 
 class CommittedSettingsTests(Fixture):
-    def test_current_settings_read_is_locked_committed_and_makes_no_commit(self):
+    def test_current_settings_read_is_committed_and_makes_no_commit(self):
         with self.client() as client:
             before = self.head()
             response = client.get("/api/settings")
@@ -625,3 +625,68 @@ class CommittedSettingsTests(Fixture):
                 response.json()["name"], read_json(self.view / "ledger.json")["name"]
             )
         self.assertEqual(self.head(), before)
+
+    def test_recovery_reads_only_the_requested_settings_in_one_snapshot(self):
+        from agentexpense_core import format3_committed_read
+
+        with self.client(worker=False) as client:
+            expected = dict(
+                name="Offline fixture", currency="INR", commit_id=self.head()
+            )
+            for query, paths, extra in (
+                ("", ["ledger.json"], {}),
+                ("?account=", ["ledger.json"], {}),
+                (
+                    "?account=Assets:Cash",
+                    ["ledger.json", "data/accounts.json"],
+                    dict(account="Assets:Cash", account_currency="INR"),
+                ),
+            ):
+                with (
+                    self.subTest(query=query),
+                    patch("format3_server.pinned_export", side_effect=AssertionError),
+                    patch(
+                        "agentexpense_core.format3_committed_read",
+                        wraps=format3_committed_read,
+                    ) as read,
+                ):
+                    response = client.get("/api/settings" + query)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json(), expected | extra)
+                    read.assert_called_once()
+                    self.assertEqual(read.call_args.args[1], paths)
+
+    def test_recovery_rejects_missing_accounts_and_categories(self):
+        with self.client(worker=False) as client:
+            for account in ("Assets:Missing", "Expenses:Food"):
+                with self.subTest(account=account):
+                    response = client.get("/api/settings", params={"account": account})
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(
+                        response.json(),
+                        {"detail": "Choose a declared balance-sheet account"},
+                    )
+
+    def test_recover_account_currency_after_losing_the_save_response(self):
+        def drop_response(response):
+            self.assertEqual(response.status_code, 200)
+            raise ConnectionError("Lost save response")
+
+        with self.client(worker=False) as client:
+            url = "/api/settings?account=Assets:Cash"
+            before = client.get(url).json()
+            with (
+                patch.dict(client.event_hooks, response=[drop_response]),
+                self.assertRaisesRegex(ConnectionError, "Lost save response"),
+            ):
+                client.post(
+                    "/api/accounts/currency",
+                    json={"account": "Assets:Cash", "currency": "USD"},
+                )
+            saved = self.head()
+            self.assertNotEqual(saved, before["commit_id"])
+            self.assertEqual(
+                client.get(url).json(),
+                dict(before, account_currency="USD", commit_id=saved),
+            )
+            self.assertEqual(self.head(), saved)
