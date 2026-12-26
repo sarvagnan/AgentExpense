@@ -642,9 +642,27 @@ test("StatementDetail pauses polling on document.hidden and resumes on visibilit
 
 test("statement poll accepts legacy lists and isolates ETags and pending deletes from detail", async () => {
   const id = "a".repeat(32),
-    summary = { id, state: "review", original_name: "fictional.pdf" },
+    summary = {
+      id,
+      state: "review",
+      original_name: "fictional.pdf",
+      created_at: "2026-12-01",
+      error: null,
+      statement: {
+        account: "Main",
+        accountLabel: "Main card",
+        currency: "USD",
+        periodEnd: "2026-11-30",
+      },
+    },
     full = {
-      sessions: [{ ...summary, plan: { items: ["decision"] } }],
+      sessions: [
+        {
+          ...summary,
+          statement: { ...summary.statement, rows: ["purchase"] },
+          plan: { items: ["decision"] },
+        },
+      ],
       accounts: ["Cash"],
       filed: [],
     },
@@ -654,15 +672,18 @@ test("statement poll accepts legacy lists and isolates ETags and pending deletes
   const response = (body, etag) => Response.json(body, { headers: { ETag: etag } });
   const replies = [
     () => response(full, '"legacy"'),
+    () => new Response(null, { status: 304 }),
     () => response(full, '"full"'),
     () => late.promise,
     () => response({ sessions: [summary] }, '"queue"'),
+    () => response({ sessions: [{ id }] }, '"incomplete"'),
     () => response({ sessions: [], fresh: false }, '"stale"'),
     () => {
       throw new TypeError("disconnected");
     },
     () => new Response(null, { status: 304 }),
     () => response({ sessions: [] }, '"removed"'),
+    () => new Response(null, { status: 304 }),
     () => new Response(null, { status: 304 }),
   ];
   const api = hookHarness(
@@ -686,25 +707,31 @@ test("statement poll accepts legacy lists and isolates ETags and pending deletes
   });
   const { queue, list, get } = h.exports.statementsApi;
   try {
-    assert.equal((await queue()).sessions[0].original_name, summary.original_name);
+    const legacy = await queue();
+    assert.deepEqual(structuredClone(legacy), { sessions: [summary] });
+    assert.equal((await queue()).sessions[0], legacy.sessions[0], "304 reuses only the caption");
     assert.equal((await list()).accounts[0], "Cash");
     const held = queue();
-    assert.deepEqual((await queue()).sessions[0], summary);
+    assert.deepEqual(structuredClone((await queue()).sessions[0]), summary);
     late.resolve(response({ sessions: [] }, '"late"'));
-    assert.deepEqual((await held).sessions[0], summary);
+    assert.deepEqual(structuredClone((await held).sessions[0]), summary);
+    await assert.rejects(queue(), /incomplete/);
     const stale = await queue();
     assert.equal(stale.fresh, false);
-    assert.deepEqual(stale.sessions[0], summary);
+    assert.deepEqual(structuredClone(stale.sessions[0]), summary);
     await assert.rejects(queue(), /Could not reach/);
-    assert.deepEqual((await queue()).sessions[0], summary);
+    const visible = (await queue()).sessions;
+    assert.deepEqual(structuredClone(visible[0]), summary);
     writes.push({ path: "statements/" + id, method: "DELETE", state: "saving" });
-    assert.deepEqual((await queue()).sessions[0], summary);
+    assert.equal((await queue(undefined, visible)).sessions[0], visible[0]);
+    assert.equal((await queue()).sessions.length, 0, "A new screen cannot resurrect a former row");
     assert.deepEqual((await get(id)).plan, full.sessions[0].plan);
     assert.deepEqual((await list()).sessions[0], full.sessions[0]);
     const path = "/expenses/api/statements",
       poll = path + "?view=queue-v1";
     assert.deepEqual(calls, [
       [poll, undefined],
+      [poll, '"legacy"'],
       [path, undefined],
       [poll, '"legacy"'],
       [poll, '"legacy"'],
@@ -712,6 +739,8 @@ test("statement poll accepts legacy lists and isolates ETags and pending deletes
       [poll, '"queue"'],
       [poll, '"queue"'],
       [poll, '"queue"'],
+      [poll, '"queue"'],
+      [poll, '"removed"'],
       [path, '"full"'],
     ]);
   } finally {

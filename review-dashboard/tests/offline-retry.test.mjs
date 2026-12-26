@@ -18,6 +18,7 @@ let index = 0,
   current,
   health = "ok",
   healthCalls = 0,
+  statementDown = false,
   listHold = null;
 const window = new EventTarget(),
   document = new EventTarget();
@@ -88,7 +89,14 @@ vm.runInNewContext(source, {
       : name === "../data"
         ? { reloadData: async () => {}, savedViewRevision: () => 0 }
         : name === "./statements-api"
-          ? { statementsApi: { queue: async () => ({ sessions: [] }) } }
+          ? {
+              statementsApi: {
+                queue: async () => {
+                  if (statementDown) throw new Error("Statement transfer failed");
+                  return { sessions: [{ id: "current", state: "review" }] };
+                },
+              },
+            }
           : {
               isRemoved: () => false,
               rememberRemoved() {},
@@ -125,6 +133,23 @@ render();
 await settle();
 assert.equal(current.online, true);
 assert.deepEqual(delays(), [30000]);
+// Health alone does not end a series of broken statement transfers.
+statementDown = true;
+await current.refresh();
+await settle();
+assert.equal(current.online, true);
+assert.deepEqual(delays(), [2000, 30000]);
+fire(2000);
+await settle();
+assert.equal(current.online, false);
+assert.match(current.error, /Statement transfer failed/);
+assert.equal(current.statements[0].id, "current");
+assert.deepEqual(delays(), [30000]);
+statementDown = false;
+await current.refresh();
+await settle();
+assert.equal(current.online, true);
+assert.equal(current.error, "");
 // A single timed-out health read: still online, one quick retry pending, nothing shown.
 health = "timeout";
 window.dispatchEvent(new Event("focus"));

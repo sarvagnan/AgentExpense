@@ -664,7 +664,11 @@ export function readSnapshot<T>(
   });
 }
 
-export function conditionalList<T extends object>(path: string, live = false) {
+export function conditionalList<T extends object>(
+  path: string,
+  live = false,
+  project?: (value: T) => T,
+) {
   let cached: SnapshotRead<T> | undefined,
     issued = 0,
     shown = 0;
@@ -672,6 +676,9 @@ export function conditionalList<T extends object>(path: string, live = false) {
     const ticket = ++issued;
     const next = await readSnapshot(path, cached, signal);
     if (cached && ticket < shown) return cached.value;
+    // Validate and reduce a new body before accepting its ETag. A 304 already
+    // points at the reduced snapshot.
+    if (project && next !== cached) next.value = project(next.value);
     if (next.fresh === false)
       return { ...(live ? next.value : (cached?.value ?? next.value)), fresh: false };
     if (!signal?.aborted) {
@@ -771,7 +778,7 @@ export const pendingRemovalItem = <T>(id: string) =>
 export function keepPendingItems<T extends { id: string; trashed_at?: string | null }>(
   kind: "drafts" | "statements",
   items: T[],
-  visible = visibleItems,
+  previous?: T[],
 ): T[] {
   const pending = writeSnapshot()
     .filter(
@@ -782,9 +789,13 @@ export function keepPendingItems<T extends { id: string; trashed_at?: string | n
         ["queued", "saving", "waiting"].includes(item.state),
     )
     .map((item) => item.path.split("/")[1]);
+  // Queue summaries are scoped to the rows still visible in the caller. Never
+  // put them in the shared detail cache or retain them after they leave Queue.
+  if (previous && !pending.length) return items;
+  const visible = previous ? new Map(previous.map((item) => [item.id, item])) : visibleItems;
   const result = items.map((item) => {
     if (pending.includes(item.id)) return (visible.get(item.id) || item) as T;
-    if (!item.trashed_at) visible.set(item.id, item);
+    if (!previous && !item.trashed_at) visibleItems.set(item.id, item);
     return item;
   });
   for (const id of pending)

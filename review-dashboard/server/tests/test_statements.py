@@ -315,6 +315,22 @@ class StatementTests(Fixture):
             recovered = client.get(endpoint).json()["recoverable"][0]
             self.assertEqual(recovered["plan"], session["plan"])
 
+    def test_statement_queue_retries_blocked_replan_with_unchanged_caption(self):
+        self.pending_after_choices()
+        queue = "/api/statements?view=queue-v1"
+        with self.client(worker=False) as client:
+            current = client.get(queue)
+            headers = {"If-None-Match": current.headers["etag"]}
+            statements = client.app.state.statements
+            with (
+                patch.object(statements, "needs_replan", return_value=True),
+                patch.object(statements, "replan_pending", side_effect=BlockingIOError),
+            ):
+                blocked = client.get(queue, headers=headers)
+                self.assertEqual(blocked.json(), dict(current.json(), fresh=False))
+                self.assertNotIn("etag", blocked.headers)
+            self.assertEqual(client.get(queue, headers=headers).status_code, 304)
+
     def test_pending_checklist_replans_against_a_changed_ledger_keeping_choices_that_still_fit(
         self,
     ):

@@ -5,7 +5,13 @@ import { announce, money, useQueryState, Icon } from "../ui";
 import { plainReason } from "../first-run-state";
 import { ruleHref } from "../entry-links";
 import { api, type Draft, isRemoved } from "./api";
-import { statementsApi, statementHref, filedHref, type StatementQueueItem } from "./statements-api";
+import {
+  statementsApi,
+  statementCaption,
+  statementHref,
+  filedHref,
+  type StatementQueueItem,
+} from "./statements-api";
 import { readVisit, forgetResult, type VisitResult } from "./add-visit";
 import { RuleSaved } from "./rule-saved";
 import ReceiptReading from "./receipt-reading";
@@ -49,7 +55,14 @@ export function useAddResults(live: LiveDrafts) {
   const statuses = useRef<Record<string, string>>({}),
     initialIds = useRef(new Set(ids.map((x) => x.id)));
   useEffect(() => {
-    const update = () => setIds(readVisit());
+    const update = () => {
+      const visit = readVisit();
+      const keep = new Set(visit.map((item) => item.id));
+      setSaved((old) => Object.fromEntries(Object.entries(old).filter(([id]) => keep.has(id))));
+      for (const id of Object.keys(statuses.current))
+        if (!keep.has(id)) delete statuses.current[id];
+      setIds(visit);
+    };
     const acknowledge = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; result?: Draft }>).detail,
         draft = detail?.result;
@@ -67,6 +80,7 @@ export function useAddResults(live: LiveDrafts) {
     };
   }, []);
   useEffect(() => {
+    if (live.online === false) return;
     let alive = true;
     const visible = ids.filter(
       (item) => !isRemoved(item.id) && !live.drafts.some((d) => d.id === item.id && d.trashed_at),
@@ -79,7 +93,7 @@ export function useAddResults(live: LiveDrafts) {
             item.type === "draft"
               ? await api.get(item.id)
               : (live.statements.find((s) => s.id === item.id) ??
-                (await statementsApi.get(item.id))),
+                statementCaption(await statementsApi.get(item.id))),
           ] as const;
         } catch {
           return null;
@@ -99,7 +113,7 @@ export function useAddResults(live: LiveDrafts) {
     return () => {
       alive = false;
     };
-  }, [ids, live.drafts, live.statements]);
+  }, [ids, live.drafts, live.statements, live.online]);
   const rows = useMemo(
     () =>
       ids

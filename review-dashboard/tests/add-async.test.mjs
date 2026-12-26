@@ -981,10 +981,11 @@ test("Add uses a live statement caption and fetches the filed result when it lea
   const summary = {
     id,
     state: "review",
+    created_at: "2026-01-28",
     original_name: "fictional.pdf",
     statement: { accountLabel: "Card", currency: "INR", account: "Main", periodEnd: "2026-01-28" },
   };
-  const live = { drafts: [], statements: [summary] };
+  const live = { drafts: [], statements: [summary], online: true };
   let gets = 0;
   const resultsFile = "../app/live/add-results.tsx";
   const h = hookHarness(resultsFile, {
@@ -994,9 +995,11 @@ test("Add uses a live statement caption and fetches the filed result when it lea
     "../ui": { announce() {} },
     "./api": { isRemoved: () => false },
     "./statements-api": {
+      statementCaption: (session) => session,
       statementsApi: {
         get: async () => {
           gets++;
+          if (gets === 1) throw new Error("Disconnected");
           return { ...summary, state: "applied" };
         },
       },
@@ -1012,7 +1015,15 @@ test("Add uses a live statement caption and fetches the filed result when it lea
     live.statements = [];
     render();
     await h.settle();
+    live.online = false;
+    render();
+    await h.settle();
     assert.equal(gets, 1);
+    assert.equal(h.current[0].value.state, "review");
+    live.online = true;
+    render();
+    await h.settle();
+    assert.equal(gets, 2);
     assert.equal(h.current[0].value.state, "applied");
   } finally {
     h.close();
