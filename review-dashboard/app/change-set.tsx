@@ -8,6 +8,7 @@ import { SuggestionDiff, suggestionDiff } from "./review/suggestion-diff";
 import { dashboard, refreshSavedViews } from "./data";
 import { accountFieldLabel } from "./account-labels";
 import { dayLabel, moneyTotal, plural } from "./ui";
+import { useWordsRequest, WordsField } from "./words-request";
 import "./styles/payment-match.css";
 import "./styles/server-review.css";
 
@@ -37,6 +38,7 @@ type Preview = {
 type Field = "category" | "date" | "description" | "note";
 type ChangeRequest =
   | { issue: string; suggestion: string }
+  | { issue: string; draft: string }
   | { issue: string; entries: string[]; field: Field; value: string; linked: boolean };
 
 /** Preview several changes, then save exactly that preview. */
@@ -192,7 +194,7 @@ export function ChangeDialog({
     dialog = useRef<HTMLDialogElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     input = useRef<HTMLInputElement & HTMLSelectElement>(null);
-  const [field, setField] = useState<Field>(start),
+  const [field, setField] = useState<Field | "words">(start),
     [value, setValue] = useState(""),
     [linked, setLinked] = useState(start === "category" || !!finding),
     [resolves, setResolves] = useState(true);
@@ -200,7 +202,8 @@ export function ChangeDialog({
     close();
     onSaved(changed, resolves);
   });
-  const { preview, state } = set;
+  const { preview, state } = set,
+    words = useWordsRequest(entries);
   const accounts = dashboard.meta.accounts;
   // A layout effect closes the dialog while it is still in the page, so focus returns to its opener.
   useLayoutEffect(() => {
@@ -212,7 +215,7 @@ export function ChangeDialog({
   useEffect(() => {
     if (preview) heading.current?.focus();
   }, [preview]);
-  function change(next: Field) {
+  function change(next: Field | "words") {
     setField(next);
     setValue("");
     setLinked(next === "category" || !!finding);
@@ -223,7 +226,7 @@ export function ChangeDialog({
     className: "field",
     value,
     required: true,
-    "aria-label": fields[field],
+    "aria-label": field === "words" ? undefined : fields[field],
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
       setValue(e.target.value),
   };
@@ -234,7 +237,7 @@ export function ChangeDialog({
       ref={dialog}
       onCancel={(e) => {
         e.preventDefault();
-        if (state !== "saving") close();
+        if (state !== "saving" && !words.busy) close();
       }}
       onClose={() => {
         // The browser closes it at a second Escape. Keep it for the result of the save.
@@ -245,7 +248,8 @@ export function ChangeDialog({
         onSubmit={(e) => {
           e.preventDefault();
           if (state) return;
-          if (preview) void set.save();
+          if (field === "words") void words.send(value.trim());
+          else if (preview) void set.save();
           else
             void set.check({
               entries,
@@ -265,7 +269,9 @@ export function ChangeDialog({
           <p>
             {preview
               ? "Nothing is saved yet. These changes are saved together or not at all."
-              : "Choose one detail to change. You see every change before anything is saved."}
+              : field === "words"
+                ? "The agent proposes the changes in Queue. Nothing is saved until you approve them."
+                : "Choose one detail to change. You see every change before anything is saved."}
           </p>
         </header>
         {preview ? (
@@ -279,33 +285,38 @@ export function ChangeDialog({
               <select
                 className="field"
                 value={field}
-                onChange={(e) => change(e.target.value as Field)}
+                onChange={(e) => change(e.target.value as Field | "words")}
               >
                 {(Object.keys(fields) as Field[]).map((key) => (
                   <option key={key} value={key}>
                     {fields[key]}
                   </option>
                 ))}
+                {!finding && <option value="words">Something else, in my words</option>}
               </select>
             </label>
-            <label className="change-field">
-              {field === "note" ? "Note" : `New ${field}`}
-              {field === "category" ? (
-                <select {...shared}>
-                  <option value="">Choose a category</option>
-                  {Object.keys(accounts)
-                    .filter((a) => /^(Expenses|Income):/.test(a) && !placeholderCategory.test(a))
-                    .map((a) => (
-                      <option key={a} value={a}>
-                        {a.startsWith("Income:") && "Income · "}
-                        {accountFieldLabel(a, accounts)}
-                      </option>
-                    ))}
-                </select>
-              ) : (
-                <input {...shared} type={field === "date" ? "date" : "text"} />
-              )}
-            </label>
+            {field === "words" ? (
+              <WordsField label="What should change?" value={value} onChange={setValue} />
+            ) : (
+              <label className="change-field">
+                {field === "note" ? "Note" : `New ${field}`}
+                {field === "category" ? (
+                  <select {...shared}>
+                    <option value="">Choose a category</option>
+                    {Object.keys(accounts)
+                      .filter((a) => /^(Expenses|Income):/.test(a) && !placeholderCategory.test(a))
+                      .map((a) => (
+                        <option key={a} value={a}>
+                          {a.startsWith("Income:") && "Income · "}
+                          {accountFieldLabel(a, accounts)}
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <input {...shared} type={field === "date" ? "date" : "text"} />
+                )}
+              </label>
+            )}
             {(field === "category" || field === "date") && (
               <label>
                 <input
@@ -338,12 +349,12 @@ export function ChangeDialog({
           </div>
         )}
         <footer>
-          {set.error && <p role="alert">{set.error}</p>}
+          {(set.error || words.error) && <p role="alert">{set.error || words.error}</p>}
           <div className="match-actions">
             <button
               type="button"
               className="button"
-              disabled={state === "saving"}
+              disabled={state === "saving" || words.busy}
               onClick={
                 preview
                   ? () => {
@@ -355,14 +366,18 @@ export function ChangeDialog({
             >
               {preview ? "Back" : "Cancel"}
             </button>
-            <button className="button primary" disabled={!!state || !value.trim()}>
-              {state === "saving"
-                ? "Saving…"
-                : state === "checking"
-                  ? "Checking…"
-                  : preview
-                    ? `Save ${plural(preview.changes.length, "change")}`
-                    : "Preview changes"}
+            <button className="button primary" disabled={!!state || words.busy || !value.trim()}>
+              {field === "words"
+                ? words.busy
+                  ? "Sending…"
+                  : "Ask the agent"
+                : state === "saving"
+                  ? "Saving…"
+                  : state === "checking"
+                    ? "Checking…"
+                    : preview
+                      ? `Save ${plural(preview.changes.length, "change")}`
+                      : "Preview changes"}
             </button>
           </div>
         </footer>

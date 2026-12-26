@@ -1,10 +1,15 @@
 """Exercise settings through the authenticated routes in both ledger formats."""
 
+from copy import deepcopy
 import secrets
-from support import Fixture
+from support import Fixture, dump, load
+from store import entries
 
 
 class OwnerTests(Fixture):
+    def rows(self):
+        return entries(load(self.view))
+
     def view_settings(self, client):
         r = client.post("/api/settings/owner", json={"action": "view"})
         self.assertEqual(r.status_code, 200, r.text)
@@ -123,6 +128,98 @@ class OwnerTests(Fixture):
                     c.post("/api/settings/owner", json=request).status_code, 200
                 )
                 job.assert_called_once()
+
+    def test_the_whole_rules_file(self):
+        path = self.ledger / "AGENTS.md"
+        with self.client() as c:
+            old = self.view_settings(c)["rulesFile"]
+            self.assertEqual(old, path.read_text())
+            new = "# House rules\n\nBe brief.\n\n## Rules for entries\n\nAsk first."
+            for text, reason in (
+                ("# House rules", "Keep one"),
+                (new + "\n\n## Rules for entries\n", "Keep one"),
+                (new + "x" * 12000, "12,000"),
+            ):
+                refused = c.post(
+                    "/api/settings/owner",
+                    json=dict(action="rules-file", text=text, previous=old),
+                )
+                self.assertEqual(refused.status_code, 409)
+                self.assertIn(reason, refused.json()["detail"])
+            self.assertEqual(path.read_text(), old)
+            self.save_setting(c, "rules-file", text=new, previous=old)
+            self.assertEqual(path.read_text(), new + "\n")
+            self.assertEqual(self.view_settings(c)["instructions"], "Ask first.")
+            stale = dict(action="rules-file", text=old, previous=old)
+            self.assertEqual(c.post("/api/settings/owner", json=stale).status_code, 409)
+
+    def test_an_opening_balance_is_corrected(self):
+        def row(account):
+            return next(
+                p
+                for e in self.rows()
+                for p in e["postings"]
+                if p["account"] == account and e["description"].startswith("Opening")
+            )
+
+        with self.client() as c:
+            for kind, label in (("bank", "Willow"), ("card", "Maple")):
+                self.save_setting(c, "create", kind=kind, label=label, currency="INR")
+            bank, card = "Assets:Bank:Willow", "Liabilities:Credit Cards:Maple"
+            self.assertNotIn(bank, self.view_settings(c)["openings"])
+            start = self.view_settings(c)["start"] or "2024-01-01"
+            for account in (bank, card):
+                self.save_setting(
+                    c, "opening", start=start, amount="24", account=account
+                )
+            before = self.view_settings(c)["openings"]
+            self.assertEqual((before[bank], before[card]), ("24.00", "24.00"))
+            for account in (bank, card):
+                old = self.save_setting(
+                    c, "opening", account=account, amount="30.5", previous="24.00"
+                )
+            self.assertEqual(row(bank)["amount"], "30.50")
+            self.assertEqual(row(bank)["assert"]["amount"], "30.50")
+            self.assertEqual(row(card)["amount"], "-30.50")
+            after = self.view_settings(c)["openings"]
+            self.assertEqual((after[bank], after[card]), ("30.50", "30.50"))
+            stale = dict(old, request_id=secrets.token_hex(16))
+            stale["version"] = self.view_settings(c)["version"]
+            refused = c.post("/api/settings/owner", json=stale)
+            self.assertEqual(refused.status_code, 409)
+            self.assertIn("changed", refused.json()["detail"])
+
+    def test_an_opening_a_later_confirmed_balance_needs_stays(self):
+        with self.client() as c:
+            self.save_setting(c, "create", kind="bank", label="Willow", currency="INR")
+            account = "Assets:Bank:Willow"
+            start = self.view_settings(c)["start"] or "2024-01-01"
+            self.save_setting(c, "opening", start=start, amount="24", account=account)
+        rows = self.rows()
+        check = deepcopy(
+            next(e for e in rows if any(p["account"] == account for p in e["postings"]))
+        )
+        check.update(id="f" * 16, date="2026-10-30", description="Willow checked")
+        check["postings"] = [
+            dict(p, amount="0.00") for p in check["postings"] if p["account"] == account
+        ]
+        path = self.ledger / "data/expenses/2026.json"
+        dump(path, sorted([*self.stored(path), check], key=lambda e: e["date"]))
+        self.checkpoint("Confirm the balance")
+        with self.client() as c:
+            body = dict(
+                action="opening",
+                request_id=secrets.token_hex(16),
+                version=self.view_settings(c)["version"],
+                account=account,
+                amount="30",
+                previous="24.00",
+            )
+            head = self.head()
+            refused = c.post("/api/settings/owner", json=body)
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertIn("later confirmed balance", refused.json()["detail"])
+            self.assertEqual(self.head(), head)
 
     def test_instructions_history_journal(self):
         from ledger_manifest import old_ledger_path

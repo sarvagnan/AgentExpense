@@ -4,6 +4,7 @@ import { BasicSettings, AccountCurrency, clearSettingsDraft } from "./settings-d
 import { OwnerSettings } from "./owner-settings";
 import { dashboard } from "./data";
 import type { AgentStatus } from "./live/agent-status";
+import { FullCheck } from "./live/full-check";
 import { knownUpdateStatus, refreshUpdateStatus, UpdateNotice } from "./live/update-notice";
 import "./styles/settings.css";
 
@@ -40,8 +41,12 @@ const sections: Group[] = [
     category: "General",
     title: "Instructions & access",
     icon: "pencil",
-    tasks: { instructions: "Personal instructions", history: "Older records" },
-    keywords: "privacy journal history rules",
+    tasks: {
+      instructions: "Personal instructions",
+      "rules-file": "Whole rules file",
+      history: "Older records",
+    },
+    keywords: "privacy journal history rules agents.md",
   },
   {
     category: "Bookkeeping",
@@ -112,7 +117,7 @@ const sections: Group[] = [
     title: "Installation & updates",
     icon: "settings",
     tasks: { system: "Installation and updates" },
-    keywords: "version diagnostic server format release checks",
+    keywords: "version diagnostic server format release checks doctor verify",
   },
 ];
 function group(key: string) {
@@ -382,7 +387,12 @@ export default function SettingsPage({
                 ))}
               </div>
             )}
-            {area === "system" && <UpdateNotice status={update} />}
+            {area === "system" && (
+              <>
+                <UpdateNotice status={update} />
+                <FullCheck />
+              </>
+            )}
             {basic ? (
               <BasicSettings area={area} onDirty={setDirty} onClose={onClose} agent={agent} />
             ) : area === "currency" ? (

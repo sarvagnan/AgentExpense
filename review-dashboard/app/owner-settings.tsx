@@ -13,6 +13,7 @@ import {
 import { AgentSignIn, signsInHere } from "./live/agent-sign-in";
 import { requestId } from "./review/api";
 import { reloadData } from "./data";
+import { lineChanges } from "./line-diff";
 import { today, formatTimestamp } from "./date-time";
 import currencies from "../../schema/currencies.json";
 
@@ -47,6 +48,8 @@ type LedgerSettings = {
   accounts: Record<string, Account>;
   readers: { id: string; name: string; kinds: string[]; extensions: string[] }[];
   instructions: string | null;
+  rulesFile: string | null;
+  openings: Record<string, string>;
   start?: string;
   excluded: string[];
   locale: string;
@@ -169,6 +172,7 @@ function AccountFields({ data: d, area }: { data: LedgerSettings; area: string }
   const [editing, setEditing] = useState(false);
   const a = d.accounts[name];
   if (!a) return <p>Create a compatible account first.</p>;
+  const opening = d.openings[name];
   return (
     <>
       <label>
@@ -231,16 +235,19 @@ function AccountFields({ data: d, area }: { data: LedgerSettings; area: string }
                 type="date"
                 className="field"
                 name="start"
-                readOnly={!!d.start}
+                readOnly={!!(d.start || opening)}
                 defaultValue={d.start || today()}
                 max={today()}
                 required
               />
             </label>
-            {field("amount", "Opening balance in " + a.currency, "", "text", true)}
+            {field("amount", "Opening balance in " + a.currency, opening, "text", true)}
+            {opening && <input type="hidden" name="previous" value={opening} />}
             <p>
               Use a positive amount for money owed on cards and loans. Earlier statement rows are
-              reflected in this balance. Existing openings cannot be replaced here.
+              reflected in this balance.
+              {opening &&
+                " This corrects the balance the account started with. A later confirmed balance must still agree."}
             </p>
           </>
         )}
@@ -852,6 +859,28 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
           </label>
         </>
       );
+    case "rules-file":
+      return d.rulesFile === null ? (
+        <p>This ledger has no AGENTS.md file.</p>
+      ) : (
+        <>
+          <p>
+            The ledger’s AGENTS.md: your rules for agents that work on the ledger directly. Add and
+            weekly review read only its Rules for entries section, so keep that heading.
+          </p>
+          <label>
+            AGENTS.md
+            <textarea
+              className="field rules-file"
+              rows={24}
+              name="text"
+              maxLength={100000}
+              spellCheck={false}
+              defaultValue={d.rulesFile}
+            />
+          </label>
+        </>
+      );
     case "locale":
       return (
         <>
@@ -960,9 +989,8 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
             installed
           </p>
           <p>
-            Daily update checks are {d.updates ? "on" : "off"}. Check Queue for ledger errors. Ask
-            the operator to run make doctor for system checks and make verify-data for a full ledger
-            check.
+            Daily update checks are {d.updates ? "on" : "off"}. Every save is checked, and a problem
+            shows in Queue.
           </p>
         </>
       );
@@ -1001,6 +1029,7 @@ function changes(area: string, d: LedgerSettings, f: FormData) {
   const b: Body = Object.fromEntries(f.entries());
   delete b.sample;
   if (area === "instructions") b.previous = d.instructions;
+  if (area === "rules-file") b.previous = d.rulesFile;
   if (area === "opening") b.localDay = today();
   if (area === "exclude") b.excluded = f.getAll("excluded");
   if (area === "agents")
@@ -1076,6 +1105,26 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
         <pre>{String(b.text) || "No personal rules"}</pre>
       </>
     );
+  if (area === "rules-file") {
+    const changed = lineChanges(d.rulesFile || "", String(b.text).trim() + "\n"),
+      written = changed.filter((change) => change.text.trim()),
+      lines = written.length ? written : changed;
+    return lines.length ? (
+      <>
+        <h4>Changed lines</h4>
+        <ul className="line-changes">
+          {lines.map((change) => (
+            <li key={change.kind + change.line} data-kind={change.kind}>
+              <span>{change.kind === "added" ? "Added" : "Removed"}</span>
+              {change.text || "(empty line)"}
+            </li>
+          ))}
+        </ul>
+      </>
+    ) : (
+      <p>Nothing changed.</p>
+    );
+  }
   if (area === "price")
     return (
       <p>
@@ -1085,6 +1134,12 @@ function confirmation(area: string, b: Body, d: LedgerSettings, previous: string
     );
   if (area === "reader")
     return <p>Save these settings for future imports? The sample will not be filed.</p>;
+  if (area === "opening" && b.previous)
+    return (
+      <p>
+        Opening balance · {String(b.previous)} → {String(b.amount)}
+      </p>
+    );
   if (area === "category")
     return (
       <p>
@@ -1266,6 +1321,7 @@ export function OwnerSettings({
     area === "system" ||
     (area === "agents" && !data.choices.length) ||
     (area === "instructions" && data.instructions === null) ||
+    (area === "rules-file" && data.rulesFile === null) ||
     (area === "history" && data.history === "missing") ||
     (area === "fuel" && !data.fuelReady) ||
     (area === "extension" && !Object.keys(data.extensions).length) ||

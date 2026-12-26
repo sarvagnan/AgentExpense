@@ -21,7 +21,13 @@ from bookkeeping_policy import entry_rules
 from currency_settings import update_settings
 from format3_store import ACCOUNTS, FUEL, PRICE_OPTIONS, PRICES, SETTINGS
 from ledger_manifest import manifest_schema, validate_manifest
-from setup_ledger import account_changes, opening_changes
+from setup_ledger import (
+    account_changes,
+    correct_opening,
+    opening_changes,
+    opening_entries,
+    opening_text,
+)
 from statement_readers import Registry
 from settings import APPLICATION
 from store import commodity_symbol, read_json, write_text, load
@@ -111,6 +117,8 @@ def overview(settings, root):
     return dict(
         version=fingerprint(docs),
         instructions=rules,
+        rulesFile=instructions.read_bytes().decode() if instructions.exists() else None,
+        openings=openings(root, accounts["accounts"]),
         accounts={k: account_view(v) for k, v in accounts["accounts"].items()},
         commodities=[commodity_symbol(c) for c in accounts["commodities"]],
         readers=Registry(settings.ledger).describe(),
@@ -124,6 +132,14 @@ def overview(settings, root):
         readings=docs.get(FUEL, {}).get("entries"),
         **service_view(settings, root, ledger),
     )
+
+
+def openings(root, accounts):
+    """The opening balance of each account that has one, as its owner writes it."""
+    return {
+        account: opening_text(entry, account, accounts[account])
+        for account, entry in opening_entries(load(root), accounts).items()
+    }
 
 
 def configure_reader(settings, meta, b):
@@ -199,6 +215,15 @@ def change(settings, b, session):
             manifest=ledger,
             documents=session.absolute_documents(),
         )
+        if action == "opening" and b.get("previous"):
+            return correct_opening(
+                root,
+                account,
+                b["previous"],
+                line(b["amount"]),
+                documents=kwargs["documents"],
+                session=session,
+            )
         if action == "opening":
             if date.fromisoformat(b["start"]) > date.fromisoformat(
                 b.get("localDay", date.today().isoformat())
@@ -469,7 +494,7 @@ def check_profiles(settings, body, reader):
 
 
 def preferences(settings, b):
-    from bookkeeping_policy import ENTRY_RULES_SECTION
+    from bookkeeping_policy import ENTRY_RULES_HEADING, ENTRY_RULES_SECTION
 
     root = settings.ledger
     with ledger_lock(root):
@@ -496,6 +521,22 @@ def preferences(settings, b):
             )
             if new != old:
                 write_text(path, new)
+        elif b["action"] == "rules-file":
+            path = safe(root, "AGENTS.md")
+            old, text = path.read_bytes().decode(), b["text"].strip() + "\n"
+            if old != b["previous"]:
+                raise ValueError("The rules file changed. Reload before saving.")
+            if len(text) > 100000 or re.search(r"[\r\x00]", text):
+                raise ValueError("Use up to 100,000 characters of plain text.")
+            # Add gets only this section, so its heading must stay, once.
+            if len(ENTRY_RULES_SECTION.findall(text)) != 1:
+                raise ValueError(
+                    f"Keep one “{ENTRY_RULES_HEADING}” heading in the file."
+                )
+            if len(entry_rules(text) or "") > 12000:
+                raise ValueError("Use up to 12,000 characters in Rules for entries.")
+            if text != old:
+                write_text(path, text)
         elif b["action"] == "history":
             path = safe(root, "drafts/history-disabled")
             if b.get("previouslyDisabled") is not path.exists():
@@ -513,7 +554,7 @@ def preferences(settings, b):
                     safe(root, "drafts/agent-selection.json"),
                     json.dumps(approved_selection(settings.profile_snapshot(), b)),
                 )
-    if b["action"] in ("history", "instructions"):
+    if b["action"] in ("history", "instructions", "rules-file"):
         from format3_server import sync_snapshot
 
         sync_snapshot(settings, retry=True)
@@ -733,7 +774,7 @@ def install(app, settings, reader, write):
                 app.state.worker.weekly.reschedule()
                 app.state.worker.wake.set()
                 return result
-            if action in ("instructions", "history"):
+            if action in ("instructions", "rules-file", "history"):
                 return write(preferences, body)
             if action == "price":
                 return write(save_price, body)

@@ -224,10 +224,16 @@ def selected(settings, documents, lines, request):
 
 
 def check_request(request):
-    shapes = {"suggestion", "issue"}, {"entries", "field", "value", "linked", "issue"}
+    shapes = (
+        {"suggestion", "issue"},
+        {"draft", "issue"},
+        {"entries", "field", "value", "linked", "issue"},
+    )
     if (
         set(request) not in shapes
         or not isinstance(request["issue"], str)
+        or "draft" in request
+        and request["issue"]
         or "suggestion" in request
         and not isinstance(request["suggestion"], str)
         or "entries" in request
@@ -303,7 +309,7 @@ def described(settings, before, after, moves):
     return shown, versions
 
 
-def planned(settings, documents, lines, request):
+def planned(settings, documents, lines, request, *, proposed=None):
     from review_decisions import STALE as OUTDATED, current_suggestion
     from review_decisions import entry_issues, open_issues
 
@@ -317,6 +323,12 @@ def planned(settings, documents, lines, request):
             raise ValueError(OUTDATED)
         changes = suggestion["changes"]
         message = f"Apply a weekly review suggestion to {len(changes)} records"
+    elif "draft" in request:
+        from fix_in_words import compiled, saved_message
+
+        fields, words = proposed or ([], [])
+        changes = compiled(settings, documents, fields)
+        message = saved_message(len(changes), words)
     else:
         with held_models(settings.ledger):
             changes, skipped = selected(settings, documents, lines, request)
@@ -352,13 +364,19 @@ def planned(settings, documents, lines, request):
     )
 
 
-def preview(settings, request):
+def proposed_by(proposal, request):
+    return proposal(request["draft"]) if proposal and "draft" in request else None
+
+
+def preview(settings, request, *, proposal=None):
+    """`proposal` reads the fields a Fix in words request proposes (fix_in_words)."""
     check_request(request)
     documents, lines = snapshot_inputs(settings)
-    return planned(settings, documents, lines, request)["preview"]
+    proposed = proposed_by(proposal, request)
+    return planned(settings, documents, lines, request, proposed=proposed)["preview"]
 
 
-def apply(settings, body):
+def apply(settings, body, *, proposal=None):
     """Save the approved preview once: a repeated request returns the saved result."""
     if (
         not {"operation", "version"} <= set(body)
@@ -375,7 +393,11 @@ def apply(settings, body):
             return session.committed(dict(saved, replayed=True))
         policy(settings)
         result = planned(
-            settings, session.absolute_documents(), session.audit_lines(), request
+            settings,
+            session.absolute_documents(),
+            session.audit_lines(),
+            request,
+            proposed=proposed_by(proposal, request),
         )
         if result["preview"]["version"] != body["version"]:
             raise ValueError(STALE)

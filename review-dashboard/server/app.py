@@ -7,7 +7,7 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from email.utils import formatdate, parsedate_to_datetime
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from gzip import compress
 from hashlib import sha256
 from itertools import count
@@ -298,6 +298,7 @@ RESERVED = "This attachment is being saved with a review message"
 FORMAT3_ROUTES = {
     "/api/payment-matches": "payment-match",
     "/api/changes": "change-set",
+    "/api/changes/words": "fix-in-words",
     "/api/settings/owner": "owner-settings",
     "/api/settings/name": "rename",
     "/api/settings/weekly-review": "weekly-schedule",
@@ -740,9 +741,11 @@ def create_app(
 
     update_notice = UpdateNotice(settings)
     worker.update_notice = update_notice
+    from full_check import FullCheck
     from maintenance import Maintenance
 
     maintenance = Maintenance(settings)
+    full_check = FullCheck(settings, maintenance.inherited)
     from sign_in import SignIn
 
     sign_in = SignIn(
@@ -938,6 +941,7 @@ def create_app(
     app.state.statements = statements
     app.state.agent_gate, app.state.review_gate = gate, review_gate
     app.state.update_notice, app.state.maintenance = update_notice, maintenance
+    app.state.full_check = full_check
     app.state.ledger_check, app.state.sign_in = ledger_check, sign_in
     app.state.data_refresh = data_refresh
 
@@ -1173,6 +1177,7 @@ def create_app(
                 "/api/data-status",
                 "/api/save-progress",
                 "/api/update",
+                "/api/full-check",
                 "/api/agent-sign-in",
             )
             or endpoint.startswith("/api/data/")
@@ -1528,19 +1533,41 @@ def create_app(
     @app.post("/api/changes/preview")
     def preview_changes(body: dict):
         from change_sets import preview
+        from fix_in_words import proposal
 
         try:
-            return preview(settings, body)
+            return preview(settings, body, proposal=partial(proposal, drafts))
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
             raise HTTPException(409, error_detail(exc)) from exc
 
     @app.post("/api/changes")
     def save_changes(body: dict):
         from change_sets import apply
+        from fix_in_words import finish, proposal
 
         try:
-            return worker.call(lambda: apply(settings, body), kind="change-set")
+            result = worker.call(
+                lambda: apply(settings, body, proposal=partial(proposal, drafts)),
+                kind="change-set",
+            )
         except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+            raise HTTPException(409, error_detail(exc)) from exc
+        if "draft" in body:
+            finish(drafts, body["draft"])
+        return result
+
+    @app.post("/api/changes/words", status_code=201)
+    def fix_in_words(body: dict):
+        """Ask the agent for changes in the owner's words, or answer its question."""
+        from fix_in_words import ask, reply
+
+        try:
+            if identity := body.get("draft"):
+                return public(reply(drafts, worker, identity, body))
+            return public(ask(settings, drafts, worker, body))
+        except FileNotFoundError:
+            raise HTTPException(404, "Unknown item") from None
+        except (ValueError, TypeError) as exc:
             raise HTTPException(409, error_detail(exc)) from exc
 
     @app.post("/api/rules/operations/{identity}")
@@ -1747,6 +1774,14 @@ def create_app(
             return {**update_notice.status(), **maintenance.request(body)}
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.get("/api/full-check")
+    def full_check_status(request: Request):
+        return conditional_json(request, full_check.status())
+
+    @app.post("/api/full-check", status_code=202)
+    def full_check_request():
+        return full_check.request()
 
     @app.post("/api/agent-sign-in")
     def agent_sign_in(body: dict):

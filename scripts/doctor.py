@@ -675,7 +675,12 @@ def render(rows):
 
 def main():
     rows = diagnose()
-    print(render(rows))
+    # --json is for the server's full check (review-dashboard/server/full_check.py).
+    print(
+        json.dumps([vars(row) for row in rows])
+        if "--json" in sys.argv[1:]
+        else render(rows)
+    )
     return 1 if any(row.status == FAIL for row in rows) else 0
 
 

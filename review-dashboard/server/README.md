@@ -64,6 +64,8 @@ ledger locations are refused.
 | GET `api/health` | Health, worker status and `agent: {state, reason}` |
 | GET `api/update` | `{enabled, current}`; when `local.json` sets `updates.notice`, also `latest` (a newer release or null), `checkedAt`, `failed` and `command`. Never contacts the remote Adds `manage` and, when true, `run`: the last check, update or restart (`maintenance.py`). |
 | POST `api/update` | `{action: check, install or restart, to}` starts it and answers 202 with the same status; 409 while another runs, for a release the last check didn't offer, or when `manage` is false. |
+| GET `api/full-check` | `{running, result}`: the last full check since the server started, with `computer` (`make doctor` rows) and `ledger` (`make verify-data`). |
+| POST `api/full-check` | Starts both checks and answers 202 with the same status; a running check is not started again (`full_check.py`). |
 | POST `api/agent-sign-in` | `{action: status, start, code or cancel, adapter, code}` signs Codex or Claude Code in and answers `{run}`: its state with the link and code while they are needed (`sign_in.py`). Reading is a POST too, so only those who may save see them. |
 | POST `api/drafts` | Optional JSON `{text, pieces, client_updated_at, client_time, client_zone}`; returns editing draft (201) |
 | GET `api/drafts` | Active drafts; `?include_added=true` includes retained results |
@@ -647,8 +649,12 @@ the model request.
   (`category`, `date`, `description` or `note`), `value`, `linked` and `issue` (empty
   when no finding closes). It returns `changes` with each record before and after,
   `skipped` entries with a reason, and a `version`. `POST /api/changes` repeats that body
-  with the `version` and a 32-hex `operation` and saves all of it once. See
-  `docs/SAVES.md`.
+  with the `version` and a 32-hex `operation` and saves all of it once. `draft` and an
+  empty `issue` preview or save what a Fix in words request proposes. See `docs/SAVES.md`.
+- `POST /api/changes/words` puts a Fix in words request in Queue: `text` up to 2,000
+  characters, `records` with up to 100 entry or rule IDs, a 32-hex `operation` and the
+  client time. `draft` with `text` answers the agent; `draft` alone tries a failed one again
+  (`fix_in_words.py`).
 - `POST /api/review/issues/{issue_id}/keep/{operation_id}` accepts an optional
   `note` up to 2,000 characters. `POST /api/review/unattributed/{commit}` accepts
   `actor` as `user` or `agent` for an eligible full commit ID.

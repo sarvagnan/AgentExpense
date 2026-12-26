@@ -407,6 +407,10 @@ def prompt_for(settings, draft, folder, work, *, check=lambda: None, view=None):
         )
         draft["_statement_source"] = source
         return prompt(source, task["account"], task["locale"]), source["images"]
+    if draft.get("words"):
+        from fix_in_words import prompt as words_prompt
+
+        return words_prompt(settings, draft, view), []
     if draft.get("ledger_fix_task"):
         return ledger_fix_prompt(settings, draft, view), []
     images, lines, texts = [], [], []
@@ -783,6 +787,7 @@ def run(settings, draft, folder, *, cancel=None):
                 )
             )
             work = Path(tmp)
+            import fix_in_words as words
             from statement_reading import SCHEMA as CITED_STATEMENT_SCHEMA
 
             schema: dict = (
@@ -792,6 +797,8 @@ def run(settings, draft, folder, *, cancel=None):
                 if draft.get("receipt_task")
                 else STATEMENT_SCHEMA
                 if draft.get("statement_task")
+                else words.SCHEMA
+                if draft.get("words")
                 else schema_for(settings, view, choices=False)
                 if draft.get("ledger_fix")
                 else schema_for(settings, view)
@@ -805,7 +812,9 @@ def run(settings, draft, folder, *, cancel=None):
             task = Task(
                 "",
                 (),
-                LookupTools.for_settings(settings, view=view)
+                words.lookups(settings, view)
+                if draft.get("words")
+                else LookupTools.for_settings(settings, view=view)
                 if view
                 else LookupTools.for_settings(settings),
                 schema,
@@ -843,6 +852,7 @@ def run(settings, draft, folder, *, cancel=None):
                 draft.get("statement_reading")
                 or draft.get("receipt_task")
                 or draft.get("statement_task")
+                or draft.get("words")
             ):
                 validate(answer, schema)
             # An Add answer is checked against the answer model by the worker, whose
@@ -865,6 +875,9 @@ def run(settings, draft, folder, *, cancel=None):
 
                 validate_reading(answer)
                 record.update(outcome="receipt")
+                return answer, record
+            if draft.get("words"):
+                record.update(outcome=answer["status"])
                 return answer, record
             if draft.get("statement_task"):
                 statement_result(answer)

@@ -55,7 +55,9 @@ REFUSALS = (
 def draft_kind(draft):
     """The user action a queued draft saves (its save timing kind)."""
     return (
-        "ledger-fix"
+        "fix-in-words"
+        if draft.get("words")
+        else "ledger-fix"
         if draft.get("ledger_fix")
         else "edit"
         if draft.get("correction")
@@ -825,7 +827,12 @@ class Worker:
                 if isinstance(exc, BalanceRefusal):
                     draft["refusal"] = exc.refusal
                 draft.update(state="failed", error=str(exc), waiting=None)
-                queue_outcome(draft, "failed")
+                if draft.get("words"):
+                    draft["words"]["state"] = (
+                        "failed"  # Not an expense: no outcome line.
+                    )
+                else:
+                    queue_outcome(draft, "failed")
                 self.drafts.put(draft)
 
     def agent_loop(self):
@@ -962,6 +969,11 @@ class Worker:
                     store.put(latest)
 
     def process(self, draft):
+        if draft.get("words"):
+            # A correction in the owner's words: proposed changes, never a save.
+            from fix_in_words import propose
+
+            return propose(self, draft)
         if draft.get("ledger_fix"):
             # Ask the agent to fix the ledger check: a proposal for Edit entry, never a save.
             from ledger_check import propose

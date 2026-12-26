@@ -2790,6 +2790,17 @@ def review_action_scenario(*, separate=False):
     )
 
 
+@app.post("/__test/agent-steps")
+def agent_steps(body: dict):
+    """The fake agent's next answers. Returns the ones it had, to put back."""
+    data = json.loads(config.read_text())
+    before = data.get("steps", [])
+    data["steps"] = body["steps"]
+    config.write_text(json.dumps(data))
+    config.with_suffix(".count").unlink(missing_ok=True)
+    return dict(steps=before)
+
+
 @app.post("/__test/change-sets")
 def change_sets_scenario():
     """Payments to change together, and interest dated a day off with its balance check,

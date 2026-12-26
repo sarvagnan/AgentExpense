@@ -120,6 +120,9 @@ until the retry time.
 - **Personal instructions** edits only the Rules for entries section.
   Compare both versions before saving. Have the operator separate that
   section first if an older ledger sends the whole file to Add.
+- **Whole rules file** edits all of the ledger's `AGENTS.md` and shows the changed
+  lines before saving. It must keep one `## Rules for entries` heading, and that
+  section stays within 12,000 characters. The app keeps no older version of this file.
 - **Numbers and dates** previews a shared language tag. Clear it for browser
   defaults. Times still use each viewer's local time.
 - **Older records** controls future agent access to the journal the operator
@@ -131,7 +134,9 @@ until the retry time.
 - **New account or category** supports custom paths and points programmes.
   **Category groups** lists the affected categories. Grouping can change
   past reports. **Starting balances** supplies missing opening balances on
-  the shared start date. First run can also use an earlier start date.
+  the shared start date. First run can also use an earlier start date. For
+  an account that has one, the same form corrects it. The save is refused when a
+  later confirmed balance would no longer agree.
 
 ## Recurring payments, investments and extra fields
 
@@ -157,8 +162,12 @@ reader count and update check setting. Where the server runs as a systemd user u
 **Check for updates** contacts the configured update source and shows what a new release
 changes, **Update to …** installs it, and **Restart server** restarts the app
 ([details](RELEASING.md#updating-from-the-page)). Saving is unavailable for a minute or
-two during an update. Daily release checks use the same source. For full diagnostics the operator can run `make doctor` and
-`make verify-data`.
+two during an update. Daily release checks use the same source.
+
+**Run full checks** does the work of `make doctor` and `make verify-data`: this computer's
+setup, then every entry, filed document and balance, and hledger when it is installed. It
+reads a copy, so saving goes on meanwhile. The result stays until the server restarts.
+A ledger's own `make private-checks` still runs in a terminal.
 
 **Backups & export → Local snapshots** shows the last local snapshot.
 With a configured [format 3 sync folder](deploy/snapshots.md), request a new

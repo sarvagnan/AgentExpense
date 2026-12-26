@@ -1,5 +1,6 @@
 import { MatchButton } from "./payment-match";
 import { CHANGE_LIMIT, ChangeDialog } from "./change-set";
+import { FixInWordsButton } from "./fix-in-words";
 import { showEntryChangedNotice } from "../scripts/edit-navigation.mjs";
 import { calendarDayAverage } from "../scripts/daily-average.mjs";
 import { lockModalPage, setPageNotice } from "./ui";
@@ -917,6 +918,13 @@ function EntryDetails({
               >
                 Edit
               </button>
+            )}
+            {correctionOnline && (
+              <FixInWordsButton
+                key={transaction.id}
+                records={[storeEntryId(transaction)]}
+                subject={`“${transaction.description}”, ${dayLabel(transaction.date)}`}
+              />
             )}
             <button
               type="button"

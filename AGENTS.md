@@ -62,6 +62,9 @@ Draft: <operation id>
 Added-by: user (correction)
 ```
 
+Fix in words saves (`fix_in_words.py`) use `Change <count> records in words via dashboard`,
+then one `Asked:` line with JSON-quoted words for each owner message, and `Draft: <operation id>`.
+
 Single-entry Review confirmations put `Review: <request id>` after `Draft:` for recovery.
 
 Receipt readings use the same correction transaction and an `Added-by: <adapter/model> (receipt details for <entry id>)` trailer. Pending receipt readings and questions retain their draft beyond 24 hours.

@@ -1,3 +1,4 @@
+import { FixInWordsButton } from "./fix-in-words";
 import { MatchButton } from "./payment-match";
 import { sortRules } from "../scripts/rule-sort.mjs";
 import { retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
@@ -393,6 +394,11 @@ export function RuleRow({
         <button className="button" disabled={readonly || busy} onClick={() => onEdit(rule)}>
           Edit rule
         </button>
+        <FixInWordsButton
+          records={[rule.id]}
+          subject={`the recurring rule “${rule.description}”`}
+          disabled={readonly || busy}
+        />
         {life === "active" && !rule.bill && (
           <MatchButton
             again

@@ -1188,6 +1188,12 @@ fn queue(
     }
 
     let correction = is_queue && truthy(&record["correction"]);
+    // A correction asked for in words keeps its messages and the agent's last answer.
+    let words = is_queue && truthy(&record["words"]);
+    let answered = matches!(
+        record["words"]["state"].as_str(),
+        Some("changes" | "question" | "cannot")
+    );
     let mut values = Map::new();
     let mut remove_keys = vec![];
     if let Some(deadline) = discard_until {
@@ -1205,14 +1211,25 @@ fn queue(
         values.extend([
             (
                 "state".into(),
-                json!(if correction { "question" } else { "editing" }),
+                json!(if words && !answered {
+                    "failed"
+                } else if correction || words {
+                    "question"
+                } else {
+                    "editing"
+                }),
             ),
             ("updated_at".into(), json!(context.time)),
         ]);
         for key in ["trashed_at", "discarded_until", "trash_reason", "claim"] {
             values.insert(key.into(), Value::Null);
         }
-        let clear: &[_] = if correction {
+        if words && !answered {
+            let mut stopped = record["words"].clone();
+            stopped["state"] = json!("failed");
+            values.insert("words".into(), stopped);
+        }
+        let clear: &[_] = if correction || words {
             &["error", "waiting"]
         } else {
             &[

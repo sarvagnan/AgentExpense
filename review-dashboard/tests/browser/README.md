@@ -593,6 +593,11 @@ monthly bank statement in each persona's own currency; no source ledger changes.
 Explorer, then moves late interest and its balance check together from two weekly
 review findings: one with a prepared fix, one without. The default matrix includes it.
 
+`BROWSER_FOCUS=fix-in-words` asks for a correction in the owner's words from an entry and
+from Queue, answers the fake agent's question, checks its preview and saves it once. It also
+edits the whole rules file, runs the full checks with canned results and previews a corrected
+starting balance. The default matrix includes it.
+
 Step 6f B adds `varying.mjs`: amount-required estimates, explicit paid/unpaid
 choice, saved bills, unusual-amount acknowledgement, Rules history/editor and
 exact bill versus estimated Forecast rows. `BROWSER_FOCUS=varying` runs this

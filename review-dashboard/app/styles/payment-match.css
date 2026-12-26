@@ -178,3 +178,33 @@
     border-top: 1px solid var(--separator);
   }
 }
+.words-exchange {
+  list-style: none;
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.words-exchange p {
+  margin: 2px 0 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.words-exchange [data-actor="agent"] {
+  border-inline-start: 2px solid var(--separator);
+  padding-inline-start: 12px;
+}
+.words-detail form,
+.words-detail .detail-footer {
+  margin-top: 16px;
+}
+.words-detail .change-field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.change-field textarea.field {
+  height: auto;
+  padding: 8px 10px;
+  resize: vertical;
+}

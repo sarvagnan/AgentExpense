@@ -121,6 +121,11 @@ export type Draft = {
     message?: string | null;
     doubts?: string[];
   };
+  /** A correction asked for in words (server/fix_in_words.py). */
+  words?: {
+    exchange: { actor: "user" | "agent"; text: string; time: string }[];
+    state: "queued" | "working" | "changes" | "question" | "cannot" | "failed";
+  };
   declined_rules?: string[];
   id: string;
   description?: string;

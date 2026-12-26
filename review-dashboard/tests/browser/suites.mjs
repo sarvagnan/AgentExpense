@@ -16,6 +16,7 @@ import { runAgentSignIn } from "./agent-sign-in.mjs";
 import { runUpdateNotice } from "./update-notice.mjs";
 import { runConfirmedBalances } from "./confirmed-balances.mjs";
 import { runChangeSets } from "./change-sets.mjs";
+import { runFixInWords, runOwnerTools } from "./fix-in-words.mjs";
 import { runLedgerCheck } from "./ledger-check.mjs";
 import { runLightSave } from "./light-save.mjs";
 import { runAdd } from "./add.mjs";
@@ -1371,6 +1372,17 @@ export async function runSuite({
             record,
             quiesce,
           });
+          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
+          record("console and page errors");
+          await context.tracing.stop();
+          await context.close();
+          await checkpoint();
+          continue;
+        }
+        if (process.env.BROWSER_FOCUS === "fix-in-words") {
+          const tools = { page, base, expect, control, go, overflow, snap, record, quiesce };
+          await runFixInWords(tools);
+          await runOwnerTools(tools);
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
           record("console and page errors");
           await context.tracing.stop();
@@ -2977,6 +2989,13 @@ export async function runSuite({
               quiesce,
             }),
           );
+          for (const [name, run] of [
+            ["runFixInWords", runFixInWords],
+            ["runOwnerTools", runOwnerTools],
+          ])
+            await timed(name, () =>
+              run({ page, base, expect, control, go, overflow, snap, record, quiesce }),
+            );
           await timed("runRetention", () =>
             runRetention({
               page,

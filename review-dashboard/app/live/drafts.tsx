@@ -51,6 +51,8 @@ import { isRunning, type LiveDrafts } from "./use-drafts";
 import { useInteractionSnapshot } from "./interaction";
 import { isRemoved } from "./api";
 import { LedgerCheckDetail, LEDGER_CHECK_HREF } from "./ledger-check";
+import { FixInWordsButton, WordsDetail } from "../fix-in-words";
+const NO_RECORDS: string[] = [];
 export const draftTitle = (d: Draft) =>
   d.text || d.correction?.before.description || d.files[0]?.original_name || "Files only";
 export const draftStatus = (d: Draft) =>
@@ -64,7 +66,11 @@ export const draftStatus = (d: Draft) =>
           ? "Next"
           : d.state === "failed"
             ? "Failed"
-            : "Question";
+            : d.words?.state === "changes"
+              ? "To check"
+              : d.words?.state === "cannot"
+                ? "Answered"
+                : "Question";
 const accountName = (path: string) =>
   dashboard.meta.accounts[path]?.label || path.split(":").at(-1) || path;
 /** A piece as people read it: account labels, the app's money format and dates, never raw paths or numbers. */
@@ -1135,6 +1141,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
     [check] = useQueryState("check", "");
   // Finished statements leave Queue even while the surrounding snapshot is held.
   const [finishedStatements, setFinishedStatements] = useState<Set<string>>(() => new Set());
+  const [savedChanges, setSavedChanges] = useState(0);
   const [closedFindings, setClosedFindings] = useState(() => new Set<string>());
   const settleFindings = useCallback(
     (keys: string[]) => setClosedFindings((current) => new Set([...current, ...keys])),
@@ -1378,6 +1385,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
               Add
             </a>
           )}
+          {live.online === true && <FixInWordsButton records={NO_RECORDS} />}
           <button className="button" onClick={() => void live.refresh()}>
             Refresh
           </button>
@@ -1418,6 +1426,11 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
         </div>
       )}
       {live.online === null && !live.error && <p role="status">Loading Queue…</p>}
+      {savedChanges > 0 && !id && (
+        <p className="live-notice" role="status">
+          Saved {plural(savedChanges, "change")}.
+        </p>
+      )}
       {live.discarded && (
         <p className="live-notice" role="status">
           Item moved to Trash.{" "}
@@ -1630,6 +1643,27 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
               />
             ) : session || filed ? (
               <StatementDetail initialId={session} onChange={statementChanged} />
+            ) : selected?.words ? (
+              <WordsDetail
+                key={selected.id}
+                draft={selected}
+                progressPoll={live.drafts}
+                blocked={agentBlocked(live.agent)}
+                onAction={async () => {
+                  release();
+                  await live.refresh();
+                }}
+                onSaved={(changed) => {
+                  setSavedChanges(changed);
+                  setId("");
+                  release();
+                }}
+                onDiscard={async (draft, token) => {
+                  const result = await live.discard(draft, token);
+                  if (result?.trashed !== false) release();
+                  return result;
+                }}
+              />
             ) : selected ? (
               <DraftDetail
                 key={selected.id}

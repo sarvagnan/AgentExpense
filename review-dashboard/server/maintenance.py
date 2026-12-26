@@ -143,6 +143,17 @@ class Maintenance:
             "PYTHONDONTWRITEBYTECODE": "1",
         }
 
+    def inherited(self):
+        """This server's environment for a command that must not run in the server's own."""
+        return {
+            **{
+                name: value
+                for name, value in os.environ.items()
+                if name != "VIRTUAL_ENV" and not name.startswith("EXPENSES_")
+            },
+            **self.environment(),
+        }
+
     def command(self, *options):
         python = shutil.which("python3", path=self.environment()["PATH"])
         return [
@@ -193,14 +204,7 @@ class Maintenance:
             result = self.run(
                 self.command("--check"),
                 cwd=self.application,
-                env={
-                    **{
-                        name: value
-                        for name, value in os.environ.items()
-                        if name != "VIRTUAL_ENV" and not name.startswith("EXPENSES_")
-                    },
-                    **self.environment(),
-                },
+                env=self.inherited(),
                 capture_output=True,
                 text=True,
                 timeout=CHECK_TIMEOUT,

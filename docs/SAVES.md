@@ -62,6 +62,14 @@ and a build publishes only while its revision is still wanted).
   with a version of everything it shows. `POST /api/changes` plans again inside the save and
   refuses the whole set when that version differs. It writes one `change` line, and a
   `review-resolution` line when it closes a finding. Its operation ID replays like any other.
+- **Fix in words.** `fix_in_words.py` turns the owner's words into the same kind of save.
+  `POST /api/changes/words` puts a request in Queue, where the Add agent reads the ledger
+  through its read-only lookups and returns only the fields that change, a question, or why it
+  can't be done. Its answer is planned once before the owner sees it. The draft keeps those
+  fields, never whole records, so each preview starts from the ledger as it is then and keeps
+  newer edits of other fields. The owner saves the preview through `POST /api/changes`, whose
+  message quotes the owner's words, and the draft then leaves Queue. Nothing the agent returns
+  is saved without that approval.
 - **Retention.** Delete uses committed addition times and statement coverage from SQLite.
   Runtime changes to Queue drafts and statement sessions use a durable intent in
   `drafts/format3-settle/`. Settlement checks the recorded item versions and the

@@ -26,8 +26,11 @@ class LookupStore:
         *,
         review=None,
         resolve_history=True,
+        records=False,
     ):
         self.review = review
+        # Fix in words names saved records: give their IDs, whole notes and longer lists.
+        self.records, self.most = records, 100 if records else 20
         self.ledger = review.ledger if review else ledger
         self.manifest = read_manifest(self.ledger)
         # A path given here is already resolved; an export can't resolve one relative to the ledger.
@@ -157,7 +160,7 @@ class LookupStore:
             "description": e["description"],
             "postings": [self.posting_text(p) for p in e["postings"]],
         }
-        if self.review:
+        if self.review or self.records:
             out["id"] = e["id"]
         for k in ("references", "classification", "original-amount"):
             if e.get(k) is not None:
@@ -171,7 +174,9 @@ class LookupStore:
         if extensions:
             out["extensions"] = extensions
         if e.get("notes"):
-            out["notes"] = [n[:200] for n in e["notes"][:6]]
+            out["notes"] = (
+                e["notes"] if self.records else [n[:200] for n in e["notes"][:6]]
+            )
         return out
 
     def tokens(self, text):
@@ -219,7 +224,7 @@ class LookupStore:
                 reverse=True,
             )
             if limit is not None:
-                hits = hits[: min(int(limit), 20)]
+                hits = hits[: min(int(limit), self.most)]
             return [self.compact(visible[idx]) for idx, _ in hits]
         scored = [(len(wanted & self.haystack(e)), e["date"], e) for e in candidates]
         hits = sorted(
@@ -228,7 +233,7 @@ class LookupStore:
             reverse=True,
         )
         if limit is not None:
-            hits = hits[: min(int(limit), 20)]
+            hits = hits[: min(int(limit), self.most)]
         return [self.compact(e) for _, _, e in hits]
 
     def entries_near(self, day, amount=None, days=3):
@@ -248,7 +253,7 @@ class LookupStore:
                     for p in e["postings"]
                 )
             ]
-        return [self.compact(e) for e in hits[-30:]]
+        return [self.compact(e) for e in hits[-max(30, self.most) :]]
 
     def list_accounts(self, contains="", limit=150):
         needle = contains.lower()

@@ -27,12 +27,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ledger_manifest import ordered_manifest
-from strict_check import account_problem
+from strict_check import account_problem, check_assertions
 from project_paths import APPLICATION_ROOT
 from store import (
     ROOT,
     commodities,
     commodity_directive,
+    entries as store_entries,
     load,
     new_id,
     read_json,
@@ -316,6 +317,77 @@ def opening_changes(
     changes = documents_at(root, plan)
     changes[manifest_path] = ordered_manifest(changes[manifest_path])
     check_changes(root, documents | changes, session)
+    return changes
+
+
+def opening_postings(entry, account):
+    """The account's posting and the equity posting that pays for it in an opening entry."""
+    own = [p for p in entry["postings"] if p["account"] == account]
+    equity = [
+        p
+        for p in entry["postings"]
+        if p["account"] == OPENING and own and p["commodity"] == own[0]["commodity"]
+    ]
+    if len(own) != 1 or len(equity) != 1 or own[0].get("cost") or equity[0].get("cost"):
+        return None
+    return own[0], equity[0]
+
+
+def opening_entries(documents, accounts):
+    """The first opening entry of each account, for the ones a plain amount can correct."""
+    found = {}
+    for entry in store_entries(documents):
+        for posting in entry["postings"]:
+            account = posting["account"]
+            if (
+                accounts.get(account, {}).get("kind")
+                and account not in found
+                and any(p["account"] == OPENING for p in entry["postings"])
+            ):
+                found[account] = entry if opening_postings(entry, account) else None
+    return {account: entry for account, entry in found.items() if entry}
+
+
+def opening_text(entry, account, meta):
+    """An opening balance as its owner writes it: positive for money owed."""
+    own, _ = opening_postings(entry, account)
+    number = Decimal(own["amount"])
+    return format(-number if meta["kind"] in OWED else number, "f")
+
+
+def correct_opening(root, account, previous, value, *, documents, session=None):
+    """Changed documents for another opening balance of an account that has one.
+
+    The opening states its own balance, so that moves with the amount. A later confirmed
+    balance stays, and the save is refused when it no longer holds.
+    """
+    documents = deepcopy(documents)
+    meta = documents[root / "data/accounts.json"]["accounts"][account]
+    entry = opening_entries(documents, {account: meta}).get(account)
+    if not entry:
+        raise ValueError(f"{account} has no opening balance to correct here.")
+    if opening_text(entry, account, meta) != previous:
+        raise ValueError("This opening balance changed. Reload before correcting it.")
+    points = meta["kind"] == "points"
+    number, _ = amount_text(value, meta["currency"], points=points)
+    if meta["kind"] in OWED:
+        number = -number
+    own, equity = opening_postings(entry, account)
+    change = number - Decimal(own["amount"])
+    if not change:
+        return {}
+    text = lambda n: amount_text(str(n), meta["currency"], points=points)[1]
+    own["amount"] = text(number)
+    equity["amount"] = text(Decimal(equity["amount"]) - change)
+    if own["assert"]:
+        own["assert"]["amount"] = text(Decimal(own["assert"]["amount"]) + change)
+    path = next(p for p, rows in documents.items() if any(r is entry for r in rows))
+    changes = {path: documents[path]}
+    check_changes(root, documents, session)
+    try:
+        check_assertions(documents, root)
+    except ValueError as exc:
+        raise ValueError(f"A later confirmed balance no longer agrees. {exc}") from exc
     return changes
 
 

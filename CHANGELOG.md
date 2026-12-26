@@ -12,6 +12,25 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- **Fix in words.** Say what is wrong in your own words, from an entry, a recurring rule,
+  several entries selected in Explorer, or Queue. The agent finds the records and proposes
+  the changes, or asks a question. Queue shows every change before you save them together.
+  The agent never saves anything itself.
+- **Settings › Instructions & access › Whole rules file** edits all of the ledger's
+  `AGENTS.md`, and shows the changed lines before saving.
+- **Settings › Installation & updates › Run full checks** does the work of `make doctor` and
+  `make verify-data` and shows what needs fixing. You can keep using the app meanwhile.
+- **Settings › Accounts & categories › Starting balances** also corrects a starting balance
+  that is already there. A later confirmed balance must still agree.
+
+### Upgrade notes
+
+1. Run `make update`. The database does not change.
+2. The weekly reviewer's isolation check runs once more by itself after this update,
+   because the agent's lookups changed. It uses one short model run.
+
 ## [0.4.1] - 2026-12-26
 
 ### Added
