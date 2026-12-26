@@ -12,6 +12,15 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Bank statement matching is faster on ledgers with a long payment history.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`.
+   The database does not change.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

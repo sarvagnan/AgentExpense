@@ -1,6 +1,7 @@
 """Balance-style statement proposals and persistent overlap identity, with no writes."""
 
-from collections import Counter
+from bisect import bisect_left
+from collections import Counter, defaultdict
 from decimal import Decimal
 import re
 from statement_readers import signed, money_text, card_debt
@@ -13,6 +14,7 @@ from reconcile_statement import (
     candidate_usage,
     card_amount,
     date_matches,
+    foreign,
     match_question,
     row_candidates,
 )
@@ -58,6 +60,85 @@ def identifiers(entry):
     )
 
 
+def _overlap_key(row):
+    # A missing reference or balance can still match. Check those within the bucket.
+    return row["date"], row["direction"], row["description"], Decimal(row["amount"])
+
+
+def _normal(value):
+    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
+
+
+def _precedents(available):
+    # entries() is stable in date order. max(date) used the first entry on ties,
+    # even if its postings turn out to be unsuitable for copying.
+    history = defaultdict(list)
+    for entry in available:
+        if entry["status"] == "confirmed" and (key := _normal(entry["description"])):
+            group = history[key]
+            if not group or group[-1]["date"] != entry["date"]:
+                group.append(entry)
+    return history
+
+
+def _candidate_index(available, filed_ids, debt, rows, account, currency):
+    """Unfiled entries are open to any row. Filed ones need a matching identifier
+    outside of overlaps. Leave scoring and conversion decisions to row_candidates.
+    """
+    references = {row["reference"] for row in rows if row.get("reference")}
+    conversions = any(row.get("foreignAmount") for row in rows)
+    index = defaultdict(list)
+    for entry in available:
+        if debt and (entry["statement"] or {}).get("end"):
+            continue
+        if entry["id"] in filed_ids:
+            if debt or not references:
+                continue
+            keys = references.intersection(identifiers(entry))
+            if not keys:
+                continue
+        else:
+            keys = (None,)
+        if not any(
+            p["account"] == account and p["commodity"] == currency
+            for p in entry["postings"]
+        ):
+            continue
+        amount = card_amount(entry, account)
+        assert amount is not None  # The account posting was found above.
+        for key in keys:
+            index[key, amount].append(entry)
+        if conversions and (original := foreign(entry, currency)):
+            for key in keys:
+                index[
+                    key,
+                    amount < 0,
+                    original["commodity"],
+                    abs(Decimal(original["amount"])),
+                ].append(entry)
+    return index
+
+
+def _eligible(index, row):
+    amount = signed(row)
+    reference = row.get("reference")
+    # An exact payment can also have the printed foreign amount. Offer it once.
+    matches = {}
+    for key in (None, reference) if reference else (None,):
+        for entry in index.get((key, amount), ()):
+            matches[entry["id"]] = entry
+        if row.get("foreignAmount"):
+            foreign_key = (
+                key,
+                amount < 0,
+                row["foreignCurrency"],
+                Decimal(row["foreignAmount"]),
+            )
+            for entry in index.get(foreign_key, ()):
+                matches[entry["id"]] = entry
+    return matches.values()
+
+
 def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserved=()):
     account, rows = statement["account"], statement["rows"]
     actual = {e["id"]: e for e in entries(documents)}
@@ -66,20 +147,24 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
         for s in documents[root / "data/card-statements.json"]
         if s["account"] == account
     ]
-    previous = [m for s in summaries for m in s.get("members", []) if m.get("entry-id")]
-    current = {
-        m["serial"]: m
-        for s in summaries
-        if s["end"] == statement["periodEnd"]
-        for m in s.get("members", [])
-        if m.get("entry-id")
-    }
-    available = [e for e in actual.values() if activity(e, account)]
-    filed_ids = {m["entry-id"] for m in previous}
+    debt = card_debt(statement)
+    previous = defaultdict(list)
+    current = {}
+    filed_ids = set()
+    for summary in summaries:
+        for member in summary.get("members", []):
+            if not member.get("entry-id"):
+                continue
+            filed_ids.add(member["entry-id"])
+            if not debt:
+                previous[_overlap_key(member)].append(member)
+            if summary["end"] == statement["periodEnd"]:
+                current[member["serial"]] = member
+    available = {k: e for k, e in actual.items() if activity(e, account)}
     currency = documents[root / "data/accounts.json"]["accounts"][account]["currency"]
     fixed = fixed or {}
     used, result = set(reserved), []
-    debt = card_debt(statement)
+    index = history = None
     for row in rows:
         if row["serial"] in fixed:
             result.append(fixed[row["serial"]])
@@ -121,19 +206,13 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
             )
             result.append(item)
             continue
-        overlaps = (
-            {m["entry-id"] for m in previous if possible_overlap(row, m)}
-            if not debt
-            else set()
-        )
-        exact_overlaps = (
-            {m["entry-id"] for m in previous if same_row(row, m)} if not debt else set()
-        )
+        members = previous.get(_overlap_key(row), ())
+        overlaps = {m["entry-id"] for m in members if possible_overlap(row, m)}
         distinct = bool(row.get("reference") or row.get("balance") is not None)
         if (
             len(overlaps) == 1
-            and overlaps == exact_overlaps
             and distinct
+            and any(same_row(row, m) for m in members)
             and next(iter(overlaps)) not in used
         ):
             identity = next(iter(overlaps))
@@ -149,16 +228,14 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
             result.append(item)
             continue
         reference = row.get("reference")
-        eligible = [
-            e
-            for e in available
-            if (not debt or not (e["statement"] or {}).get("end"))
-            and (
-                e["id"] not in filed_ids
-                or not debt
-                and (e["id"] in overlaps or reference and reference in identifiers(e))
-            )
-        ]
+        if overlaps:
+            eligible = [available[k] for k in overlaps if k in available]
+        else:
+            if index is None:
+                index = _candidate_index(
+                    available.values(), filed_ids, debt, rows, account, currency
+                )
+            eligible = _eligible(index, row)
         candidates = row_candidates(row, eligible, account, currency)
         if overlaps:
             item.update(
@@ -166,11 +243,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
                 why="Identical overlapping rows have no unique reference or running balance. Confirm the membership, or leave it for Review.",
                 duplicate_reason="overlapping-statements",
             )
-            candidates = [
-                c
-                for c in candidates
-                if c["entryId"] in overlaps and not c.get("conversion")
-            ]
+            candidates = [c for c in candidates if not c.get("conversion")]
         elif reference:
             for candidate in candidates:
                 candidate["reference"] = reference in identifiers(
@@ -252,31 +325,20 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
             if start_date:
                 item["duplicate_reason"] = "imported-after-start"
         if not candidates and item["needs_user"] and not row.get("foreignAmount"):
-            normal = lambda value: re.sub(r"[\W_]+", " ", value.casefold()).strip()
-            precedent = [
-                e
-                for e in available
-                if normal(row["description"])
-                and e["status"] == "confirmed"
-                and e["date"] < row["date"]
-                and normal(e["description"]) == normal(row["description"])
-            ]
-            if precedent:
-                template = max(precedent, key=lambda e: e["date"])
+            if history is None:
+                history = _precedents(available.values())
+            group = history.get(_normal(row["description"]), ())
+            before = bisect_left(group, row["date"], key=lambda e: e["date"])
+            if before:
+                template = group[before - 1]
                 postings = None
                 if len(template["postings"]) == 2 and all(
-                    p["commodity"]
-                    == documents[root / "data/accounts.json"]["accounts"][account][
-                        "currency"
-                    ]
-                    and not p["cost"]
-                    and not p["assert"]
+                    p["commodity"] == currency and not p["cost"] and not p["assert"]
                     for p in template["postings"]
                 ):
                     other = next(
                         p for p in template["postings"] if p["account"] != account
                     )
-                    currency = other["commodity"]
                     postings = [
                         posting(other["account"], money_text(-signed(row)), currency),
                         posting(account, money_text(signed(row)), currency),
@@ -291,7 +353,8 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
     # A card's earlier billed purchases are settled by their own statement,
     # whatever their dates; only unbilled entries can be missing from this one.
     billed = (
-        filed_ids | {e["id"] for e in available if (e["statement"] or {}).get("end")}
+        filed_ids
+        | {e["id"] for e in available.values() if (e["statement"] or {}).get("end")}
         if debt
         else set()
     )
@@ -304,7 +367,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
                 description=e["description"],
                 amount=str(card_amount(e, account)),
             )
-            for e in available
+            for e in available.values()
             if e["id"] not in used
             and e["id"] not in billed
             and e["date"] <= statement["periodEnd"]
