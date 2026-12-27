@@ -146,21 +146,34 @@ class WorkflowCheckTests(unittest.TestCase):
             # The trigger split (owner, 2026-11-07).
             (
                 "workflows/ci.yml",
-                "  push:\n  pull_request:\n",
                 "  pull_request:\n",
+                "",
                 "ci.yml: must run on push and pull_request only",
             ),
             (
                 "workflows/ci.yml",
-                "  push:\n  pull_request:\n",
-                "  push:\n    branches: [main]\n  pull_request:\n",
-                "ci.yml: push must not be filtered",
+                "  pull_request:\n",
+                '  pull_request:\n  schedule:\n    - cron: "0 0 * * 0"\n',
+                "ci.yml: must run on push and pull_request only",
             ),
             (
                 "workflows/ci.yml",
-                "  push:\n  pull_request:\n",
-                '  push:\n  pull_request:\n  schedule:\n    - cron: "0 0 * * 0"\n',
-                "ci.yml: must run on push and pull_request only",
+                "  pull_request:\n",
+                "  pull_request:\n    paths: [core/**]\n",
+                "ci.yml: pull_request must not be filtered",
+            ),
+            # One run per commit (owner, 2026-12-27).
+            (
+                "workflows/ci.yml",
+                '    branches: [main, "release-*"]\n',
+                "",
+                "ci.yml: push must be limited to the branches",
+            ),
+            (
+                "workflows/ci.yml",
+                '    branches: [main, "release-*"]\n',
+                "    branches: [main]\n",
+                "ci.yml: push must be limited to the branches",
             ),
             (
                 "workflows/ci.yml",
@@ -184,7 +197,7 @@ class WorkflowCheckTests(unittest.TestCase):
                 "workflows/ci.yml",
                 "        run: make test-scanner\n",
                 "        run: echo skipped\n",
-                "ci.yml: the scanner and tooling tests (make test-scanner) must run on every push",
+                "ci.yml: the scanner and tooling tests (make test-scanner) must run on every pull request",
             ),
             (
                 "workflows/browsers.yml",

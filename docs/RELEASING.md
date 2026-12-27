@@ -243,17 +243,19 @@ hledger against the `jj-sha256` and `hledger-sha256` inputs of `.github/actions/
 CI uses the hledger version development uses, not Ubuntu's older package. To move to a newer action or tool, look
 up the release's commit SHA or archive digest and change both together.
 
-- **CI** (`ci.yml`), on every push and pull request: the personal-data scan with an
-  empty list made in the job (the real list stays private), the scanner's own tests, a
+- **CI** (`ci.yml`), on every pull request and every push to `main` or a `release-*`
+  branch: the personal-data scan with an empty list made in the job (the real list stays
+  private), the scanner's own tests, a
   pinned gitleaks secret scan, then for each fictional persona `make doctor`,
   `make dashboard`, the server tests, the dashboard tests and `make test-scanner`.
   The Asha job also runs `make lint` once for the checkout.
   These install no browser, so the browser cleanup probe in `make test-scanner` is
   skipped with its reason.
   The Rust jobs run the property tests with 1,024 cases per property on Linux and macOS.
-- **Rust safety** (`rust-safety.yml`) checks both Rust dependency graphs on every
-  push, pull request, daily schedule and manual run. Daily and manual runs also
-  run Kani in a separate job alongside Miri and both fuzz targets.
+- **Rust safety** (`rust-safety.yml`) checks both Rust dependency graphs at the
+  same times as CI, daily and by hand. All but pushes also
+  run Kani in a separate job alongside Miri and both fuzz targets. Fuzzing tries new
+  inputs each time, so it can fail a pull request for an older bug.
   See [Rust checks](#rust-checks) below.
 - **Browsers and update** (`browsers.yml`), on `v*` tags, by hand (`workflow_dispatch`,
   before each release) and weekly: one `make test-update` job, and the headless browser suites with

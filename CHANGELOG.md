@@ -16,6 +16,8 @@ that fails and keep its output.
 
 - The background dashboard rebuild is faster. The Rust core decodes each document in place instead of copying it.
 - **Rules**, **Review**, **Queue** and saves read the ledger’s documents faster: the Rust core passes SQLite’s JSON on as checked text instead of taking it apart and writing it again.
+- CI checks each commit once: on its pull request, and on pushes to `main` and release branches. A branch without a pull request is not checked, and a version tag does not repeat the checks of its commit.
+- Pull requests also run Kani, Miri and both fuzz targets, which ran only daily and by hand.
 
 ## [0.4.3] - 2026-12-27
 
