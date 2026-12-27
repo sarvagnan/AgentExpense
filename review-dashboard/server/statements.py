@@ -53,6 +53,35 @@ from ledger_manifest import read_manifest
 
 # What a checklist reads; audit-only saves and prices leave it current.
 CHECKLIST_DOMAINS = ("accounts", "entries", "rules", "statements")
+MAX_IDLE_CHECKLISTS = 128
+
+
+def _session_stamp(path):
+    try:
+        stat = path.stat()
+    except OSError:
+        return None  # No proof of identity. Fall back to a normal read.
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _idle_checklist(session):
+    """Only ordinary checklists waiting for the owner. Leave legacy files on the full path."""
+    plan = session.get("plan")
+    return (
+        session["state"] in ("found", "review")
+        and isinstance(plan, dict)
+        and plan.get("match_rule_version") == MATCH_RULE_VERSION
+        and session.get("checklist_revision")
+        and session.get("fingerprint")
+        and not session.get("first_run")
+        and not session.get("audit_pending")
+        and not session.get("discarded_until")
+        and not session.get("trashed_at")
+        and not session.get("handover_until")
+        and not session.get("waiting")
+        and not session.get("apply_started")
+        and not session.get("committed_result")
+    )
 
 
 class _ReplanSession(dict):
@@ -215,6 +244,7 @@ class Statements:
         self.in_flight = set()
         self.discard_pending = set()
         self.cleanup_candidates = {}
+        self._idle_checklists = {}
 
     @property
     def ledger(self):
@@ -324,6 +354,36 @@ class Statements:
     def all(self):
         with self.mutex:
             return [json.loads(p.read_text()) for p in self.root.glob("*/session.json")]
+
+    def worker_sessions(self):
+        """Candidates for audit, expiry, scheduling and work in either lane.
+
+        Only first-run Apply can replan here. Startup and page requests check
+        ledger-dependent replans separately, always using full sessions.
+        """
+        with self.mutex:
+            idle = {}
+            sessions = []
+            for path in self.root.glob("*/session.json"):
+                stamp = (
+                    _session_stamp(path) if len(idle) < MAX_IDLE_CHECKLISTS else None
+                )
+                if stamp and self._idle_checklists.get(path) == stamp:
+                    idle[path] = stamp
+                    continue
+                session = json.loads(path.read_text())
+                # Never associate an old reading with a replacement's stamp.
+                if (
+                    stamp
+                    and session.get("id") == path.parent.name
+                    and _idle_checklist(session)
+                    and _session_stamp(path) == stamp
+                ):
+                    idle[path] = stamp
+                else:
+                    sessions.append(session)
+            self._idle_checklists = idle
+            return sessions
 
     def needs_replan(self, session):
         """A pending checklist made under an older matching rule or over an older ledger.
@@ -453,11 +513,11 @@ class Statements:
             self.remove_files(session)
         return session
 
-    def purge(self):
+    def purge(self, *, worker=False):
         """Return the surviving snapshot so a poll need not parse every file again."""
         with self.mutex:
             retained = []
-            for s in self.all():
+            for s in self.worker_sessions() if worker else self.all():
                 completed = s["state"] in (
                     "applied",
                     "already_filed",
@@ -1659,8 +1719,8 @@ class Statements:
     def work(self, stop_event, before=None, lane=None):
         """`lane`: "agent" takes agent readings only, "line" everything else."""
         with self.mutex:
-            self.purge()
-            sessions = self.all()
+            self.purge(worker=True)
+            sessions = self.worker_sessions()
             for waiting in sessions:
                 if (
                     waiting["state"] == "agent_waiting"

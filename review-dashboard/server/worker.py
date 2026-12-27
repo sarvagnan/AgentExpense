@@ -466,7 +466,7 @@ class Worker:
                     s["state"] == "applying"
                     and s.get("waiting")
                     and not s.get("discarded_until")
-                    for s in statements.all()
+                    for s in statements.worker_sessions()
                 ):
                     delays.append(0.5)
         return min(delays)
@@ -896,7 +896,7 @@ class Worker:
                 and not s.get("discarded_until")
                 and s["id"] not in statements.discard_pending
                 and (s["queued_at"], s["id"]) < key
-                for s in statements.all()
+                for s in statements.worker_sessions()
             )
 
     def fail_stuck(self, identity):
@@ -920,7 +920,7 @@ class Worker:
     def flush_audits(self):
         self.flush_store_audits(self.drafts, self.drafts.all(include_discarded=True))
         if statements := getattr(self, "statements", None):
-            self.flush_store_audits(statements, statements.all())
+            self.flush_store_audits(statements, statements.worker_sessions())
 
     def writer(self):
         from format3_server import after_commit
