@@ -33,6 +33,7 @@ export function draftStatus(d: Draft) {
           : "Working";
 }
 export function statementStatus(s: StatementQueueItem) {
+  if (s.state === "saved") return "Saved";
   return s.state === "applied"
     ? "Applied"
     : ["found", "review"].includes(s.state)
@@ -81,37 +82,47 @@ export function useAddResults(live: LiveDrafts) {
   }, []);
   useEffect(() => {
     if (live.online === false) return;
-    let alive = true;
-    const visible = ids.filter(
-      (item) => !isRemoved(item.id) && !live.drafts.some((d) => d.id === item.id && d.trashed_at),
-    );
-    void Promise.all(
-      visible.map(async (item) => {
-        try {
-          return [
-            item.id,
-            item.type === "draft"
-              ? await api.get(item.id)
-              : (live.statements.find((s) => s.id === item.id) ??
-                statementCaption(await statementsApi.get(item.id))),
-          ] as const;
-        } catch {
-          return null;
+    // A session leaving Queue needs a final detail read. Its next poll can
+    // be a 304 with identical references, so retry only the failed lookup.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const retry = new Set<VisitResult>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const retryFailed = () => {
+      if (document.hidden || signal.aborted) return;
+      for (const item of retry) {
+        retry.delete(item);
+        void read(item, false);
+      }
+    };
+    async function read(item: VisitResult, automatic: boolean) {
+      const { id } = item;
+      if (isRemoved(id) || live.drafts.some((d) => d.id === id && d.trashed_at)) return;
+      try {
+        const value =
+          item.type === "draft"
+            ? await api.get(id, signal)
+            : (live.statements.find((s) => s.id === id) ??
+              statementCaption(await statementsApi.get(id, signal)));
+        if (signal.aborted) return;
+        setSaved((old) =>
+          hasPaymentReceipt(old[id]) && value.state !== "added" ? old : { ...old, [id]: value },
+        );
+      } catch (error) {
+        if (signal.aborted || (error as { status?: number })?.status === 404) return;
+        retry.add(item);
+        if (automatic) {
+          clearTimeout(timer);
+          timer = setTimeout(retryFailed, 2000);
         }
-      }),
-    ).then((rows) => {
-      if (alive)
-        setSaved((old) => ({
-          ...old,
-          ...Object.fromEntries(
-            rows
-              .filter((row) => row !== null)
-              .filter(([id, value]) => !hasPaymentReceipt(old[id]) || value.state === "added"),
-          ),
-        }));
-    });
+      }
+    }
+    for (const item of ids) void read(item, true);
+    window.addEventListener("focus", retryFailed);
     return () => {
-      alive = false;
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("focus", retryFailed);
     };
   }, [ids, live.drafts, live.statements, live.online]);
   const rows = useMemo(
@@ -231,7 +242,7 @@ const statusKind = (status: string) =>
     ? "done"
     : ["Needs an answer", "Needs decisions", "Failed"].includes(status)
       ? "attention"
-      : status === "Not an expense"
+      : status === "Not an expense" || status === "Saved"
         ? "quiet"
         : "working";
 function Summary({ title, status }: { title: string; status: string }) {

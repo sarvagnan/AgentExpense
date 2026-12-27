@@ -551,7 +551,6 @@ function completeWrite(path: string, options: RequestInit, result: unknown) {
   if (queue && method === "DELETE") {
     if (value?.trashed === false) {
       forgetRemoved(queue[2]);
-      window.dispatchEvent(new Event("item-restored"));
     } else {
       rememberRemoved({ id: queue[2] });
       window.dispatchEvent(new Event("item-removed"));
@@ -559,7 +558,6 @@ function completeWrite(path: string, options: RequestInit, result: unknown) {
   }
   if (queue && queue[3] && method === "POST") {
     forgetRemoved(queue[2]);
-    window.dispatchEvent(new Event("item-restored"));
   }
   if (path.startsWith("retention/operations/")) {
     const body = JSON.parse(String(options.body || "{}")) as {
@@ -569,7 +567,6 @@ function completeWrite(path: string, options: RequestInit, result: unknown) {
     };
     if (body.action === "queue-restore" && body.item_id) {
       forgetRemoved(body.item_id);
-      window.dispatchEvent(new Event("item-restored"));
     }
     if (["restore", "remove", "queue-restore"].includes(body.action))
       window.dispatchEvent(
@@ -803,13 +800,28 @@ export function keepPendingItems<T extends { id: string; trashed_at?: string | n
       result.push(visible.get(id) as T);
   return result;
 }
-// A removal tombstone outlives in-flight list/result reads on this page.
-const removed = new Map<string, { id: string; trashed_at?: string | null }>();
-export const forgetRemoved = (id: string) => removed.delete(id);
+// A read started before a discard must never undo it. A later fresh Queue
+// snapshot can observe a restore from another tab, even on a validated 304.
+type RemovedItem = { id: string; trashed_at?: string | null };
+const removed = new Map<string, { item: RemovedItem; revision: number }>();
+export let removalRevision = 0;
+export function forgetRemoved(id: string) {
+  removed.delete(id);
+  window.dispatchEvent(new CustomEvent("item-restored", { detail: id }));
+}
+export function restoreListedItem(id: string, started: number) {
+  const marker = removed.get(id);
+  if (!marker || marker.revision > started || isRemovalPending(id)) return false;
+  forgetRemoved(id);
+  return true;
+}
 export const isRemoved = (id: string) => removed.has(id);
-export const removedItem = <T>(id: string) => removed.get(id) as T | undefined;
-export function rememberRemoved<T extends { id: string; trashed_at?: string | null }>(item: T) {
-  removed.set(item.id, { ...item, trashed_at: item.trashed_at || new Date().toISOString() });
+export const removedItem = <T>(id: string) => removed.get(id)?.item as T | undefined;
+export function rememberRemoved<T extends RemovedItem>(item: T) {
+  removed.set(item.id, {
+    item: { ...item, trashed_at: item.trashed_at || new Date().toISOString() },
+    revision: ++removalRevision,
+  });
 }
 const json = (method: string, body?: unknown): RequestInit => ({
   method,
@@ -856,11 +868,11 @@ export const api = {
     const value = await readQueue(signal);
     return { ...value, drafts: keepPendingItems("drafts", value.drafts) };
   },
-  get: async (id: string) => {
+  get: async (id: string, signal?: AbortSignal) => {
     if (removed.has(id)) return removedItem<Draft>(id)!;
     const pending = pendingRemovalItem<Draft>(id);
     if (pending) return pending;
-    const value = await request<Draft>(`drafts/${encodeURIComponent(id)}`);
+    const value = await request<Draft>(`drafts/${encodeURIComponent(id)}`, { signal });
     if (value.trashed_at && !isRemovalPending(id)) rememberRemoved(value);
     return removedItem<Draft>(id) || keepPendingItems("drafts", [value])[0];
   },

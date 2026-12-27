@@ -748,3 +748,75 @@ test("statement poll accepts legacy lists and isolates ETags and pending deletes
     api.close();
   }
 });
+
+test("only a fresh active Queue row can clear its own earlier removal", async () => {
+  const writes = [];
+  const state = hookHarness("../app/live/api.ts", {
+    "../date-time": {},
+    "./direct-writes": { writeSnapshot: () => writes },
+  });
+  const { rememberRemoved, isRemoved } = state.exports;
+  const restored = [];
+  state.events.addEventListener("item-restored", (event) => restored.push(event.detail));
+  const draft = { id: "draft", state: "editing", created_at: "2026-12-02" };
+  const statement = { id: "statement", state: "saved", created_at: "2026-12-02" };
+  const listed = deferred();
+  let trash = { items: [] },
+    session = { sessions: [statement] };
+  const h = hookHarness("../app/live/use-drafts.ts", {
+    "../data": { savedViewRevision: () => 0 },
+    "./api": {
+      get removalRevision() {
+        return state.exports.removalRevision;
+      },
+      rememberRemoved,
+      isRemoved,
+      restoreListedItem: state.exports.restoreListedItem,
+      api: {
+        health: async () => ({ ok: true }),
+        queue: async () => ({ drafts: await listed.promise }),
+      },
+      request: async (path) => (path === "trash" ? trash : {}),
+    },
+    "./statements-api": { statementsApi: { queue: async () => session } },
+  });
+  try {
+    rememberRemoved(draft);
+    rememberRemoved(statement);
+    h.render((m) => m.useDrafts());
+    await h.settle();
+    // Simulate another discard of the same id as an active read finishes.
+    rememberRemoved(statement);
+    rememberRemoved(draft);
+    listed.resolve([draft]);
+    await h.settle();
+    assert.deepEqual(restored, []);
+    const refresh = async () => {
+      await h.current.refresh();
+      await h.settle();
+    };
+    session = { sessions: [statement], fresh: false };
+    trash = { items: [{ id: draft.id }] };
+    await refresh();
+    assert.deepEqual(restored, [], "Neither a stale list nor conflicting Trash proves a restore");
+    session = { sessions: [statement] };
+    trash = { items: [], fresh: false };
+    await refresh();
+    assert.deepEqual(restored, []);
+    trash = { items: [] };
+    writes.push({ path: "drafts/draft", method: "DELETE", state: "saving" });
+    await refresh();
+    assert.ok(isRemoved(draft.id));
+    assert.deepEqual(restored, [statement.id]);
+    assert.equal(h.current.statements[0].id, statement.id);
+    writes.pop();
+    await refresh();
+    await refresh();
+    assert.deepEqual(restored, [statement.id, draft.id], "Revalidation never repeats a restore");
+    assert.equal(h.current.drafts[0].id, draft.id);
+    assert.equal(isRemoved(draft.id), false);
+  } finally {
+    h.close();
+    state.close();
+  }
+});

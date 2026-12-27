@@ -901,6 +901,9 @@ suite includes the light 1440px case for Asha in each engine. Playwright holds
 real responses across a simulated page resume and a Discard, truncates an Add
 poll and resets its retry. The tests check the visible rows, conditional
 requests after recovery and a single DELETE and Trash item for one click.
+A truncated Add detail read must recover while polling stays online. Restoring
+the statement in a separate Trash tab must bring it back to both Queue and Add
+without reloading. A saved draft must also return to Queue after Restore.
 
 `BROWSER_FOCUS=ui-intent` exercises explicit Queue selection, the desktop empty
 detail prompt, Edit entry Back/Cancel, the discard question, a held autosave during

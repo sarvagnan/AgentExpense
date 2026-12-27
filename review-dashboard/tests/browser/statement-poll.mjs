@@ -18,6 +18,30 @@ async function checkRevalidation(page, current, trigger) {
   await settleTasks(page);
 }
 
+async function restoreElsewhere(context, base, id, expect) {
+  const tab = await context.newPage();
+  const errors = [],
+    restores = [];
+  tab.on("pageerror", (error) => errors.push(error.message));
+  tab.on("request", (request) => {
+    if (request.method() === "POST" && request.url().startsWith(base + "api/retention/operations/"))
+      restores.push(request.postDataJSON().item_id);
+  });
+  try {
+    await tab.route("**/*", (route) =>
+      route.request().url().startsWith(base) ? route.continue() : route.abort("blockedbyclient"),
+    );
+    await tab.goto(base + "trash/?item=" + id);
+    const row = tab.locator(".trash-row");
+    await row.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect(row).toHaveCount(0, { timeout: 30000 });
+    assert.deepEqual(restores, [id]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await tab.close();
+  }
+}
+
 // Real list bodies, validators and Trash writes. Only transport delivery is controlled.
 export async function runStatementPoll({
   page,
@@ -172,6 +196,26 @@ export async function runStatementPoll({
       await pending.release();
     }
     await add.unroute(poll, interrupt);
+    // The summary no longer includes the visit result. Lose its first detail
+    // response while the list and health endpoints continue to work.
+    let detailReads = 0;
+    await add.route(
+      endpoint,
+      forward(
+        add,
+        async (response, route) => {
+          assert.ok((await response.json()).trashed_at);
+          if (++detailReads === 1) {
+            await route.fulfill({
+              response,
+              headers: replacementHeaders(response.headers()),
+              body: "{",
+            });
+          } else await route.fulfill({ response });
+        },
+        { failures: errors },
+      ),
+    );
     const resumed = add.waitForResponse(poll);
     await reconnect.click();
     const recovered = await resumed;
@@ -181,7 +225,8 @@ export async function runStatementPoll({
       [other.id],
     );
     await expect(reconnect).toHaveCount(0);
-    await expect(result).toHaveCount(0);
+    await expect(result).toHaveCount(0, { timeout: 15000 });
+    assert.equal(detailReads, 2);
     await checkRevalidation(add, recovered, () =>
       add.evaluate(() => window.dispatchEvent(new Event("focus"))),
     );
@@ -193,10 +238,45 @@ export async function runStatementPoll({
     record(
       "Queue discards once while Add is offline and a reconnect plus 304 cannot restore the row",
     );
+
+    await restoreElsewhere(context, base, id, expect);
+    const restored = page.locator(`a.draft-row[href$="?session=${id}"]`);
+    const afterRestore = page.waitForResponse(poll);
+    await refresh.click();
+    await expect(restored.locator(".draft-status")).toHaveText("Saved");
+    await expect(page.locator("#statement-discarded")).toHaveCount(0);
+    await add.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(result.locator(".result-status")).toHaveText("Saved");
+    await checkRevalidation(page, await afterRestore, () => refresh.click());
+    await expect(restored).toHaveCount(1);
+    assert.equal(detailReads, 2, "Restored results use the queue caption");
+    assert.deepEqual(writes, ["DELETE"]);
+    assert.deepEqual(errors, []);
+    record(
+      "A transient Add detail failure retries and another tab's Restore updates Queue and Add without reload",
+    );
   } finally {
     context.off("request", countWrite);
     await add.close();
   }
+  const { editing } = await control("retention-queue", { aged: true });
+  await go("queue/?draft=" + editing);
+  const draft = page.locator(`a.draft-row[href$="?draft=${editing}"]`);
+  await expect(draft).toHaveCount(1);
+  await page
+    .getByRole("article", { name: "Item details" })
+    .getByRole("button", { name: "Discard", exact: true })
+    .click();
+  const notice = page
+    .locator(".drafts-page > .live-notice")
+    .filter({ hasText: "Item moved to Trash" });
+  await expect(notice).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  await restoreElsewhere(context, base, editing, expect);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(draft).toHaveCount(1);
+  await expect(notice).toHaveCount(0);
+  record("Focus shows a draft restored in another tab and clears its discarded notice");
   await quiesce();
   await control("reset-workflows", {});
 }
