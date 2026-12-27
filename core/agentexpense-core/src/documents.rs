@@ -49,7 +49,7 @@ choice!(Disposition {
 });
 
 impl Decode for CostPer {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         match value.as_str() {
             Some("total") => Ok(Self::Total),
             Some("unit") => Ok(Self::Unit),
@@ -59,7 +59,7 @@ impl Decode for CostPer {
 }
 
 impl Decode for () {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         require(value.is_null(), "Input should be null")
     }
 }
@@ -277,7 +277,7 @@ pub type ExpenseYear = Vec<Entry>;
 pub struct Forecast(pub Vec<Rule>);
 
 impl Decode for Forecast {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         let rules = Vec::<Rule>::decode(value)?;
         for rule in &rules {
             for note in &rule.notes {
@@ -355,8 +355,8 @@ record!(ExpenseAccount { category: Option<Category> => "category" });
 pub struct PlainAccount {}
 
 impl Decode for PlainAccount {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
-        crate::decoding::closed(&crate::decoding::object(value)?)?;
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
+        crate::decoding::closed(crate::decoding::fields(value)?)?;
         Ok(Self {})
     }
 }
@@ -371,7 +371,7 @@ pub enum Account {
 }
 
 impl Decode for Account {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         // These closed shapes have no common valid value. Prefer the indicated
         // shape, and report the first Pydantic union branch on invalid data.
         if let Some(fields) = value.as_object() {
@@ -380,7 +380,7 @@ impl Decode for Account {
             }
             if fields.len() == 1
                 && fields.contains_key("category")
-                && let Ok(expense) = ExpenseAccount::decode(value.clone())
+                && let Ok(expense) = ExpenseAccount::decode(value)
             {
                 return Ok(Self::Expense(expense));
             }
@@ -469,8 +469,8 @@ pub enum Citation {
 }
 
 impl Decode for Citation {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
-        match PageCitation::decode(value.clone()) {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
+        match PageCitation::decode(value) {
             Ok(page) => Ok(Self::Page(page)),
             Err(first) => SheetCitation::decode(value)
                 .map(Self::Sheet)
@@ -520,7 +520,7 @@ pub enum Statement {
 }
 
 impl Decode for Statement {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         if !value.is_object() {
             return Err(FieldError::new("Input should be a valid dictionary"));
         }

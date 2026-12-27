@@ -204,8 +204,8 @@ fn apply_error(error: ApplyError<agentexpense_store::sqlite::format3::Error>) ->
 struct PostingList;
 impl PostingList {
     fn decode(rows: &Bound<'_, PyAny>) -> PyResult<Vec<Posting>> {
-        let body = serde_json::from_str(&encode_python(rows)?).map_err(value_error)?;
-        Vec::<Posting>::decode(body).map_err(value_error)
+        let body: Value = serde_json::from_str(&encode_python(rows)?).map_err(value_error)?;
+        Vec::<Posting>::decode(&body).map_err(value_error)
     }
 }
 

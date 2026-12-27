@@ -52,8 +52,13 @@ pub(crate) struct Input<'a>(pub(crate) &'a str);
 
 impl<'a> Input<'a> {
     pub(crate) fn next(&mut self) -> Option<u8> {
-        self.0 = self.0.trim_start_matches([' ', '\t', '\n', '\r']);
-        self.0.as_bytes().first().copied()
+        let bytes = self.0.as_bytes();
+        let start = bytes
+            .iter()
+            .position(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+            .unwrap_or(bytes.len());
+        self.0 = &self.0[start..];
+        bytes.get(start).copied()
     }
 
     pub(crate) fn take(&mut self, byte: u8) -> bool {
@@ -68,15 +73,18 @@ impl<'a> Input<'a> {
         if self.next() != Some(b'"') {
             return Err(InvalidJson);
         }
-        let start = self.0;
-        let mut escaped = false;
-        for (index, byte) in start.bytes().enumerate().skip(1) {
-            if byte == b'"' && !escaped {
-                let (string, remaining) = start.split_at(index + 1);
-                self.0 = remaining;
-                return Ok(string);
-            }
-            escaped = byte == b'\\' && !escaped;
+        let bytes = self.0.as_bytes();
+        let mut index = 1;
+        while let Some(byte) = bytes.get(index) {
+            index += match byte {
+                b'"' => {
+                    let (string, remaining) = self.0.split_at(index + 1);
+                    self.0 = remaining;
+                    return Ok(string);
+                }
+                b'\\' => 2,
+                _ => 1,
+            };
         }
         Err(InvalidJson)
     }
@@ -112,7 +120,8 @@ impl<'a> Input<'a> {
     pub(crate) fn scalar(&mut self) -> &'a str {
         let end = self
             .0
-            .find([',', ']', '}', ' ', '\t', '\n', '\r'])
+            .bytes()
+            .position(|byte| matches!(byte, b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r'))
             .unwrap_or(self.0.len());
         let (scalar, remaining) = self.0.split_at(end);
         self.0 = remaining;
