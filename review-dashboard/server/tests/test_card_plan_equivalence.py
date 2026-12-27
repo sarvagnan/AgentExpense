@@ -1,4 +1,4 @@
-"""Compare whole card plans to the original scans on fictional inputs.
+"""Compare whole card plans to independent scans on fictional inputs.
 
 For a larger offline sweep, run from review-dashboard/server in its environment:
 CARD_PLAN_CASES=5000 python -m unittest discover -s tests -p test_card_plan_equivalence.py
@@ -52,7 +52,7 @@ def card_case(root, rng):
     # The same normalized name occurs as a whole description, a suffix and
     # competing merchant notes. Shuffle equal-date entries before planning.
     names = ["Fable Shop", "FABLE.shop", "Lunch — Till — Fable/Shop"]
-    aliases = ["ALIAS!", "alias", "Straße", "STRASSE", "!!!"]
+    aliases = ["ALIAS!", "alias", "Straße", "STRASSE", "!!!", "दवा", "रेस्तरां"]
     for i in range(rng.randint(4, 12)):
         label = rng.choice(names + ["Unrelated", "!!!", "Other — Straße"])
         notes = [
@@ -72,6 +72,11 @@ def card_case(root, rng):
             ),
             notes=notes,
         )
+        if rng.randrange(4):
+            old["postings"] = [
+                posting(rng.choice(["Expenses:Food", "Expenses:Travel"]), "10.00"),
+                posting(CARD, "-10.00"),
+            ]
         if rng.randrange(6) == 0:
             old["postings"][0]["date"] = old["date"]
     purchase(
@@ -83,18 +88,22 @@ def card_case(root, rng):
     )
     purchase("Fable Shop", "10.00", statement=dict(end="2026-01-31"))
     row("name", "Fable shop", "13.27")
-    row("alias", "Alias", "3.11", "Credit")
+    row("alias", "Alias", "3.11", rng.choice(["Debit", "Credit"]))
     row("foreign", "Fable.shop", "22.00", foreignAmount="0.25", foreignCurrency="USD")
 
-    # Two different charges compete with a debit needing a decision. A partial
-    # refund and a differently printed amount must not use either charge.
-    for serial in ("charge1", "charge2"):
-        purchase("Market", "40.00", statement=dict(serial=serial))
+    # Include unique reversals, duplicate debits and credits, and partial refunds.
+    for serial in ("charge1", "charge2")[: rng.randint(1, 2)]:
+        purchase("Oak Market", "40.00", statement=dict(serial=serial))
         row(serial, "Oak-Market", "40.00")
-    row("unknown", "Oak market", "40.00")
-    row("refund", "Oak/Market", "40.00", "Credit")
-    row("partial", "Oak Market", rng.choice(["0.01", "19.99", "39.99"]), "Credit")
-    row("precision", "Oak Market", "40.0", "Credit")
+    if rng.randrange(2):
+        row("unknown", "Oak market", "40.00")
+    row("refund", "Oak/Market", rng.choice(["40.00", "40.0"]), "Credit")
+    if rng.randrange(2):
+        row("partial", "Oak Market", rng.choice(["0.01", "19.99", "39.99"]), "Credit")
+    purchase("Bakery", "6.25")
+    row("clear", "Bakery", "6.25")
+    if rng.randrange(2):
+        row("precision", "Oak Market", "40.0", "Credit")
 
     # Date ties, open candidates, unmatched entries and a foreign conversion.
     for i in range(2):
@@ -172,6 +181,30 @@ def choices(items, rng):
 
 
 class CardPlanEquivalenceTests(Fixture):
+    def test_unambiguous_purchases_still_agree_with_the_original_planner(self):
+        with held_models(self.ledger):
+            for seed in range(32):
+                documents, statement = card_case(self.ledger, Random(seed))
+                documents[self.ledger / "data/expenses/2025.json"] = [
+                    entry(
+                        "f" * 16,
+                        "2025-12-01",
+                        "Fable Shop",
+                        [posting("Expenses:Food", "10.00"), posting(CARD, "-10.00")],
+                        statement=dict(end="2025-12-31"),
+                    )
+                ]
+                statement["rows"] = [
+                    row
+                    for row in statement["rows"]
+                    if row["serial"] in {"name", "charge1", "train", "overseas"}
+                ]
+                self.assertEqual(
+                    plan(documents, statement, self.ledger),
+                    reference_plan(documents, statement, self.ledger, legacy=True),
+                    f"seed {seed}",
+                )
+
     def test_full_card_plans_before_and_after_saved_choices(self):
         cases = max(128, int(os.environ.get("CARD_PLAN_CASES", "128")))
         counts = Counter()

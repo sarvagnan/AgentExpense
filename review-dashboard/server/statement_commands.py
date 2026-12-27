@@ -1,11 +1,11 @@
 """Project checked reader facts and save one statement plan under the lock."""
 
-from decimal import Decimal
 from functools import cache
 import secrets
 
 from add_edit_commands import relative_documents
 from audit import event, records
+from reconcile_statement import foreign_mismatch
 from rules_commands import ledger_facts
 from statement_readers import movement_start
 from store import commodities, currency_codes, empty_entry, entries, new_id, validate
@@ -33,16 +33,6 @@ def matched_id(item):
     if choice and choice["action"] == "conversion" and choice.get("entry_id"):
         return choice["entry_id"]
     return item["entry_id"] if not choice or choice["action"] == "conversion" else None
-
-
-def foreign_mismatch(entry, row, currency):
-    from reconcile_statement import foreign
-
-    original = foreign(entry, currency) if row.get("foreignAmount") else None
-    return bool(original) and (
-        original["commodity"] != row["foreignCurrency"]
-        or abs(Decimal(original["amount"])) != abs(Decimal(row["foreignAmount"]))
-    )
 
 
 def confirms_pending(session):

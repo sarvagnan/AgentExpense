@@ -229,7 +229,7 @@ class BankMembershipTests(Fixture):
         row = {
             **self.member,
             "reference": None,
-            "description": "Cable fees",
+            "description": "FABLE shop",
             "foreignAmount": "2.00",
             "foreignCurrency": "USD",
         }
@@ -246,11 +246,16 @@ class BankMembershipTests(Fixture):
             ),
         )
 
-    def test_amount_matching_ignores_description_and_asks_about_ambiguous_rows(self):
+    def test_amount_matching_checks_description_and_asks_about_ambiguous_rows(self):
         docs = self.documents()
         docs[self.root / "data/card-statements.json"] = []
         row = {**self.member, "reference": None, "description": "Cable fees"}
         statement = dict(account=BANK, periodEnd="2026-01-28", rows=[row])
+        conflict = bank_plan(docs, statement, self.root)["items"][0]
+        self.assertTrue(conflict["needs_user"])
+        self.assertIsNone(conflict["entry_id"])
+        self.assertEqual(conflict["candidates"][0]["entryId"], "2" * 16)
+        row["description"] = "Fable Shop"
         for day, amount, candidates, needs_user in [
             ("2026-01-02", "10.00", ["2" * 16], False),
             ("2026-01-04", "10.00", ["2" * 16], False),

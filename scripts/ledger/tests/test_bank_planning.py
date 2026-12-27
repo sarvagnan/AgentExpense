@@ -34,7 +34,7 @@ def row(serial, day=2, amount="10.00", description="Purchase", **fields):
     )
 
 
-def plan(payments, rows, members=(), *, debt=False, **options):
+def plan(payments, rows, members=(), *, debt=False, end="2026-01-28", **options):
     root = Path("fixture")
     documents = {
         root / "data/accounts.json": {"accounts": {BANK: {"currency": "INR"}}},
@@ -43,7 +43,7 @@ def plan(payments, rows, members=(), *, debt=False, **options):
             dict(account=BANK, end="2026-01-15", members=members)
         ],
     }
-    statement = dict(account=BANK, kind="bank", periodEnd="2026-01-28", rows=rows)
+    statement = dict(account=BANK, kind="bank", periodEnd=end, rows=rows)
     if debt:
         statement["sourceBalanceStyle"] = "debt"
     return reconcile_bank.bank_plan(documents, statement, root, **options)
@@ -110,7 +110,7 @@ def mixed_history(seed):
             )
 
     # A repeated signed amount makes two equally good pairings. The prior
-    # description also ties on date but must use the first entry in ledger order.
+    # description also ties on date but the categories disagree.
     for i in (30, 31):
         payments.append(
             payment(i, 21, "42", f"Expenses:Tie{i}", description="Straße_商店")
@@ -257,7 +257,7 @@ class BankPlanningTests(unittest.TestCase):
                 reserved=[split["id"]],
             )
 
-    def test_prior_day_first_tie_and_unsuitable_latest_precedent(self):
+    def test_prior_day_excludes_same_day_and_ambiguous_history(self):
         name = "Straße_商店"
         earlier = payment(1, 1, description=name, category="Expenses:Earlier")
         first = payment(2, 3, description=name, category="Expenses:First")
@@ -279,8 +279,105 @@ class BankPlanningTests(unittest.TestCase):
         ]
         self.assertEqual(
             [i["postings"][0]["account"] if i["postings"] else None for i in items],
-            [None, "Expenses:First", "Expenses:Earlier", None, None],
+            [None, None, "Expenses:Earlier", None, None],
         )
+
+    def test_category_change_or_tie_never_picks_a_winner_by_ledger_order(self):
+        first = payment(1, 1, category="Expenses:Travel")
+        for day in (1, 2):
+            second = payment(2, day, category="Expenses:Food")
+            for payments in ([first, second], [second, first]):
+                item = plan(payments, [row("new", 4, "17")])["items"][0]
+                self.assertTrue(item["needs_user"])
+                self.assertIsNone(item["postings"])
+        second = payment(2, 1, category="Expenses:Travel")
+        item = plan([first, second], [row("new", 4, "17")])["items"][0]
+        self.assertEqual(item["postings"][0]["account"], "Expenses:Travel")
+
+    def test_credit_and_debit_precedents_are_independent(self):
+        debit = payment(1, 1, category="Expenses:Travel")
+        credit = payment(2, 2)
+        credit["postings"] = [posting(BANK, "5"), posting("Income:Refund", "-5")]
+        purchase = row("purchase", 3, "20")
+        refund = row("refund", 3, "12") | {"direction": "Credit"}
+        for past, printed in ((debit, refund), (credit, purchase)):
+            item = plan([past], [printed])["items"][0]
+            self.assertTrue(item["needs_user"])
+            self.assertIsNone(item["postings"])
+        items = plan([debit, credit], [purchase, refund])["items"]
+        self.assertEqual(
+            [(i["postings"][0]["account"], i["postings"][1]["amount"]) for i in items],
+            [("Expenses:Travel", "-20.00"), ("Income:Refund", "12.00")],
+        )
+
+    def test_balance_alone_never_skips_a_movement_in_another_statement(self):
+        old = payment(1)
+        for ref in (None, "", "   "):
+            member = {**row("old", balance="90", reference=ref), "entry-id": old["id"]}
+            printed = row("new", balance="90.00", reference=ref)
+            result = plan([old], [printed], [member])
+            item = result["items"][0]
+            self.assertEqual(item["rule"], "overlap")
+            self.assertTrue(item["needs_user"])
+            self.assertIsNone(item["entry_id"])
+            self.assertEqual(item["candidates"][0]["entryId"], old["id"])
+            self.assertEqual(result["unmatched"][0]["entry_id"], old["id"])
+
+    def test_same_filed_statement_still_recognises_its_own_serial(self):
+        old = payment(1)
+        printed = row("local", balance="90")
+        member = {**printed, "entry-id": old["id"]}
+        item = plan([old], [printed], [member], end="2026-01-15")["items"][0]
+        self.assertEqual((item["rule"], item["entry_id"]), ("serial", old["id"]))
+
+    def test_overlap_requires_a_reference_unique_to_one_movement(self):
+        first, other = payment(1), payment(2, 1, "5")
+        printed = row("new", reference="repeated", balance="90")
+        member = {**printed, "serial": "old", "entry-id": first["id"]}
+        # Multiple exports can cite the very same entry. Count it once.
+        same = dict(member, serial="again")
+        item = plan([first], [printed], [member, same])["items"][0]
+        self.assertEqual(item["rule"], "already_in_ledger")
+        older = {**row("other", 1, "5", reference="repeated"), "entry-id": other["id"]}
+        item = plan([first, other], [printed], [member, older])["items"][0]
+        self.assertEqual(item["rule"], "overlap")
+        self.assertTrue(item["needs_user"])
+        duplicate = dict(printed, serial="second")
+        items = plan([first], [printed, duplicate], [member])["items"]
+        self.assertEqual([i["rule"] for i in items], ["overlap", "overlap"])
+
+    def test_reused_references_cannot_fall_through_to_dates_or_precedents(self):
+        recent = payment(1, 6, references={"reference": "shared"})
+        older = payment(2, 1, "5", statement=statement_row(serial="shared"))
+        printed = row("new", 6, reference="shared")
+        for payments, rows in (
+            ([recent, older], [printed]),
+            ([recent], [printed, row("other", 7, "13", reference="shared")]),
+            ([recent], [dict(printed, date="2026-01-20")]),
+        ):
+            items = plan(payments, rows)["items"]
+            self.assertEqual(items[0]["candidates"][0]["entryId"], recent["id"])
+            for item in items:
+                self.assertTrue(item["needs_user"])
+                self.assertIsNone(item["entry_id"])
+                self.assertIsNone(item["postings"])
+        # An alias and the printed reference on one payment are not two owners.
+        recent["statement"] = statement_row(serial="shared")
+        safe = plan([recent], [printed])["items"][0]
+        self.assertEqual((safe["rule"], safe["entry_id"]), ("serial", recent["id"]))
+
+    def test_reused_reference_keeps_conversion_as_a_manual_choice(self):
+        estimate = payment(1, amount="9.50", references={"reference": "shop"})
+        estimate["original-amount"] = dict(amount="2", commodity="USD")
+        old = payment(2, 1, "5", references={"reference": "shop"})
+        printed = row("new", reference="shop", foreignAmount="2", foreignCurrency="USD")
+        item = plan([estimate, old], [printed])["items"][0]
+        self.assertTrue(item["needs_user"])
+        self.assertIsNone(item["decision"])
+        self.assertIsNone(item["entry_id"])
+        self.assertEqual(item["rule"], "foreign_currency")
+        self.assertEqual(item["candidates"][0]["entryId"], estimate["id"])
+        self.assertEqual(item["conversion"], {"old": "9.50", "billed": "10.00"})
 
     def test_overlaps_keep_missing_identifiers_and_distinguish_conflicts(self):
         payments = [payment(i) for i in range(1, 5)]
@@ -332,11 +429,13 @@ class BankPlanningTests(unittest.TestCase):
                     [e["entry_id"] for e in result["unmatched"]], [free["id"]]
                 )
             else:
-                self.assertEqual(
-                    (ref["rule"], ref["entry_id"]), ("serial", billed["id"])
-                )
+                self.assertTrue(ref["needs_user"])
+                self.assertIsNone(ref["entry_id"])
+                self.assertEqual(ref["candidates"][0]["entryId"], billed["id"])
                 self.assertEqual(ordinary["entry_id"], free["id"])
-                self.assertEqual(result["unmatched"], [])
+                self.assertEqual(
+                    [e["entry_id"] for e in result["unmatched"]], [billed["id"]]
+                )
         result = plan([free, billed, held, future], [], members)
         self.assertEqual(
             [e["entry_id"] for e in result["unmatched"]],

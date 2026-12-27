@@ -3,7 +3,10 @@
 from collections import Counter
 from decimal import ROUND_FLOOR, Decimal
 import re
+from reconcile_statement import merchant_name as normal
+from statement_readers import money_text
 from reconcile_statement import (
+    review_conflicts,
     DATE_CLEAR,
     EXACT_MATCH,
     FOREIGN_CLEAR,
@@ -18,37 +21,40 @@ from reconcile_statement import (
 )
 from store import entries, posting
 
-MATCH_RULE_VERSION = 4
+MATCH_RULE_VERSION = 5
 
 
-def normal(value):
-    return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
-
-
-def scaled_postings(entry, row, account):
-    """Copy the known posting proportions, refusing complex or foreign-currency precedents."""
-    currency = next(
-        p["commodity"] for p in entry["postings"] if p["account"] == account
-    )
-    old = card_amount(entry, account)
-    if not old or any(
-        p["commodity"] != currency or p.get("cost") or p.get("assert") or p.get("date")
-        for p in entry["postings"]
-    ):
+def _purchase_expenses(entry, account, currency, *, expected=None):
+    """Return the expense side of a plain, balanced purchase."""
+    if entry.get("status") != "confirmed" or entry.get("original-amount"):
         return None
-    total = Decimal(row["amount"]) * (-1 if row["direction"] == "Debit" else 1)
-    result = []
-    allocated = Decimal(0)
-    noncard = [p for p in entry["postings"] if p["account"] != account]
-    for i, p in enumerate(noncard):
-        amount = (
-            -total - allocated
-            if i == len(noncard) - 1
-            else (Decimal(p["amount"]) * total / old).quantize(Decimal(".01"))
-        )
-        allocated += amount
-        result.append(posting(p["account"], f"{amount:.2f}", currency))
-    return result + [posting(account, f"{total:.2f}", currency)]
+    charge, expenses = None, []
+    for p in entry["postings"]:
+        if (
+            p["commodity"] != currency
+            or p.get("cost")
+            or p.get("assert")
+            or p.get("date")
+        ):
+            return None
+        amount = Decimal(p["amount"])
+        if p["account"] == account:
+            if charge is not None or amount >= 0:
+                return None
+            charge = -amount
+        elif (
+            amount > 0
+            and p["account"].startswith("Expenses:")
+            and p["account"] != "Expenses:Uncategorized"
+        ):
+            expenses.append(p)
+        else:
+            return None
+    if charge is None or (expected is not None and charge != expected):
+        return None
+    if sum(Decimal(p["amount"]) for p in expenses) != charge:
+        return None
+    return expenses
 
 
 def fixed_matches(fixed):
@@ -60,67 +66,153 @@ def fixed_matches(fixed):
 
 
 def saved_choices(session):
+    # Bank plans also store automatic conversions in "decision". Only carry
+    # those forward if the owner actually chose them on the checklist.
+    last = {choice["serial"]: choice for choice in session.get("decisions", ())}
     return {
         item["row"]["serial"]: item
         for item in session["plan"]["items"]
-        if item.get("decision")
+        if (choice := item.get("decision"))
+        and (
+            choice["action"] != "conversion"
+            or (
+                (event := last.get(item["row"]["serial"], {})).get("action")
+                == "conversion"
+                and event.get("entry_id") == choice.get("entry_id")
+            )
+        )
     }
 
 
-def _card_history(actual, account, end, wanted):
-    """Latest eligible entry per requested description or merchant, first on ties."""
-    descriptions, merchants = {}, {}
+def review_dependent_refund(checklist, charge):
+    """A different charge selection invalidates any allocation derived from it."""
+    if charge["direction"] != "Debit":
+        return
+    for item in checklist["items"]:
+        if item["rule"] != "reversal":
+            continue
+        refund = item["row"]
+        if Decimal(refund["amount"]) != Decimal(charge["amount"]) or normal(
+            refund["description"]
+        ) != normal(charge["description"]):
+            continue
+        item.update(
+            rule="needs_you",
+            why="The matching charge changed. Check the refund allocation.",
+            needs_user=True,
+            postings=None,
+        )
+        checklist["counts"] = dict(Counter(i["rule"] for i in checklist["items"]))
+        return
+
+
+def _card_history(actual, account, currency, end, wanted):
+    """A full name outranks aliases. Within either group every purchase must agree."""
     if not wanted:
-        return descriptions, merchants
+        return {}
+    full, aliases = {}, {}
 
-    def rank(entry):
-        return entry["date"], entry["statement"]["end"]
-
-    def remember(index, name, entry):
-        if name in wanted:
-            # As in max over the full history, keep the first entry on a tie.
-            index[name] = max(index[name], entry, key=rank) if name in index else entry
+    def remember(index, name, entry, rule):
+        if name not in wanted:
+            return
+        # Never extrapolate a split. None blocks weaker or older evidence,
+        # including conflicts on the same date in either ledger order.
+        if len(entry["postings"]) != 2:
+            index[name] = None
+            return
+        expenses = _purchase_expenses(entry, account, currency)
+        if not expenses:
+            index[name] = None
+            return
+        category = expenses[0]["account"]
+        if name in index:
+            previous = index[name]
+            if previous is None or previous[0] != category:
+                index[name] = None
+                return
+            _, day, source = previous
+            if (
+                day > entry["date"]
+                or day == entry["date"]
+                and source == "booked_before"
+            ):
+                return
+        index[name] = category, entry["date"], rule
 
     prefix = "statement merchant: "
     for entry in actual:
-        filed = (entry["statement"] or {}).get("end") or "9999"
-        if filed >= end or not activity(entry, account):
+        filed = (entry["statement"] or {}).get("end")
+        if not filed or filed >= end or not activity(entry, account):
             continue
         description = entry["description"]
-        remember(descriptions, normal(description), entry)
+        remember(full, normal(description), entry, "booked_before")
         if " — " in description:
-            remember(descriptions, normal(description.rsplit(" — ", 1)[1]), entry)
+            remember(
+                aliases, normal(description.rsplit(" — ", 1)[1]), entry, "booked_before"
+            )
         for note in entry.get("notes", []):
             if note.startswith(prefix):
-                remember(merchants, normal(note.removeprefix(prefix)), entry)
-    return descriptions, merchants
+                remember(
+                    aliases,
+                    normal(note.removeprefix(prefix)),
+                    entry,
+                    "familiar_merchant",
+                )
+    return aliases | full
 
 
 def _reversal_sources(rows, names, decisions):
-    """First decided debit visible to each credit, in statement order."""
+    """Require exactly one charge and one refund, including already decided rows."""
     if not any(
         r["direction"] == "Credit" and r["serial"] not in decisions for r in rows
     ):
         return {}
-
-    # Fixed choices and matches from earlier passes are visible anywhere.
-    decided = {}
+    # Include credits the owner has already resolved. A partial refund
+    # alongside a full refund can exceed the same purchase even when their
+    # amounts differ. Leave the allocation to the owner in that case.
+    debits, credits, credited = {}, {}, {}
     for row in rows:
-        serial = row["serial"]
-        if row["direction"] == "Debit" and serial in decisions:
-            decided.setdefault((names[serial], row["amount"]), serial)
+        name = names[row["serial"]]
+        if not name:
+            continue
+        key = name, Decimal(row["amount"])
+        if row["direction"] == "Credit":
+            credited[name] = credited.get(name, Decimal(0)) + key[1]
+        index = debits if row["direction"] == "Debit" else credits
+        index[key] = row if key not in index else None
+    return {
+        credit["serial"]: debit["serial"]
+        for key, credit in credits.items()
+        if credit
+        and not credit.get("foreignAmount")
+        and credited[key[0]] == key[1]
+        and (debit := debits.get(key))
+        and not debit.get("foreignAmount")
+        and debit["date"] <= credit["date"]
+    }
 
-    # Every preceding row will have a decision by the time we reach a credit.
-    # Even a debit needing review takes precedence over a later matched debit.
-    earlier, sources = {}, {}
-    for row in rows:
-        serial = row["serial"]
-        key = names[serial], row["amount"]
-        if row["direction"] == "Debit":
-            earlier.setdefault(key, serial)
-        elif serial not in decisions:
-            sources[serial] = earlier.get(key, decided.get(key))
-    return sources
+
+def _reversal(pair, by_id, account, currency, amount):
+    """Undo a recorded purchase exactly, never scale it for a partial refund."""
+    choice = pair.get("decision")
+    if choice:
+        if choice["action"] != "match":
+            return None
+        identity = choice.get("entry_id") or pair["entry_id"]
+    else:
+        if pair["needs_user"]:
+            return None
+        identity = pair["entry_id"]
+    entry = by_id.get(identity)
+    if not entry:
+        return None
+    expenses = _purchase_expenses(entry, account, currency, expected=amount)
+    if not expenses:
+        return None
+    return [
+        posting(p["account"], money_text(-Decimal(p["amount"])), currency)
+        for p in expenses
+    ] + [posting(account, money_text(amount), currency)]
 
 
 def plan(documents, statement, root, *, fixed=None):
@@ -264,41 +356,28 @@ def plan(documents, statement, root, *, fixed=None):
             )
     for serial in tied:
         decisions[serial]["tiebreak"] = True
+    review_conflicts(decisions.values(), by_id, account, currency, used, fixed)
     names = {r["serial"]: normal(r["description"]) for r in rows}
     wanted = {
         names[r["serial"]]
         for r in rows
-        if r["serial"] not in decisions and not r.get("foreignAmount")
+        if r["serial"] not in decisions
+        and r["direction"] == "Debit"
+        and not r.get("foreignAmount")
     }
-    descriptions, merchants = _card_history(
-        actual, account, statement["periodEnd"], wanted
-    )
+    wanted.discard("")
+    history = _card_history(actual, account, currency, statement["periodEnd"], wanted)
     sources = _reversal_sources(rows, names, decisions)
     for row in rows:
-        if row["serial"] in decisions:
+        serial = row["serial"]
+        if serial in decisions:
             continue
-        n = names[row["serial"]]
-        last = descriptions.get(n)
-        if last:
+        amount = Decimal(row["amount"])
+        if row["direction"] == "Credit":
+            pair = decisions.get(sources.get(serial))
             postings = (
-                None
-                if row.get("foreignAmount")
-                else scaled_postings(last, row, account)
+                _reversal(pair, by_id, account, currency, amount) if pair else None
             )
-            if postings:
-                settle(
-                    row,
-                    "booked_before",
-                    f"Same description as {last['date']}: use its accounts.",
-                    postings=postings,
-                )
-                continue
-        # Evidenced reversal of a charge on this very statement, including a
-        # charge already recorded before the statement arrived.
-        pair = decisions.get(sources.get(row["serial"]))
-        if pair and row["direction"] == "Credit":
-            template = by_id.get(pair["entry_id"])
-            postings = scaled_postings(template, row, account) if template else None
             if postings:
                 settle(
                     row,
@@ -307,19 +386,20 @@ def plan(documents, statement, root, *, fixed=None):
                     postings=postings,
                 )
                 continue
-        last = merchants.get(n)
-        if last:
-            postings = (
-                None
-                if row.get("foreignAmount")
-                else scaled_postings(last, row, account)
-            )
-            if postings:
+        elif not row.get("foreignAmount") and amount > 0:
+            precedent = history.get(names[serial])
+            if precedent:
+                category, day, rule = precedent
                 settle(
                     row,
-                    "familiar_merchant",
-                    f"Statement merchant seen on {last['date']}; use the same posting proportions.",
-                    postings=postings,
+                    rule,
+                    f"Same description as {day}: use its accounts."
+                    if rule == "booked_before"
+                    else f"Statement merchant seen on {day}; use the same posting proportions.",
+                    postings=[
+                        posting(category, money_text(amount), currency),
+                        posting(account, money_text(-amount), currency),
+                    ],
                 )
                 continue
         decisions[row["serial"]] = dict(

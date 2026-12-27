@@ -1,4 +1,4 @@
-"""Frozen card planner from statement_rules.py at 39b51518, before indexing.
+"""Card planner with full scans. legacy=True retains the original 39b51518 rules.
 
 Only the card path and its local helpers are retained. Keep the original scans
 independent of statement_rules so a change to its matching logic is observable.
@@ -8,7 +8,10 @@ Both planners still use the same ledger and row reconciliation primitives.
 from collections import Counter
 from decimal import Decimal
 import re
+import unicodedata
+from statement_readers import money_text
 from reconcile_statement import (
+    review_conflicts,
     DATE_CLEAR,
     EXACT_MATCH,
     FOREIGN_CLEAR,
@@ -22,7 +25,7 @@ from reconcile_statement import (
 )
 from store import entries, posting
 
-MATCH_RULE_VERSION = 4
+MATCH_RULE_VERSION = 5
 
 
 def normal(value):
@@ -63,7 +66,136 @@ def fixed_matches(fixed):
     }
 
 
-def plan(documents, statement, root, *, fixed=None):
+def _name(label):
+    # Use word boundaries and Unicode marks, independent of the production fast path.
+    words = []
+    word = ""
+    for c in unicodedata.normalize("NFC", label.casefold()):
+        if c.isalnum() or (word and unicodedata.category(c)[0] == "M"):
+            word += c
+        elif word:
+            words.append(word)
+            word = ""
+    return " ".join(words + ([word] if word else []))
+
+
+def _expenses(entry, account, currency):
+    if not entry or entry.get("status") != "confirmed" or entry.get("original-amount"):
+        return None
+    posts = entry["postings"]
+    if any(
+        p["commodity"] != currency or p.get("date") or p.get("cost") or p.get("assert")
+        for p in posts
+    ):
+        return None
+    other = [p for p in posts if p["account"] != account]
+    if not other or len(posts) != len(other) + 1:
+        return None
+    if any(
+        not p["account"].startswith("Expenses:")
+        or p["account"] == "Expenses:Uncategorized"
+        or Decimal(p["amount"]) <= 0
+        for p in other
+    ):
+        return None
+    if sum(Decimal(p["amount"]) for p in posts) != 0:
+        return None
+    return other
+
+
+def _scan(row, rows, history, decisions, by_id, account, currency):
+    """Re-evaluate the new policy by scanning all peers for each unresolved row."""
+    name = _name(row["description"])
+    amount = Decimal(row["amount"])
+    if not name or not amount:
+        return None
+    if row["direction"] == "Credit":
+        peers = [
+            r
+            for r in rows
+            if r["serial"] != row["serial"]
+            and _name(r["description"]) == name
+            and Decimal(r["amount"]) == amount
+        ]
+        if (
+            row.get("foreignAmount")
+            or any(
+                other["direction"] == "Credit"
+                and other["serial"] != row["serial"]
+                and _name(other["description"]) == name
+                and Decimal(other["amount"])
+                for other in rows
+            )
+            or len(peers) != 1
+            or peers[0].get("foreignAmount")
+            or peers[0]["direction"] != "Debit"
+            or peers[0]["date"] > row["date"]
+        ):
+            return None
+        source = decisions.get(peers[0]["serial"])
+        if not source:
+            return None
+        choice = source.get("decision")
+        if (
+            choice
+            and choice["action"] != "match"
+            or not choice
+            and source["needs_user"]
+        ):
+            return None
+        identity = (choice or {}).get("entry_id") or source["entry_id"]
+        charge = by_id.get(identity)
+        expenses = _expenses(charge, account, currency)
+        if not expenses or card_amount(charge, account) != -amount:
+            return None
+        return (
+            "reversal",
+            "Reverses the same merchant and amount on this statement, using the charge’s accounts.",
+            [
+                posting(p["account"], money_text(-Decimal(p["amount"])), currency)
+                for p in expenses
+            ]
+            + [posting(account, money_text(amount), currency)],
+        )
+    if row.get("foreignAmount"):
+        return None
+    matches = [(e, "booked_before") for e in history if _name(e["description"]) == name]
+    if not matches:
+        for e in history:
+            if _name(e["description"].split(" — ")[-1]) == name:
+                matches.append((e, "booked_before"))
+            if any(
+                note.startswith("statement merchant: ")
+                and _name(note.removeprefix("statement merchant: ")) == name
+                for note in e.get("notes", [])
+            ):
+                matches.append((e, "familiar_merchant"))
+    accounts = set()
+    for entry, _ in matches:
+        posts = _expenses(entry, account, currency)
+        if not posts or len(posts) != 1:
+            return None
+        accounts.add(posts[0]["account"])
+    if len(accounts) != 1:
+        return None
+    last, rule = max(matches, key=lambda m: (m[0]["date"], m[1] == "booked_before"))
+    day = last["date"]
+    why = (
+        f"Same description as {day}: use its accounts."
+        if rule == "booked_before"
+        else f"Statement merchant seen on {day}; use the same posting proportions."
+    )
+    return (
+        rule,
+        why,
+        [
+            posting(accounts.pop(), money_text(amount), currency),
+            posting(account, money_text(-amount), currency),
+        ],
+    )
+
+
+def plan(documents, statement, root, *, fixed=None, legacy=False):
     fixed = fixed or {}
     account = select_account(
         documents,
@@ -191,6 +323,7 @@ def plan(documents, statement, root, *, fixed=None):
             )
     for serial in tied:
         decisions[serial]["tiebreak"] = True
+    review_conflicts(decisions.values(), by_id, account, currency, used, fixed)
     history = [
         e
         for e in actual
@@ -199,6 +332,19 @@ def plan(documents, statement, root, *, fixed=None):
     ]
     for row in rows:
         if row["serial"] in decisions:
+            continue
+        if not legacy:
+            result = _scan(row, rows, history, decisions, by_id, account, currency)
+            if result:
+                rule, why, postings = result
+                settle(row, rule, why, postings=postings)
+            else:
+                settle(
+                    row,
+                    "needs_you",
+                    "No safe precedent. Choose an account, or keep the statement description as pending.",
+                )
+                decisions[row["serial"]]["needs_user"] = True
             continue
         n = normal(row["description"])
         precedents = [

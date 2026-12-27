@@ -3,10 +3,12 @@
 from collections import Counter, defaultdict
 from functools import cached_property
 from decimal import Decimal
-import re
+from reconcile_statement import merchant_name as _normal
 from statement_readers import signed, money_text, card_debt
 from store import entries, posting
 from reconcile_statement import (
+    review_conflicts,
+    AUTO_MATCH_DAYS,
     DATE_CLEAR,
     EXACT_MATCH,
     FOREIGN_CLEAR,
@@ -59,16 +61,14 @@ def identifiers(entry):
     )
 
 
-def _normal(value):
-    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
-
-
 class _History:
     """Narrow the original scans without changing ledger order or deciding matches."""
 
-    def __init__(self, previous, available, account):
+    def __init__(self, previous, available, account, currency, rows):
+        self.rows = rows
         self.available = available
         self.account = account
+        self.currency = currency
         self.by_date = defaultdict(list)
         for member in previous:
             self.by_date[member["date"]].append(member)
@@ -96,23 +96,68 @@ class _History:
         return self.by_amount.get(signed(row), ())
 
     @cached_property
+    def row_names(self):
+        return {row["serial"]: _normal(row["description"]) for row in self.rows}
+
+    @cached_property
     def by_description(self):
-        groups = defaultdict(list)
+        # entries() is in date order. Remember when each category first appeared.
+        # None records a complex precedent which cannot safely be copied.
+        groups = defaultdict(dict)
+        wanted = set(self.row_names.values())
+        wanted.discard("")
         for entry in self.available:
-            if entry["status"] == "confirmed" and (
-                key := _normal(entry["description"])
+            if entry["status"] != "confirmed":
+                continue
+            name = _normal(entry["description"])
+            if name not in wanted:
+                continue
+            postings = entry["postings"]
+            bank = [p for p in postings if p["account"] == self.account]
+            if len(bank) != 1:
+                for direction in ("Debit", "Credit"):
+                    groups[name, direction].setdefault(None, entry["date"])
+                continue
+            recorded = Decimal(bank[0]["amount"])
+            if not recorded:
+                continue
+            direction = "Debit" if recorded < 0 else "Credit"
+            category = None
+            if len(postings) == 2 and all(
+                p["commodity"] == self.currency and not p["cost"] and not p["assert"]
+                for p in postings
             ):
-                groups[key].append(entry)
+                category = next(
+                    p["account"] for p in postings if p["account"] != self.account
+                )
+            groups[name, direction].setdefault(category, entry["date"])
         return groups
 
-    def precedent(self, row):
-        group = self.by_description.get(_normal(row["description"]), ())
-        # max keeps the first entry on ties, even if its postings cannot be copied.
-        return max(
-            (entry for entry in group if entry["date"] < row["date"]),
-            key=lambda entry: entry["date"],
-            default=None,
-        )
+    def category(self, row):
+        """Only copy a single consistent category for this direction of payment."""
+        if not signed(row):
+            return None
+        key = self.row_names[row["serial"]], row["direction"]
+        categories = [
+            category
+            for category, first in self.by_description.get(key, {}).items()
+            if first < row["date"]
+        ]
+        return categories[0] if len(categories) == 1 else None
+
+
+def _reference_owners(rows, previous, available):
+    """Count distinct movements, including aliases and prior overlapping exports."""
+    owners = {r["reference"]: set() for r in rows if r.get("reference")}
+    if owners:
+        for member in previous:
+            if member.get("reference") in owners:
+                owners[member["reference"]].add(member["entry-id"])
+        for entry in available:
+            for ref in identifiers(entry):
+                if ref in owners:
+                    owners[ref].add(entry["id"])
+    return owners
 
 
 def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserved=()):
@@ -137,7 +182,10 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
     fixed = fixed or {}
     used, result = set(reserved), []
     debt = card_debt(statement)
-    history = _History(previous, available, account)
+    history = _History(previous, available, account, currency, rows)
+    reference_counts = Counter(r["reference"] for r in rows if r.get("reference"))
+    owners = _reference_owners(rows, previous, available)
+    review_references = set()
     for row in rows:
         if row["serial"] in fixed:
             result.append(fixed[row["serial"]])
@@ -188,11 +236,18 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
         exact_overlaps = (
             {m["entry-id"] for m in members if same_row(row, m)} if not debt else set()
         )
-        distinct = bool(row.get("reference") or row.get("balance") is not None)
+        reference = row.get("reference")
+        owners_for_row = owners.get(reference, set())
+        reused = bool(reference) and (
+            not reference.strip()
+            or reference_counts[reference] > 1
+            or len(owners_for_row) > 1
+        )
         if (
             len(overlaps) == 1
             and overlaps == exact_overlaps
-            and distinct
+            and reference
+            and not reused
             and next(iter(overlaps)) not in used
         ):
             identity = next(iter(overlaps))
@@ -207,7 +262,6 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
             used.add(identity)
             result.append(item)
             continue
-        reference = row.get("reference")
         eligible = [
             e
             for e in history.candidates(row)
@@ -222,7 +276,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
         if overlaps:
             item.update(
                 rule="overlap",
-                why="Identical overlapping rows have no unique reference or running balance. Confirm the membership, or leave it for Review.",
+                why="These rows may overlap. Confirm the earlier entry, or leave the row for Review.",
                 duplicate_reason="overlapping-statements",
             )
             candidates = [
@@ -236,6 +290,16 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
                     actual[candidate["entryId"]]
                 )
             candidates.sort(key=lambda c: not c["reference"])
+            # Keep ambiguous rows in the competition for entries, but never let
+            # date matching or a precedent settle them after a reference failed.
+            fresh = any(
+                c["reference"]
+                and c["entryId"] not in filed_ids
+                and c["dayDistance"] <= AUTO_MATCH_DAYS
+                for c in candidates
+            )
+            if reused or (owners_for_row and not fresh):
+                review_references.add(row["serial"])
         item["candidates"] = candidates
         result.append(item)
 
@@ -254,7 +318,9 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
         for i in ordinary
     ]
     reference_usage = candidate_usage(references)
-    for item, candidates in zip(ordinary, references):
+    for item, candidates in zip(ordinary, references, strict=True):
+        if item["row"]["serial"] in review_references:
+            continue
         if len(candidates) == 1 and reference_usage[candidates[0]["entryId"]] == 1:
             candidate = candidates[0]
             item.update(
@@ -279,6 +345,15 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
     )
     for item in unresolved:
         row, candidates = item["row"], item["candidates"]
+        if row["serial"] in review_references:
+            if candidates:
+                match_question(item, candidates)
+                if start_date:
+                    item["duplicate_reason"] = "imported-after-start"
+            item["why"] = (
+                "This reference may have been reused. Check the entry or leave the row for Review."
+            )
+            continue
         if row["serial"] in tied:
             item["tiebreak"] = True
         if item["row"]["serial"] in clear and clear[item["row"]["serial"]].get(
@@ -311,33 +386,18 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
             if start_date:
                 item["duplicate_reason"] = "imported-after-start"
         if not candidates and item["needs_user"] and not row.get("foreignAmount"):
-            template = history.precedent(row)
-            if template:
-                postings = None
-                if len(template["postings"]) == 2 and all(
-                    p["commodity"]
-                    == documents[root / "data/accounts.json"]["accounts"][account][
-                        "currency"
-                    ]
-                    and not p["cost"]
-                    and not p["assert"]
-                    for p in template["postings"]
-                ):
-                    other = next(
-                        p for p in template["postings"] if p["account"] != account
-                    )
-                    currency = other["commodity"]
-                    postings = [
-                        posting(other["account"], money_text(-signed(row)), currency),
+            category = history.category(row)
+            if category:
+                item.update(
+                    rule="booked_before",
+                    why="Same description as a confirmed earlier entry; use its accounts.",
+                    postings=[
+                        posting(category, money_text(-signed(row)), currency),
                         posting(account, money_text(signed(row)), currency),
-                    ]
-                if postings:
-                    item.update(
-                        rule="booked_before",
-                        why="Same description as a confirmed earlier entry; use its accounts.",
-                        postings=postings,
-                        needs_user=False,
-                    )
+                    ],
+                    needs_user=False,
+                )
+    review_conflicts(result, actual, account, currency, used, fixed)
     # A card's earlier billed purchases are settled by their own statement,
     # whatever their dates; only unbilled entries can be missing from this one.
     billed = (
