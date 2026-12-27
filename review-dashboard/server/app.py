@@ -819,6 +819,7 @@ def create_app(
     rules_cache = ReadCache(settings.ledger)
     review_cache = ReadCache(settings.ledger)
     receipt_audit_cache = ReadCache(settings.ledger)
+    entry_history_cache = ReadCache(settings.ledger)
     queue_review_cache = ReadCache(settings.ledger)
     retention_cache = ReadCache(settings.ledger)
     rule_match_cache = ReadCache(settings.ledger)
@@ -2317,16 +2318,48 @@ def create_app(
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    def build_entry_history(_revision, _documents, rows, *_):
+        from audit import validate_event
+        from format3_store import audit_validator
+        from jsonschema import ValidationError
+        from review_decisions import entry_issues
+
+        # committed_inputs decodes the same raw lines as audit.records. The
+        # store derives the year from time on append, and conversion checked
+        # each imported year file before inserting its immutable rows.
+        validator = audit_validator()
+        seen, changes, commits = set(), set(), set()
+        for number, row in enumerate(rows, 1):
+            try:
+                validate_event(validator, row)
+            except ValidationError as exc:
+                # A schema error can include the entire private record.
+                raise ValueError(
+                    f"Invalid audit event {number} at {exc.json_path}"
+                ) from None
+            if row["id"] in seen:
+                raise ValueError("Duplicate audit ID " + row["id"])
+            seen.add(row["id"])
+            if row["kind"] == "change" and "change_id" in row:
+                if row["change_id"] in changes or row["commit"] in commits:
+                    raise ValueError("Duplicate recorded change")
+                changes.add(row["change_id"])
+                if row["commit"]:
+                    commits.add(row["commit"])
+        return rows, entry_issues(rows)
+
     @app.get("/api/entries/{entry_id}/review-history")
     def entry_review_history(
         entry_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
     ):
-        from review_decisions import entry_issues, issue_history, latest_published
+        from review_decisions import issue_history
 
-        _, rows = latest_published(settings.ledger)
+        rows, issues = entry_history_cache.committed(
+            build_entry_history, paths=[], audit=True
+        )
         return issue_history(
             rows,
-            entry_issues(rows).get(entry_id, set()),
+            issues.get(entry_id, set()),
             offset,
             limit,
             base=settings.base_path,
