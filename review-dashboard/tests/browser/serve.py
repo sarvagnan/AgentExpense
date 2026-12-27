@@ -1083,7 +1083,7 @@ def reader_scenario(body: dict):
                     "1000.00",
                     "Equity:Opening Balances",
                 ),
-                ("2026-11-02", "Weekly groceries", "-24.50", category),
+                ("2026-11-02", "Paper Kite Market", "-24.50", category),
                 ("2026-11-06", "Invitations", "-15.00", category),
             ]
         ]

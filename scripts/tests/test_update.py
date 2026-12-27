@@ -424,6 +424,7 @@ def setUpModule():
         wheels["published", version] = str(
             make_wheel(base / "published", version, files)
         )
+        pages[version] = str(make_page(base / "published", version))
     state.update(
         base=base,
         environ=environ,
@@ -558,7 +559,7 @@ class UpdateScenario(unittest.TestCase):
             dict(
                 environ,
                 CORE_WHEEL=state["wheels"][cls.remote, cls.installed],
-                RELEASE_PAGE=state["pages"][INSTALLED],
+                RELEASE_PAGE=state["pages"][cls.installed],
             ),
         )
         if f"Installed Rust core {cls.installed}" not in installed:
