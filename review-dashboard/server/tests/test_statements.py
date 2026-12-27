@@ -437,6 +437,72 @@ class StatementTests(Fixture):
         )
         return sessions, s, documents, year, entry, statement
 
+    def test_statement_queue_has_its_own_conditional_representation(self):
+        sessions, s, *_ = self.pending_after_choices()
+        endpoint = "/api/statements"
+        queue = endpoint + "?view=queue-v1"
+        with self.client(worker=False) as client:
+            full = client.get(endpoint)
+            self.assertEqual(
+                client.get(endpoint + "?view=queue-v2").json(), full.json()
+            )
+            session = full.json()["sessions"][0]
+            self.assertTrue(session["plan"]["items"])
+            response = client.get(
+                queue, headers={"If-None-Match": full.headers["etag"]}
+            )
+            expected = {
+                key: session[key]
+                for key in ("id", "state", "original_name", "created_at", "error")
+            }
+            expected["statement"] = {
+                key: session["statement"][key]
+                for key in ("account", "accountLabel", "currency", "periodEnd")
+            }
+            self.assertEqual(response.json(), {"sessions": [expected]})
+            headers = {"If-None-Match": response.headers["etag"]}
+            self.assertEqual(client.get(endpoint, headers=headers).json(), full.json())
+            session["plan"]["items"][0]["why"] = "Updated explanation"
+            sessions.put(session)
+            unchanged = client.get(queue, headers=headers)
+            self.assertEqual((unchanged.status_code, unchanged.content), (304, b""))
+            self.assertNotEqual(
+                client.get(endpoint).headers["etag"], full.headers["etag"]
+            )
+            detail = client.get(endpoint + "/" + s["id"]).json()
+            self.assertEqual(detail["plan"], session["plan"])
+            session.update(state="failed", error="Retry reading", duplicate_of="b" * 32)
+            sessions.put(session)
+            expected.update(
+                state="failed", error="Retry reading", duplicate_of="b" * 32
+            )
+            changed = client.get(queue, headers=headers)
+            self.assertEqual(changed.json(), {"sessions": [expected]})
+            session["discarded_until"] = "2099-01-01T00:00:00+00:00"
+            sessions.put(session)
+            removed = client.get(
+                queue, headers={"If-None-Match": changed.headers["etag"]}
+            )
+            self.assertEqual(removed.json(), {"sessions": []})
+            recovered = client.get(endpoint).json()["recoverable"][0]
+            self.assertEqual(recovered["plan"], session["plan"])
+
+    def test_statement_queue_retries_blocked_replan_with_unchanged_caption(self):
+        self.pending_after_choices()
+        queue = "/api/statements?view=queue-v1"
+        with self.client(worker=False) as client:
+            current = client.get(queue)
+            headers = {"If-None-Match": current.headers["etag"]}
+            statements = client.app.state.statements
+            with (
+                patch.object(statements, "needs_replan", return_value=True),
+                patch.object(statements, "replan_pending", side_effect=BlockingIOError),
+            ):
+                blocked = client.get(queue, headers=headers)
+                self.assertEqual(blocked.json(), dict(current.json(), fresh=False))
+                self.assertNotIn("etag", blocked.headers)
+            self.assertEqual(client.get(queue, headers=headers).status_code, 304)
+
     def test_pending_checklist_replans_against_a_changed_ledger_keeping_choices_that_still_fit(
         self,
     ):
@@ -592,6 +658,8 @@ class StatementTests(Fixture):
             patch.object(Statements, "remove_files") as removed,
             self.client(worker=False) as client,
         ):
+            queue = client.get("/api/statements?view=queue-v1")
+            self.assertEqual(queue.json(), {"sessions": []})
             updated = client.get("/api/statements/" + s["id"]).json()
         self.assertEqual(updated["state"], "already_filed")
         removed.assert_called_once()

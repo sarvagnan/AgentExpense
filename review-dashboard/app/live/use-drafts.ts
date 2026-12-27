@@ -4,7 +4,7 @@ import { reloadData, observeDataStatus, savedViewRevision } from "../data";
 import { api, type ApiError, type Draft, request, isRemoved, rememberRemoved } from "./api";
 import type { ReviewQueue } from "../review/weekly-api";
 import type { AgentStatus } from "./agent-status";
-import { statementsApi, type StatementSession } from "./statements-api";
+import { statementsApi, type StatementQueueItem } from "./statements-api";
 import type { LedgerCheckStatus } from "./ledger-check";
 
 const useStableMemo: typeof React.useMemo =
@@ -12,7 +12,7 @@ const useStableMemo: typeof React.useMemo =
 const payloadSignature = (value: unknown) =>
   value === undefined ? "undefined" : JSON.stringify(value);
 const INITIAL_AGENT: AgentStatus = { state: "checking", reason: null };
-export const statementNeedsAttention = (s: StatementSession) =>
+export const statementNeedsAttention = (s: StatementQueueItem) =>
   [
     "account_needed",
     "currency_mismatch",
@@ -41,7 +41,7 @@ const reviewWaiting = (review?: ReviewQueue) =>
 /** The background ledger check counts as running work: its result shows within three seconds. */
 export const pollDelay = (
   drafts: Draft[],
-  statements: StatementSession[] = [],
+  statements: StatementQueueItem[] = [],
   ledgerCheck: LedgerCheckStatus | null = null,
   review?: ReviewQueue,
 ) =>
@@ -61,7 +61,7 @@ export function useDrafts(ready = true) {
     lastReviewSig = useRef(payloadSignature(undefined));
   const [agent, setAgent] = useState<AgentStatus>(INITIAL_AGENT),
     lastAgentSig = useRef(payloadSignature(INITIAL_AGENT));
-  const [statements, setStatements] = useState<StatementSession[]>([]),
+  const [statements, setStatements] = useState<StatementQueueItem[]>([]),
     lastStatementsSig = useRef("[]");
   const [ledgerCheck, setLedgerCheck] = useState<LedgerCheckStatus | null>(null),
     latestCheck = useRef<LedgerCheckStatus | null>(null),
@@ -75,7 +75,7 @@ export function useDrafts(ready = true) {
     [error, setError] = useState("");
   const [reloadError, setReloadError] = useState("");
   const latest = useRef<Draft[]>([]),
-    latestStatements = useRef<StatementSession[]>([]),
+    latestStatements = useRef<StatementQueueItem[]>([]),
     reloaded = useRef(new Set<string>()),
     busy = useRef<{
       token: number;
@@ -132,22 +132,17 @@ export function useDrafts(ready = true) {
           if (token !== runToken.current) return;
           if (!health.ok) throw new Error("The live server is unavailable.");
           if (health.data) observeDataStatus(health.data, true, revision);
-          // Any answered check ends a run of failures, even when a newer pass supersedes this one.
-          failures.current = 0;
           clearTimeout(retry.current);
           retry.current = undefined;
           if (superseded()) continue;
-          const [{ drafts: listed, review }, status, statementList, trash, check] =
+          const [{ drafts: listed, review: weekly, fresh }, status, statementList, trash, check] =
             await Promise.all([
-              api.queue(requestController.signal).then((result) => {
-                if (token === runToken.current) stale.current = result.fresh === false;
-                return result;
-              }),
+              api.queue(requestController.signal),
               request<AgentStatus>("agent-status", {
                 signal: requestController.signal,
                 conditional: true,
               }),
-              statementsApi.list(requestController.signal),
+              statementsApi.queue(requestController.signal, latestStatements.current),
               request<{ items: unknown[]; fresh?: false }>("trash", {
                 signal: requestController.signal,
                 conditional: true,
@@ -158,12 +153,14 @@ export function useDrafts(ready = true) {
               }).catch(() => latestCheck.current ?? NO_CHECK),
             ]);
           if (token !== runToken.current) return;
+          // Health can still succeed while a list transfer keeps disconnecting.
+          failures.current = 0;
           // A write/focus refresh queued while these reads were in flight. Publish
           // only the follow-up snapshot, never the older rows or receipt facts.
           if (again.current) continue;
           if (superseded()) return;
           for (const d of listed) if (d.trashed_at) rememberRemoved(d);
-          stale.current ||= statementList.fresh === false || trash.fresh === false;
+          stale.current = fresh === false || statementList.fresh === false || trash.fresh === false;
           const next = newestFirst(listed.filter((d) => !d.trashed_at && !isRemoved(d.id)));
           const nextStatements = statementList.sessions.filter(
             (s) => !s.trashed_at && !isRemoved(s.id),
@@ -204,11 +201,11 @@ export function useDrafts(ready = true) {
             lastDraftsSig.current = draftsSig;
             setDrafts(next);
           }
-          latestReview.current = review;
-          const reviewSig = payloadSignature(review);
+          latestReview.current = weekly;
+          const reviewSig = payloadSignature(weekly);
           if (reviewSig !== lastReviewSig.current) {
             lastReviewSig.current = reviewSig;
-            setReview(review);
+            setReview(weekly);
           }
           const additions = next.filter(
             (d) => d.state === "added" && d.result?.entry_id && !reloaded.current.has(d.id),
@@ -233,7 +230,9 @@ export function useDrafts(ready = true) {
             !requestController.signal.aborted
           ) {
             const responseError = e as ApiError | null;
+            stale.current = false;
             if (responseError?.status === 503) {
+              failures.current = 0;
               setOnline((old) => (old === false ? null : old));
               setError(responseError.message);
             } else failures.current++;

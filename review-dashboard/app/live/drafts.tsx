@@ -43,7 +43,7 @@ import ReceiptReading from "./receipt-reading";
 import Correction from "./correction";
 import CurrencyForm from "./currency-form";
 import StatementDetail from "./statement-detail";
-import { statementHref, type StatementSession } from "./statements-api";
+import { statementHref, type StatementQueueItem, type StatementSession } from "./statements-api";
 import { FilePreview } from "./file-preview";
 import { StatementHandover } from "./statement-handover";
 import { LABELS, SOURCES } from "./builder";
@@ -1340,7 +1340,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
       </section>
     );
   }
-  const statementTag = (s: StatementSession): [string, string] =>
+  const statementTag = (s: StatementQueueItem): [string, string] =>
     s.state === "saved"
       ? ["Saved", "editing"]
       : s.state === "reading"
@@ -1354,7 +1354,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
               : ["wrong_file", "couldnt_read", "failed"].includes(s.state)
                 ? ["Failed", "failed"]
                 : ["Question", "question"];
-  const statementGroup = (s: StatementSession) =>
+  const statementGroup = (s: StatementQueueItem) =>
     s.state === "saved"
       ? "Saved for later"
       : ["reading", "applying", "agent_waiting"].includes(s.state)

@@ -454,7 +454,9 @@ class Statements:
         return session
 
     def purge(self):
+        """Return the surviving snapshot so a poll need not parse every file again."""
         with self.mutex:
+            retained = []
             for s in self.all():
                 completed = s["state"] in (
                     "applied",
@@ -465,10 +467,16 @@ class Statements:
                 discarded = s.get("discarded_until") and datetime.fromisoformat(
                     s["discarded_until"]
                 ) <= datetime.now(timezone.utc)
-                if s.get("trashed_at") or s.get("audit_pending"):
-                    continue
-                if s["id"] not in self.in_flight and (completed or discarded):
+                if (
+                    (completed or discarded)
+                    and s["id"] not in self.in_flight
+                    and not s.get("trashed_at")
+                    and not s.get("audit_pending")
+                ):
                     shutil.rmtree(self.folder(s["id"]))
+                else:
+                    retained.append(s)
+            return retained
 
     def create(
         self, data, original_name, upload_id=None, *, client_time=None, client_zone=None

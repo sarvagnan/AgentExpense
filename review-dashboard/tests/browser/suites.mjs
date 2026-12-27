@@ -10,6 +10,7 @@ import { runRetention } from "./retention.mjs";
 import { runViewCaptures } from "./capture.mjs";
 import { runAccountGroups, runAccountTotals } from "./account-groups.mjs";
 import { runFirstRun } from "./first-run.mjs";
+import { runStatementPoll } from "./statement-poll.mjs";
 import { runViewTiming } from "./view-timing.mjs";
 import { runVarying } from "./varying.mjs";
 import { runAgentSignIn } from "./agent-sign-in.mjs";
@@ -320,6 +321,14 @@ export async function runSuite({
         await expect(page.getByRole("dialog")).toHaveCount(0);
       };
       try {
+        if (process.env.BROWSER_FOCUS === "statement-poll") {
+          await runStatementPoll({ page, base, stage, expect, control, go, record, quiesce });
+          assert.deepEqual(errors, []);
+          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
+          await context.close();
+          await checkpoint();
+          continue;
+        }
         if (process.env.BROWSER_FOCUS === "ui-intent") {
           await runUiIntent({
             page,
@@ -3023,6 +3032,10 @@ export async function runSuite({
               resetDrafts,
             }),
           );
+          if (persona === "asha" && theme === "light" && width === 1440)
+            await timed("runStatementPoll", () =>
+              runStatementPoll({ page, base, stage, expect, control, go, record, quiesce }),
+            );
           await timed("runViewTiming", () =>
             runViewTiming({
               page,

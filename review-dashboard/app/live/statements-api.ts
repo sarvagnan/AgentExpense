@@ -141,6 +141,22 @@ export type StatementSession = {
     refresh_error?: string;
   } | null;
 };
+export type StatementQueueItem = Pick<
+  StatementSession,
+  | "id"
+  | "state"
+  | "original_name"
+  | "created_at"
+  | "error"
+  | "discarded_until"
+  | "duplicate_of"
+  | "trashed_at"
+> & {
+  statement?: Pick<
+    NonNullable<StatementSession["statement"]>,
+    "account" | "accountLabel" | "currency" | "periodEnd"
+  >;
+};
 type AppliedMatch = {
   id: string;
   description: string;
@@ -168,7 +184,33 @@ const json = (method: string, body?: unknown): RequestInit => ({
     : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
 });
 const readList = conditionalList<StatementList>("statements");
+// Older servers ignore the view. Drop their rows and plans before caching or
+// comparing the poll, including when a tab spans an upgrade or rollback.
+export function statementCaption(s: StatementQueueItem): StatementQueueItem {
+  const { id, state, original_name, created_at, error, duplicate_of, trashed_at, statement } = s;
+  if (!id || !state || typeof original_name !== "string" || !created_at)
+    throw new Error("The statement list was incomplete. Try again.");
+  const item: StatementQueueItem = { id, state, original_name, created_at, error };
+  if (duplicate_of) item.duplicate_of = duplicate_of;
+  if (trashed_at) item.trashed_at = trashed_at;
+  if (statement) {
+    const { account, accountLabel, currency, periodEnd } = statement;
+    item.statement = { account, accountLabel, currency, periodEnd };
+  }
+  return item;
+}
+const readQueue = conditionalList<{ sessions: StatementQueueItem[] }>(
+  "statements?view=queue-v1",
+  false,
+  ({ sessions }) => ({
+    sessions: sessions.filter((s) => !s.discarded_until).map(statementCaption),
+  }),
+);
 export const statementsApi = {
+  queue: async (signal?: AbortSignal, previous: StatementQueueItem[] = []) => {
+    const value = await readQueue(signal);
+    return { ...value, sessions: keepPendingItems("statements", value.sessions, previous) };
+  },
   mapping: (id: string, enabled: boolean) =>
     request<StatementSession>(`statements/${id}/mapping`, json("POST", { enabled })),
   retry: (id: string) => request<StatementSession>(`statements/${id}/retry`, json("POST")),

@@ -360,7 +360,11 @@ export async function runRetention({
   await go("queue/?session=" + savedStatement.id);
   const savedRow = page.locator(".draft-row").filter({ hasText: "Willow-saved-statement.pdf" });
   await expect(savedRow.locator(".draft-status")).toHaveText("Saved");
-  const statementPoll = await hold(page, base + "api/statements", { method: "GET", count: 2 });
+  const statementPoll = await hold(
+    page,
+    (url) => url.origin + url.pathname === base + "api/statements",
+    { method: "GET", count: 2 },
+  );
   try {
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await statementPoll.ready;
