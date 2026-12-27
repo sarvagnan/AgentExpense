@@ -27,7 +27,9 @@ use std::time::Duration;
 use agentexpense_core::commands::{Plan, Versions};
 use agentexpense_core::ledger::{ACCOUNTS, FORECAST, MANIFEST, SETTINGS, STATEMENTS, TRASH};
 use agentexpense_core::save::RawDocuments;
+use indexmap::IndexMap;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::{DOMAINS, FUEL_LOG, PRICE_BOOK, PRICE_OPTIONS, domain};
@@ -223,7 +225,7 @@ pub fn setup_status(database: &Path, uuid: &str, incarnation: &str) -> Result<(b
 
 type CommittedRead = (
     String,
-    Map<String, Value>,
+    IndexMap<String, Box<RawValue>>,
     Vec<String>,
     Vec<(String, Option<String>, String)>,
     Vec<(String, bool, Option<String>, Option<i64>)>,
@@ -236,9 +238,9 @@ pub enum Selection<'a> {
 }
 
 impl Selection<'_> {
-    fn read(self, db: &Connection) -> Result<Map<String, Value>> {
+    fn read(self, db: &Connection) -> Result<IndexMap<String, Box<RawValue>>> {
         match self {
-            Self::Documents(paths) => projection::selected(db, paths),
+            Self::Documents(paths) => projection::selected_text(db, paths),
             Self::Entry(id) => projection::edit(db, id, false),
             Self::CorrectionForm(id) => projection::edit(db, id, true),
         }
@@ -349,7 +351,7 @@ impl<H: Compatibility> Format3<H> {
     pub fn snapshot(
         &self,
         selection: Selection<'_>,
-    ) -> Result<(Versions, Map<String, Value>, i64)> {
+    ) -> Result<(Versions, IndexMap<String, Box<RawValue>>, i64)> {
         let read = self.db.unchecked_transaction()?;
         let versions = versions(&read, DOMAINS.into_iter().chain(["ledger"]))?;
         let version = data_version(&read)?;

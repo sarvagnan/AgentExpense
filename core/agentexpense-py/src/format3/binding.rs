@@ -11,6 +11,7 @@ use agentexpense_store::write::{ApplyError, WriteStore};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::{encode_python, to_python, value_error};
 
@@ -103,8 +104,11 @@ pub(crate) fn format3_committed_entry<'py>(
     let (_, documents, ..) = py
         .detach(|| committed_read(&database, Selection::Entry(entry_id), false, false, false))
         .map_err(value_error)?;
-    let entry = documents.values().next().and_then(|rows| rows.get(0));
-    to_python(py, &entry)
+    let rows: Vec<&RawValue> = match documents.values().next() {
+        Some(rows) => serde_json::from_str(rows.get()).map_err(value_error)?,
+        None => Vec::new(),
+    };
+    to_python(py, &rows.first())
 }
 
 impl Compatibility for Host {

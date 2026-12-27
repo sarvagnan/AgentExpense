@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- **Rules**, **Review**, **Queue** and saves read the ledger’s documents faster: the Rust core passes SQLite’s JSON on as checked text instead of taking it apart and writing it again.
+
 ## [0.4.3] - 2026-12-27
 
 ### Changed

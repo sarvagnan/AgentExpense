@@ -9,7 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 indexmap = { version = "=2.10.0", features = ["serde"] }
 serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "preserve_order"] }
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "preserve_order", "raw_value"] }
 sha2 = "=0.10.9"
 
 [workspace.lints.rust]
