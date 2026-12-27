@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-27
+
 ### Changed
 
 - **Accounts** groups entries once per portfolio and reuses each fund’s history when plotting all-time charts. Switching accounts reuses details from the same committed ledger revision.
@@ -29,7 +31,6 @@ that fails and keep its output.
 - Draft uploads copy validated files in chunks and protect existing attachments if a copy fails.
 - The background worker reuses the date of an unchanged dashboard between freshness checks.
 - Background statement checks skip repeated reads of unchanged checklists waiting for the owner.
-
 - CI and browser test containers use hledger 2.0.2. The strict-check tests recognize its diagnostic for unquoted commodity symbols containing digits.
 
 ### Fixed
