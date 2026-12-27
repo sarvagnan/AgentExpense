@@ -253,8 +253,9 @@ up the release's commit SHA or archive digest and change both together.
   skipped with its reason.
   The Rust jobs run the property tests with 1,024 cases per property on Linux and macOS.
 - **Rust safety** (`rust-safety.yml`) checks both Rust dependency graphs at the
-  same times as CI, daily and by hand. Daily and manual runs also
-  run Kani in a separate job alongside Miri and both fuzz targets.
+  same times as CI, daily and by hand. All but pushes also
+  run Kani in a separate job alongside Miri and both fuzz targets. Fuzzing tries new
+  inputs each time, so it can fail a pull request for an older bug.
   See [Rust checks](#rust-checks) below.
 - **Browsers and update** (`browsers.yml`), on `v*` tags, by hand (`workflow_dispatch`,
   before each release) and weekly: one `make test-update` job, and the headless browser suites with
