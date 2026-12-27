@@ -421,8 +421,9 @@ def options(root, docs, lines, target="", issue="", payment=""):
     return result
 
 
-def preview(settings, target="", issue="", payment=""):
-    inputs = snapshot_inputs(settings)
+def preview(settings, target="", issue="", payment="", *, inputs=None):
+    if inputs is None:
+        inputs = snapshot_inputs(settings)
     with read_only_pass():
         return options(settings.ledger, *inputs, target, issue, payment)
 
