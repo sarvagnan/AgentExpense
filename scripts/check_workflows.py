@@ -11,8 +11,10 @@ actionlint would catch most often, without downloading anything:
 - the project's rules: the personal-data scan uses an empty list made in the job,
   Playwright is pinned to the harness version, and nothing runs `npm audit`;
 - the trigger split (owner, 2026-11-07): `ci.yml` runs the scans and the offline suites
-  on every push and pull request, and nothing slower; `browsers.yml` runs the browser
-  matrix in Light and `make test-update` only on `v*` tags, by hand and weekly.
+  on every pull request, and nothing slower; `browsers.yml` runs the browser
+  matrix in Light and `make test-update` only on `v*` tags, by hand and weekly;
+- one run per commit (owner, 2026-12-27): pushes start `ci.yml` only on `main` and
+  release branches, because a pull request already checks every other branch.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ APPLICATION = Path(__file__).resolve().parents[1]
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.S)
 IMPORT = re.compile(r"\bfrom (\w+) import ([\w, ]+)")
 PLAYWRIGHT = "1.64.1"
+# Pushes to any other branch would repeat the run of its pull request.
+PUSHED = ["main", "release-*"]
 
 
 def load(path):
@@ -200,7 +204,7 @@ def triggers(workflow):
 
 
 def split_rules(root):
-    """Pushes and pull requests get the scans and offline suites; the slow runs wait."""
+    """Pull requests, main and releases get the scans and offline suites; slow runs wait."""
     problems = []
     folder = root / ".github/workflows"
     try:
@@ -212,7 +216,7 @@ def split_rules(root):
         return problems  # check_workflow already reports it.
     if not isinstance(ci, dict):
         return problems + [
-            "ci.yml: missing; it runs the scans and offline suites on every push and pull request"
+            "ci.yml: missing; it runs the scans and offline suites on every pull request"
         ]
     if not isinstance(browsers, dict):
         return problems + [
@@ -223,18 +227,17 @@ def split_rules(root):
         problems.append(
             f"ci.yml: must run on push and pull_request only, not {sorted(on)}"
         )
-    for event in ("push", "pull_request"):
-        if isinstance(on.get(event), dict) and set(on[event]) & {
-            "branches",
-            "branches-ignore",
-            "tags",
-            "tags-ignore",
-            "paths",
-            "paths-ignore",
-        }:
-            problems.append(
-                f"ci.yml: {event} must not be filtered; it runs on every {event.replace('_', ' ')}"
-            )
+    if "push" in on and on["push"] != {"branches": PUSHED}:
+        problems.append(f"ci.yml: push must be limited to the branches {PUSHED}")
+    if isinstance(on.get("pull_request"), dict) and set(on["pull_request"]) & {
+        "branches",
+        "branches-ignore",
+        "paths",
+        "paths-ignore",
+    }:
+        problems.append(
+            "ci.yml: pull_request must not be filtered; it runs on every pull request"
+        )
     ci_jobs = ci.get("jobs") if isinstance(ci.get("jobs"), dict) else {}
     ci_text = "\n".join(runs(job) for job in ci_jobs.values() if isinstance(job, dict))
     for needed, what in (
@@ -246,7 +249,7 @@ def split_rules(root):
         ("make test-scanner", "the scanner and tooling tests"),
     ):
         if needed not in ci_text:
-            problems.append(f"ci.yml: {what} ({needed}) must run on every push")
+            problems.append(f"ci.yml: {what} ({needed}) must run on every pull request")
     offline = [
         job
         for job in ci_jobs.values()
@@ -270,7 +273,7 @@ def split_rules(root):
     ):
         if slow in ci_text:
             problems.append(
-                f"ci.yml: {what} ({slow}) belongs in browsers.yml, not on every push"
+                f"ci.yml: {what} ({slow}) belongs in browsers.yml, not on every pull request"
             )
     on = triggers(browsers)
     if set(on) != {"push", "workflow_dispatch", "schedule"}:

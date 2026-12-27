@@ -1,11 +1,13 @@
-# On every push and pull request: the personal-data and secret scans, and the offline
-# suites for each fictional persona. The headless browsers and the update test run in
-# browsers.yml (version tags, by hand and weekly). Nothing here reads a private list,
-# signs in to an agent or runs a model.
+# On every pull request, and on pushes to main and release branches: the personal-data and
+# secret scans, and the offline suites for each fictional persona. The headless browsers
+# and the update test run in browsers.yml (version tags, by hand and weekly). Nothing here
+# reads a private list, signs in to an agent or runs a model.
 name: CI
 
 on:
   push:
+    # Any other branch is checked by its pull request, so each commit runs once.
+    branches: [main, "release-*"]
   pull_request:
 
 permissions:

@@ -2,6 +2,8 @@ name: Rust safety
 
 on:
   push:
+    # As in ci.yml.
+    branches: [main, "release-*"]
   pull_request:
   workflow_dispatch:
   schedule:
