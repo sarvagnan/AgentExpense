@@ -32,7 +32,7 @@ pub(super) fn rename(before: &Value, after: &Value) -> Result<Option<String>> {
     if !same_json(&expected, after) {
         return Ok(None);
     }
-    let manifest = Manifest::decode(after.clone())?;
+    let manifest = Manifest::decode(after)?;
     Documents::check_decimal_context(after)?;
     Ok(Some(manifest.name))
 }
@@ -48,7 +48,7 @@ pub(super) fn candidate(
     previous: Option<&Checked>,
     currencies: &[u8],
 ) -> Result<Checked> {
-    let manifest = Manifest::decode(raw[MANIFEST].as_ref().clone())?;
+    let manifest = Manifest::decode(&raw[MANIFEST])?;
     let mut extensions = Definitions::new();
     let mut tags = BTreeSet::new();
     let mut entry_definitions = Vec::new();
@@ -61,7 +61,7 @@ pub(super) fn candidate(
         let raw = files
             .get(&path)
             .ok_or_else(|| invalid(format!("Missing definition {path}")))?;
-        let def = ExtensionDefinition::decode(parse_json(std::str::from_utf8(raw)?, false)?)?;
+        let def = ExtensionDefinition::decode(&parse_json(std::str::from_utf8(raw)?, false)?)?;
         if &*def.name != name
             || def
                 .fields
@@ -81,11 +81,11 @@ pub(super) fn candidate(
     }
 
     if let Some(settings) = raw.get(SETTINGS) {
-        RecurringSettings::decode(settings.as_ref().clone())?;
+        RecurringSettings::decode(settings)?;
     }
     let trash = raw
         .get(TRASH)
-        .map(|v| Trash::decode_with(v.as_ref().clone(), &extensions))
+        .map(|v| Trash::decode_with(v, &extensions))
         .transpose()?;
 
     let previous_docs = previous.map(|old| &old.documents);
@@ -179,7 +179,7 @@ pub(super) fn audit_year(time: &str) -> Result<i64> {
     let date = time
         .get(..10)
         .ok_or_else(|| invalid("Missing audit date"))?;
-    Day::decode(Value::String(date.into()))?;
+    Day::decode(&Value::String(date.into()))?;
     Ok(date[..4].parse()?)
 }
 

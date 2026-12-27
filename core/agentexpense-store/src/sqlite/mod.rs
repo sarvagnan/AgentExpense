@@ -77,7 +77,7 @@ fn price_key(text: &str) -> Result<Option<(String, [&str; 3])>> {
         month.parse::<u8>()?,
         day.parse::<u8>()?
     );
-    Day::decode(Value::String(day.clone()))?;
+    Day::decode(&Value::String(day.clone()))?;
     Ok(Some((
         day,
         [

@@ -139,7 +139,7 @@ macro_rules! text_type {
         pub struct $name(String);
 
         impl Decode for $name {
-            fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+            fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
                 let text = String::decode(value)?;
                 require(($check)(&text), $reason)?;
                 Ok(Self(text))
@@ -251,7 +251,7 @@ macro_rules! decimal_text {
         }
 
         impl Decode for $name {
-            fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+            fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
                 let text = String::decode(value)?;
                 let value = Decimal::parse(&text).ok_or_else(|| FieldError::new($reason))?;
                 require(($check)(&text, &value), $reason)?;
@@ -293,7 +293,7 @@ decimal_text!(
 pub struct Whole(JsonNumber);
 
 impl Decode for Whole {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         let number = JsonNumber::decode(value)?;
         require(
             !number.as_str().starts_with('-'),
@@ -308,7 +308,7 @@ impl Decode for Whole {
 pub struct Positive(Whole);
 
 impl Decode for Positive {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         let number = Whole::decode(value)?;
         require(
             number.0.as_str() != "0",
@@ -335,7 +335,7 @@ impl Positive {
 pub struct AnchorDay(pub u32);
 
 impl Decode for AnchorDay {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         JsonNumber::decode(value)?
             .as_u64()
             .filter(|n| (1..=31).contains(n))

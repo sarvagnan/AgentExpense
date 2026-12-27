@@ -31,7 +31,7 @@ pub fn load_with_documents(
 ) -> Result<(Snapshot, serde_json::Map<String, Value>), DocumentError> {
     let mut documents = serde_json::Map::new();
     let snapshot = load_inner(root, application, |path, value| {
-        documents.insert(path.to_owned(), value.clone());
+        documents.insert(path.to_owned(), value);
     })?;
     Ok((snapshot, documents))
 }
@@ -39,7 +39,7 @@ pub fn load_with_documents(
 fn load_inner(
     root: &Path,
     application: &Path,
-    keep: impl FnMut(&str, &Value),
+    keep: impl FnMut(&str, Value),
 ) -> Result<Snapshot, DocumentError> {
     read_ledger(root, application, keep).map(Snapshot::new)
 }
@@ -52,7 +52,7 @@ pub fn load_ledger(root: &Path, application: &Path) -> Result<Ledger, DocumentEr
 fn read_ledger(
     root: &Path,
     application: &Path,
-    mut keep: impl FnMut(&str, &Value),
+    mut keep: impl FnMut(&str, Value),
 ) -> Result<Ledger, DocumentError> {
     if !root.join(MANIFEST).exists() {
         return Err(DocumentError::new(
@@ -60,7 +60,7 @@ fn read_ledger(
             FieldError::new("This ledger uses format 0. Convert it with AgentExpense 0.3.17 first (docs/VERSIONS.md).").at("format"),
         ));
     }
-    let manifest: Manifest = typed(MANIFEST, read(root, MANIFEST)?, &Definitions::new())?;
+    let manifest: Manifest = typed(MANIFEST, &read(root, MANIFEST)?, &Definitions::new())?;
     let extensions = load_extensions(root, application, &manifest)?;
 
     let accounts = read(root, ACCOUNTS)?;
@@ -75,42 +75,41 @@ fn read_ledger(
     let trash = optional(root, TRASH)?;
 
     extension_names(&years, trash.as_ref(), &extensions)?;
-    keep(ACCOUNTS, &accounts);
-    for (path, value) in &years {
-        keep(path, value);
-    }
-    keep(FORECAST, &forecast);
-    keep(STATEMENTS, &statements);
-    if let Some(value) = &settings {
-        keep(SETTINGS, value);
-    }
-    if let Some(value) = &trash {
-        keep(TRASH, value);
-    }
-    let accounts = typed(ACCOUNTS, accounts, &extensions)?;
-    let years = years
-        .into_iter()
-        .map(|(path, value)| {
-            let entries = typed(&path, value, &extensions)?;
-            Ok((path, entries))
-        })
-        .collect::<Result<_, DocumentError>>()?;
     let ledger = Ledger {
         manifest,
-        accounts,
-        years,
-        forecast: typed(FORECAST, forecast, &extensions)?,
-        statements: typed(STATEMENTS, statements, &extensions)?,
+        accounts: typed(ACCOUNTS, &accounts, &extensions)?,
+        years: years
+            .iter()
+            .map(|(path, value)| Ok((path.clone(), typed(path, value, &extensions)?)))
+            .collect::<Result<_, DocumentError>>()?,
+        forecast: typed(FORECAST, &forecast, &extensions)?,
+        statements: typed(STATEMENTS, &statements, &extensions)?,
         settings: settings
+            .as_ref()
             .map(|v| typed(SETTINGS, v, &extensions))
             .transpose()?,
-        trash: trash.map(|v| typed(TRASH, v, &extensions)).transpose()?,
+        trash: trash
+            .as_ref()
+            .map(|v| typed(TRASH, v, &extensions))
+            .transpose()?,
         extensions,
     };
+    keep(ACCOUNTS, accounts);
+    for (path, value) in years {
+        keep(&path, value);
+    }
+    keep(FORECAST, forecast);
+    keep(STATEMENTS, statements);
+    if let Some(value) = settings {
+        keep(SETTINGS, value);
+    }
+    if let Some(value) = trash {
+        keep(TRASH, value);
+    }
     let currency_path = "schema/currencies.json";
     let codes: Vec<String> = typed(
         currency_path,
-        read(application, currency_path)?,
+        &read(application, currency_path)?,
         &Definitions::new(),
     )?;
     ledger.validate(&codes)?;
@@ -184,7 +183,7 @@ fn load_extensions(
         let input = fs::read_to_string(source).map_err(|e| io_error(&path, e))?;
         // Definitions use Pydantic's JSON parser, which takes the last value for duplicate keys.
         let value = parse_json(&input, false).map_err(|e| DocumentError::new(&path, e))?;
-        let definition: ExtensionDefinition = typed(&path, value, &definitions)?;
+        let definition: ExtensionDefinition = typed(&path, &value, &definitions)?;
         if &*definition.name != name {
             return Err(DocumentError::new(
                 path,
@@ -306,7 +305,7 @@ fn read(root: &Path, path: &str) -> Result<Value, DocumentError> {
 
 fn typed<T: Decode>(
     path: &str,
-    value: Value,
+    value: &Value,
     definitions: &Definitions,
 ) -> Result<T, DocumentError> {
     T::decode_with(value, definitions).map_err(|error| DocumentError::new(path, error))
