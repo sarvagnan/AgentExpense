@@ -559,10 +559,9 @@ class CommittedReadTests(Fixture):
         history.times[active[3]["id"]] = eligible.isoformat()
         docs = {self.ledger / "data/expenses/2026.json": active}
         before = limits({})
-        with patch(
-            "retention_service.coverage",
-            side_effect=lambda _, root, row: row == active[4],
-        ) as coverage:
+        with patch("retention_service._preview_coverage") as index:
+            covered = index.return_value
+            covered.side_effect = lambda row: row == active[4]
             report = retention.preview(
                 dict(before, delete_days=14),
                 documents=docs,
@@ -571,8 +570,9 @@ class CommittedReadTests(Fixture):
                 history=history,
             )
         self.assertEqual(lines.passes, 1)
+        index.assert_called_once_with(docs, self.ledger, active)
         self.assertEqual(
-            [call.args[2]["id"] for call in coverage.call_args_list],
+            [call.args[0]["id"] for call in covered.call_args_list],
             [row["id"] for row in (active[0], active[3], active[4])],
         )
         self.assertEqual(
