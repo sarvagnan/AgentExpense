@@ -377,6 +377,7 @@ source citations, signed bank summaries, overlap and start-date rules.
 | Method/path | Purpose |
 | --- | --- |
 | GET `api/statements` | Sessions, filed summaries, declared accounts and reader descriptions |
+| GET `api/statements?view=queue-v1` | Active session IDs, status, filename, creation time, error, duplicate and Trash markers, and statement captions for Queue and Add |
 | POST `api/statements` | Multipart `file` (configured PDF/CSV/XLSX/XLS or personal format, at most 25 MiB), `client_time`, `client_zone` |
 | GET `api/statements/filed/{end}` | Stored summary and reconciliation rows |
 | GET `api/statements/{id}` | Durable state, checks, checklist and result |
@@ -389,6 +390,11 @@ source citations, signed bank summaries, overlap and start-date rules.
 | DELETE `api/statements/{id}` | Discard/cancel reading, 204; recovery for 24 hours |
 | POST `api/statements/{id}/restore` | Restore a discarded session |
 | POST `api/drafts/{id}/statements` | Hand recognised evidence over; soft discard draft |
+
+The global poll requests `view=queue-v1` and uses only `sessions`. Older servers
+ignore the parameter, and unknown views return the full list. Each view has
+its own ETag. A checklist edit can leave the Queue ETag unchanged. Setup,
+statement details and recovery continue to request the full list.
 
 Passwords are used only to decrypt the PDF in memory. The readable copy stays in
 `drafts/statements/{id}/read.pdf` until apply or the discarded session’s recovery expires. Passwords are absent
@@ -773,8 +779,9 @@ Continue. Internal completed intake containers are omitted from draft lists and
 expire after 24 hours. Retries return the retained intake receipt.
 
 Add remembers up to three result IDs in guarded, ledger-specific session storage.
-It fetches those records explicitly, including applied statements omitted by normal
-queues. Result rows use the records' actual states. Just added opens the entry
+It uses the live caption for active statements and fetches the other records
+explicitly, including applied statements omitted by normal queues. Result rows
+use the records' actual states. Just added opens the entry
 inspector over Add; completed expenses appear in Explorer, rather than Queue.
 
 ### Statement-confirmed balances (6f A)
@@ -1045,10 +1052,10 @@ bill and statement Apply responses until their authoritative committed result.
 Answer/form validation errors use practical field instructions; a non-positive
 cost explains how to represent a refund. See [verified saves](../../docs/SAVES.md).
 
-`GET /api/settings` reads committed ledger name, default `currency` and
-`commit_id` under the ledger lock. With `?account=<exact account>` it also
-returns `account` and `account_currency`. An uncommitted working copy returns
-409; the read creates no commit. The browser uses this to confirm a matching
+`GET /api/settings` reads the ledger name, default `currency` and `commit_id`
+from one committed SQLite snapshot. With `?account=<exact account>` it also
+returns `account` and `account_currency` from that snapshot. An unknown account
+or one without a currency returns 409. The browser uses this read to confirm a
 metadata write after a lost response before deciding whether to submit again.
 
 Words-only `/api/add/interpret` reads accounts and manifest independently from

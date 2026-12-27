@@ -793,8 +793,14 @@ export default function StatementDetail({
       changed();
       void refresh();
     };
+    const restored = (event: Event) =>
+      setDiscarded((old) => (old === (event as CustomEvent<string>).detail ? "" : old));
+    window.addEventListener("item-restored", restored);
     window.addEventListener("direct-write-saved", complete);
-    return () => window.removeEventListener("direct-write-saved", complete);
+    return () => {
+      window.removeEventListener("item-restored", restored);
+      window.removeEventListener("direct-write-saved", complete);
+    };
   }, [changed, refresh, setError, setId]);
   useEffect(() => {
     active.current = true;

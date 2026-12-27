@@ -65,7 +65,8 @@ const exports = {};
 class ApiError extends Error {
   status = 503;
 }
-let statementsError = null;
+let statementsError = null,
+  statementsFresh;
 vm.runInNewContext(source, {
   exports,
   window,
@@ -91,9 +92,9 @@ vm.runInNewContext(source, {
         : name === "./statements-api"
           ? {
               statementsApi: {
-                list: async () => {
+                queue: async () => {
                   if (statementsError) throw statementsError;
-                  return { sessions: statements };
+                  return { sessions: statements, fresh: statementsFresh };
                 },
               },
             }
@@ -167,6 +168,14 @@ records = [];
 fire();
 await settle();
 assert.equal(delay(), 30000, "A fresh reply restores the idle interval");
+statementsFresh = false;
+fire();
+await settle();
+assert.equal(delay(), 400, "A stale statement snapshot schedules a quick retry");
+statementsFresh = undefined;
+fire();
+await settle();
+assert.equal(delay(), 30000);
 records = [draft("queued")];
 window.dispatchEvent(new Event("drafts-changed"));
 await settle();
@@ -321,12 +330,15 @@ assert.equal(delay(), 30000);
 let releaseOld, releaseNew;
 listWait = [new Promise((r) => (releaseOld = r)), new Promise((r) => (releaseNew = r))];
 review = { revision: "old", items: [{ id: "obsolete" }], needs_you: 1 };
+statements = [{ id: "late", state: "review" }];
 const pending = current.refresh();
 await settle();
 review = { revision: "fresh", items: [], needs_you: 0 };
+statements = [];
 void current.refresh();
 releaseOld([{ ...draft("question"), id: "obsolete" }]);
 await settle();
+assert.equal(current.statements.length, 0, "A superseded statement cannot reappear");
 assert.equal(current.attention, 0, "A superseded review revision cannot restore an old badge");
 assert.equal(
   current.drafts.some((d) => d.id === "obsolete"),

@@ -56,6 +56,49 @@ class FirstRun(Fixture):
         dump(self.ledger / "data/accounts.json", {"commodities": [], "accounts": {}})
         self.checkpoint("Fresh fictional ledger")
 
+    def test_status_recovers_a_committed_account_after_a_lost_response(self):
+        from first_run import add_account
+        from format3_store import Compatibility
+
+        with self.client(worker=False) as client:
+            pending = []
+
+            def observe(point):
+                if point == "receipt":  # Rows and receipt written, still uncommitted.
+                    pending.append(client.get("/api/setup").json())
+
+            def disconnect(result, revision):
+                raise SystemExit("response lost")
+
+            with (
+                patch.object(
+                    Compatibility, "fault", staticmethod(observe), create=True
+                ),
+                patch("format3_server.after_commit", return_value=disconnect),
+                self.assertRaisesRegex(SystemExit, "response lost"),
+            ):
+                add_account(self.settings, "bank", "Willow", "USD")
+            self.assertEqual(pending, [dict(fresh=True, accounts=[])])
+            with patch("format3_server.pinned_export", side_effect=AssertionError):
+                self.assertEqual(
+                    client.get("/api/setup").json(),
+                    dict(fresh=True, accounts=["Assets:Bank:Willow"]),
+                )
+
+    def test_status_respects_restore_fence(self):
+        from ledger_manifest import RESTORE_PENDING
+
+        with self.client(worker=False) as client:
+            self.assertTrue(client.app.state.data_refresh.wait_idle(30))
+            pending = self.ledger / ".format3/pending"
+            pending.touch()
+            try:
+                response = client.get("/api/setup")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json(), dict(detail=RESTORE_PENDING))
+            finally:
+                pending.unlink()
+
     def test_about_and_opening_balances_are_two_verified_commits(self):
         with self.client(worker=False) as client:
             self.assertEqual(
@@ -143,7 +186,17 @@ class FirstRun(Fixture):
             self.assertEqual(len(change["entries"]), 5)
             self.assertTrue(all(e["action"] == "added" for e in change["entries"]))
             # Setup is over once entries exist: every first-run write refuses.
-            self.assertEqual(client.get("/api/setup").json()["fresh"], False)
+            self.assertEqual(
+                client.get("/api/setup").json(),
+                dict(
+                    fresh=False,
+                    accounts=[
+                        name
+                        for name, meta in declared["accounts"].items()
+                        if meta.get("kind")
+                    ],
+                ),
+            )
             for path, body in [
                 ("about", dict(name="Other", currency="USD")),
                 ("opening", dict(start=today, accounts=rows[:1])),

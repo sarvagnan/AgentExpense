@@ -223,18 +223,24 @@ direction, citation, optional reference/balance, and `disposition`:
 
 Overlap compares the same account, date, numeric amount, direction and exact
 printed description, plus reference/running balance whenever present. Physical
-CSV/workbook row numbers never prove cross-file identity. Ambiguous overlap is
-retained for the person, not silently skipped or booked twice. Matching reserves
-verified references and membership first. For both card and balance-style
-statements, an entry with the same account, currency and signed amount settles
-automatically when the dates make it clear: within two days, with every other
-candidate and every other row that could use it at least three days farther
-away. Close rows and entries pair up when exactly one pairing has the smallest
-total day difference (date order breaks a tie). A match only in the original
-currency converts to the billed amount under the same date rule. Printed
-descriptions help rank candidates after date distance. When the dates do not
-decide, the checklist asks whether the entries are the same or separate. Rows without a
-candidate use the existing classification rules or ask for an account.
+CSV/workbook row numbers and balances alone cannot establish cross-file
+identity. An automatic overlap requires a matching, unique printed reference.
+Ambiguous overlaps stay in Review without booking a second movement. Matching
+reserves verified references and membership first. Reused or distant references
+require review. A new bank row can reuse a category only when earlier confirmed
+entries with that name and direction agree on one simple allocation.
+
+For both card and balance-style statements, an entry with the same account,
+currency and signed amount can match within two days when every other candidate
+and every other row that could use it is at least three days farther away.
+Close groups pair only where the assignment is unique across all minimum-distance
+pairings. An original-currency match can convert to the billed amount under
+the same rules. Conflicting references or original amounts and currencies
+block automatic matching. The normalized merchant must match the full
+description (optionally followed by “payment”) or an explicit statement
+merchant note. Candidates remain available for the
+owner to decide. See [card matching](../scripts/statements/README.md) for
+refunds and historical allocations.
 Uncertain matches can be applied pending with `imported-after-start` when
 applicable or the existing duplicate reasons.
 

@@ -39,8 +39,8 @@ verify_download uv.tar.gz "$BOX_UV_SHA256"
 tar -xzf uv.tar.gz
 install uv-x86_64-unknown-linux-gnu/uv /usr/local/bin/uv
 curl --fail --location --retry 3 -o hledger.tar.gz \
-  "https://github.com/simonmichael/hledger/releases/download/${BOX_HLEDGER}/hledger-linux-x64.tar.gz"
-printf '%s  hledger.tar.gz\n' f76a2e4088e162b7658e43077502569d5a6fdacd219b19bfb9aab6588b69643a | sha256sum --check --strict
+  "https://github.com/hledgerorg/hledger/releases/download/${BOX_HLEDGER}/hledger-linux-x64.tar.gz"
+printf '%s  hledger.tar.gz\n' 86760358210eee46e083fcd195d55ddbeea050cc3a351da84f27fa2b1abedb30 | sha256sum --check --strict
 mkdir hledger
 tar -xzf hledger.tar.gz -C hledger
 find hledger -name '*.tar' -exec tar -xf '{}' -C hledger \;

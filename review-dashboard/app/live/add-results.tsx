@@ -5,7 +5,13 @@ import { announce, money, useQueryState, Icon } from "../ui";
 import { plainReason } from "../first-run-state";
 import { ruleHref } from "../entry-links";
 import { api, type Draft, isRemoved } from "./api";
-import { statementsApi, statementHref, filedHref, type StatementSession } from "./statements-api";
+import {
+  statementsApi,
+  statementCaption,
+  statementHref,
+  filedHref,
+  type StatementQueueItem,
+} from "./statements-api";
 import { readVisit, forgetResult, type VisitResult } from "./add-visit";
 import { RuleSaved } from "./rule-saved";
 import ReceiptReading from "./receipt-reading";
@@ -26,7 +32,8 @@ export function draftStatus(d: Draft) {
           ? "Failed"
           : "Working";
 }
-export function statementStatus(s: StatementSession) {
+export function statementStatus(s: StatementQueueItem) {
+  if (s.state === "saved") return "Saved";
   return s.state === "applied"
     ? "Applied"
     : ["found", "review"].includes(s.state)
@@ -45,11 +52,18 @@ export function statementStatus(s: StatementSession) {
 }
 export function useAddResults(live: LiveDrafts) {
   const [ids, setIds] = useState(readVisit),
-    [saved, setSaved] = useState<Record<string, Draft | StatementSession>>({});
+    [saved, setSaved] = useState<Record<string, Draft | StatementQueueItem>>({});
   const statuses = useRef<Record<string, string>>({}),
     initialIds = useRef(new Set(ids.map((x) => x.id)));
   useEffect(() => {
-    const update = () => setIds(readVisit());
+    const update = () => {
+      const visit = readVisit();
+      const keep = new Set(visit.map((item) => item.id));
+      setSaved((old) => Object.fromEntries(Object.entries(old).filter(([id]) => keep.has(id))));
+      for (const id of Object.keys(statuses.current))
+        if (!keep.has(id)) delete statuses.current[id];
+      setIds(visit);
+    };
     const acknowledge = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; result?: Draft }>).detail,
         draft = detail?.result;
@@ -67,36 +81,50 @@ export function useAddResults(live: LiveDrafts) {
     };
   }, []);
   useEffect(() => {
-    let alive = true;
-    const visible = ids.filter(
-      (item) => !isRemoved(item.id) && !live.drafts.some((d) => d.id === item.id && d.trashed_at),
-    );
-    void Promise.all(
-      visible.map(async (item) => {
-        try {
-          return [
-            item.id,
-            item.type === "draft" ? await api.get(item.id) : await statementsApi.get(item.id),
-          ] as const;
-        } catch {
-          return null;
-        }
-      }),
-    ).then((rows) => {
-      if (alive)
-        setSaved((old) => ({
-          ...old,
-          ...Object.fromEntries(
-            rows
-              .filter((row) => row !== null)
-              .filter(([id, value]) => !hasPaymentReceipt(old[id]) || value.state === "added"),
-          ),
-        }));
-    });
-    return () => {
-      alive = false;
+    if (live.online === false) return;
+    // A session leaving Queue needs a final detail read. Its next poll can
+    // be a 304 with identical references, so retry only the failed lookup.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const retry = new Set<VisitResult>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const retryFailed = () => {
+      if (document.hidden || signal.aborted) return;
+      for (const item of retry) {
+        retry.delete(item);
+        void read(item, false);
+      }
     };
-  }, [ids, live.drafts, live.statements]);
+    async function read(item: VisitResult, automatic: boolean) {
+      const { id } = item;
+      if (isRemoved(id) || live.drafts.some((d) => d.id === id && d.trashed_at)) return;
+      try {
+        const value =
+          item.type === "draft"
+            ? await api.get(id, signal)
+            : (live.statements.find((s) => s.id === id) ??
+              statementCaption(await statementsApi.get(id, signal)));
+        if (signal.aborted) return;
+        setSaved((old) =>
+          hasPaymentReceipt(old[id]) && value.state !== "added" ? old : { ...old, [id]: value },
+        );
+      } catch (error) {
+        if (signal.aborted || (error as { status?: number })?.status === 404) return;
+        retry.add(item);
+        if (automatic) {
+          clearTimeout(timer);
+          timer = setTimeout(retryFailed, 2000);
+        }
+      }
+    }
+    for (const item of ids) void read(item, true);
+    window.addEventListener("focus", retryFailed);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      window.removeEventListener("focus", retryFailed);
+    };
+  }, [ids, live.drafts, live.statements, live.online]);
   const rows = useMemo(
     () =>
       ids
@@ -114,7 +142,9 @@ export function useAddResults(live: LiveDrafts) {
                 : listed || found,
           };
         })
-        .filter((item): item is VisitResult & { value: Draft | StatementSession } => !!item.value),
+        .filter(
+          (item): item is VisitResult & { value: Draft | StatementQueueItem } => !!item.value,
+        ),
     [ids, saved, live.drafts, live.statements],
   );
   useEffect(() => {
@@ -122,7 +152,7 @@ export function useAddResults(live: LiveDrafts) {
       const status =
         row.type === "draft"
           ? draftStatus(row.value as Draft)
-          : statementStatus(row.value as StatementSession);
+          : statementStatus(row.value as StatementQueueItem);
       const old = statuses.current[row.id];
       if (
         (old && old !== status) ||
@@ -131,7 +161,7 @@ export function useAddResults(live: LiveDrafts) {
           ["Added", "Applied", "Needs an answer", "Needs decisions"].includes(status))
       )
         announce(
-          `${status}: ${row.type === "draft" ? (row.value as Draft).result?.description || (row.value as Draft).text : (row.value as StatementSession).original_name}`,
+          `${status}: ${row.type === "draft" ? (row.value as Draft).result?.description || (row.value as Draft).text : (row.value as StatementQueueItem).original_name}`,
         );
       statuses.current[row.id] = status;
     }
@@ -157,7 +187,7 @@ export function useAddResults(live: LiveDrafts) {
     [rows, removed, stale, transactions],
   );
 }
-const hasPaymentReceipt = (value: Draft | StatementSession | undefined) =>
+const hasPaymentReceipt = (value: Draft | StatementQueueItem | undefined) =>
   value?.state === "added" && (!!value.result?.usual_payment || value.result?.outcome === "bill");
 export const AddResults = memo(function AddResults({
   live,
@@ -212,7 +242,7 @@ const statusKind = (status: string) =>
     ? "done"
     : ["Needs an answer", "Needs decisions", "Failed"].includes(status)
       ? "attention"
-      : status === "Not an expense"
+      : status === "Not an expense" || status === "Saved"
         ? "quiet"
         : "working";
 function Summary({ title, status }: { title: string; status: string }) {
@@ -231,13 +261,13 @@ function ResultRow({
 }: {
   onOpen: (id: string) => void;
   type: VisitResult["type"];
-  value: Draft | StatementSession;
+  value: Draft | StatementQueueItem;
   live: LiveDrafts;
 }) {
   const [more, setMore] = useState(false),
     [error, setError] = useState("");
   if (type === "statement") {
-    const s = value as StatementSession,
+    const s = value as StatementQueueItem,
       status = statementStatus(s),
       [reason, detail] = plainReason(s.error || "");
     const href =

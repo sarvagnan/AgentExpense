@@ -17,6 +17,52 @@ export function reviewEvidenceLabel({ path, href }: Evidence) {
   return page ? `${label}, page ${page}` : label;
 }
 
+type EvidenceProbe = {
+  controller: AbortController;
+  listeners: Set<(missing: boolean) => void>;
+};
+// Several decisions can cite different pages of one statement. Share only pending HEADs.
+const pendingProbes = new Map<string, EvidenceProbe>();
+
+async function checkEvidence(url: URL, probe: EvidenceProbe) {
+  const response = await fetch(url, {
+    method: "HEAD",
+    credentials: "same-origin",
+    cache: "no-store",
+    signal: probe.controller.signal,
+  }).catch(() => undefined); // An interrupted check does not mean the file is missing.
+  if (pendingProbes.get(url.href) !== probe) return;
+  pendingProbes.delete(url.href);
+  if (response) {
+    const missing =
+      response.headers.get("X-Evidence-Available") === "no" ||
+      [403, 404, 410].includes(response.status);
+    for (const notify of probe.listeners) notify(missing);
+  }
+  probe.listeners.clear();
+}
+
+function watchEvidence(href: string, notify: (missing: boolean) => void) {
+  const url = new URL(href, location.href);
+  url.hash = "";
+  url.searchParams.set("availability", "1");
+  const key = url.href;
+  let probe = pendingProbes.get(key);
+  if (!probe) {
+    probe = { controller: new AbortController(), listeners: new Set() };
+    pendingProbes.set(key, probe);
+    void checkEvidence(url, probe);
+  }
+  probe.listeners.add(notify);
+  return () => {
+    probe.listeners.delete(notify);
+    if (!probe.listeners.size && pendingProbes.get(key) === probe) {
+      pendingProbes.delete(key);
+      probe.controller.abort();
+    }
+  };
+}
+
 type SheetPreview = {
   total: number;
   sheets: { name: string; rows: string[][]; total: number; columns: number }[];
@@ -27,20 +73,7 @@ function EvidenceLink({ href, path, children }: Evidence & { children: React.Rea
   const spreadsheet = /\.(xlsx?|csv)$/i.test(path);
   useEffect(() => {
     if (!href) return;
-    const c = new AbortController();
-    const url = new URL(href, location.href);
-    url.searchParams.set("availability", "1");
-    void fetch(url, { method: "HEAD", signal: c.signal })
-      .then((r) => {
-        if (!c.signal.aborted)
-          setMissing(
-            r.headers.get("X-Evidence-Available") === "no" || [403, 404, 410].includes(r.status),
-          );
-      })
-      .catch(() => {
-        /* A network interruption does not mean the file is missing. */
-      });
-    return () => c.abort();
+    return watchEvidence(href, setMissing);
   }, [href]);
   if (!href || missing) return <>{children} · Evidence unavailable</>;
   if (!spreadsheet) return <a href={href}>{children}</a>;

@@ -22,7 +22,13 @@ from ledger_lock import (
 )
 from ledger_manifest import read_manifest
 from read_cache import committed_inputs
-from replacements import entry_hash, safe_evidence, statement_locked
+from replacements import (
+    claimed_by_statement,
+    entry_hash,
+    safe_evidence,
+    statement_entry_ids,
+    statement_locked,
+)
 from rules_service import (
     chosen_links,
     combined_payments,
@@ -67,10 +73,7 @@ def history_from_origins(origins):
     return history
 
 
-def coverage(documents, root, entry, *, restoring=False):
-    accounts = documents[root / "data/accounts.json"]["accounts"]
-    if statement_locked(documents, root, entry):
-        return "This entry is included in a filed statement."
+def _paying_accounts(entry, accounts):
     payers = {
         p["account"]
         for p in entry["postings"]
@@ -84,11 +87,24 @@ def coverage(documents, root, entry, *, restoring=False):
             for p in entry["postings"]
             if accounts.get(p["account"], {}).get("kind") in ("bank", "card")
         }
+    return payers
+
+
+def _is_bank_assertion(posting, accounts):
+    return (
+        bool(posting["assert"])
+        and accounts.get(posting["account"], {}).get("kind") == "bank"
+    )
+
+
+def coverage(documents, root, entry, *, restoring=False):
+    accounts = documents[root / "data/accounts.json"]["accounts"]
+    if statement_locked(documents, root, entry):
+        return "This entry is included in a filed statement."
+    payers = _paying_accounts(entry, accounts)
     for row in entries(documents):
         if row["date"] >= entry["date"] and any(
-            p["account"] in payers
-            and accounts.get(p["account"], {}).get("kind") == "bank"
-            and p["assert"]
+            p["account"] in payers and _is_bank_assertion(p, accounts)
             for p in row["postings"]
         ):
             return (
@@ -112,6 +128,27 @@ def coverage(documents, root, entry, *, restoring=False):
             if start <= entry["date"] <= s["end"]:
                 return "A statement filed since removal covers this date without this entry."
     return None
+
+
+def _preview_coverage(documents, root, rows):
+    """Index Delete coverage for this preview only. Saves recheck with coverage()."""
+    accounts = documents[root / "data/accounts.json"]["accounts"]
+    claimed = set(statement_entry_ids(documents, root))
+
+    # entries() is chronological. Even an ineligible row can cover earlier payments.
+    bank_through = {}
+    for row in rows:
+        for posting in row["postings"]:
+            if _is_bank_assertion(posting, accounts):
+                bank_through[posting["account"]] = row["date"]
+
+    def covered(entry):
+        return claimed_by_statement(entry, claimed) or any(
+            bank_through.get(account, "") >= entry["date"]
+            for account in _paying_accounts(entry, accounts)
+        )
+
+    return covered
 
 
 def file_plan(documents, root, entry, reserved=(), *, evidence_root=None):
@@ -355,7 +392,9 @@ class Retention:
                     additions.setdefault(line["entry_id"], line["time"])
             oldest = now - timedelta(days=values["delete_days"])
             newest = now - timedelta(days=before["delete_days"])
-            for e in entries(docs):
+            rows = entries(docs)
+            covered = _preview_coverage(docs, root, rows)
+            for e in rows:
                 identity = e["id"]
                 if identity in history.initial:
                     continue
@@ -363,7 +402,7 @@ class Retention:
                 if (
                     added
                     and oldest < datetime.fromisoformat(added) <= newest
-                    and not coverage(docs, root, e)
+                    and not covered(e)
                 ):
                     reopened.append(dict(id=identity, description=e["description"]))
         return dict(

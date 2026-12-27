@@ -976,3 +976,109 @@ test("Overlapping attachment removals serialize per draft and keep both files re
     h.close();
   }
 });
+
+test("Add uses a live statement caption and fetches the filed result when it leaves Queue", async () => {
+  const summary = {
+    id,
+    state: "review",
+    created_at: "2026-01-28",
+    original_name: "fictional.pdf",
+    statement: { accountLabel: "Card", currency: "INR", account: "Main", periodEnd: "2026-01-28" },
+  };
+  const live = { drafts: [], statements: [summary], online: true };
+  let gets = 0;
+  const resultsFile = "../app/live/add-results.tsx";
+  const h = hookHarness(resultsFile, {
+    ...stubImports(resultsFile),
+    "react/jsx-runtime": {},
+    "../data": { dashboard: { transactions: [] } },
+    "../ui": { announce() {} },
+    "./api": { isRemoved: () => false },
+    "./statements-api": {
+      statementCaption: (session) => session,
+      statementsApi: {
+        get: async () => {
+          gets++;
+          if (gets === 1) throw new Error("Disconnected");
+          return { ...summary, state: "applied" };
+        },
+      },
+    },
+    "./add-visit": { readVisit: () => [{ id, type: "statement" }] },
+  });
+  try {
+    const render = () => h.render((m) => m.useAddResults(live));
+    render();
+    await h.settle();
+    assert.equal(gets, 0);
+    assert.equal(h.current[0].value.statement.accountLabel, "Card");
+    live.statements = [];
+    render();
+    await h.settle();
+    live.online = false;
+    render();
+    await h.settle();
+    assert.equal(gets, 1);
+    assert.equal(h.current[0].value.state, "review");
+    live.online = true;
+    render();
+    await h.settle();
+    assert.equal(gets, 2);
+    assert.equal(h.current[0].value.state, "applied");
+  } finally {
+    h.close();
+  }
+});
+
+test("Add retries only failed details once on unchanged polls, then on focus, and cancels stale reads", async () => {
+  const resultsFile = "../app/live/add-results.tsx";
+  const held = deferred(),
+    gets = [];
+  const live = { drafts: [], statements: [], online: true };
+  const other = "b".repeat(32);
+  const h = hookHarness(resultsFile, {
+    ...stubImports(resultsFile),
+    "react/jsx-runtime": {},
+    "../data": { dashboard: { transactions: [] } },
+    "../ui": { announce() {} },
+    "./api": { isRemoved: () => false },
+    "./statements-api": {
+      statementCaption: (session) => session,
+      statementsApi: {
+        get: async (key, signal) => {
+          gets.push({ key, signal });
+          if (key === other) return { id: other, state: "applied" };
+          if (gets.length <= 3) throw new Error("Lost detail");
+          return held.promise;
+        },
+      },
+    },
+    "./add-visit": { readVisit: () => [id, other].map((key) => ({ id: key, type: "statement" })) },
+  });
+  try {
+    h.render((m) => m.useAddResults(live));
+    await h.settle();
+    await h.advance(1999);
+    assert.equal(gets.length, 2);
+    await h.advance(60000);
+    assert.deepEqual(
+      gets.map((x) => x.key),
+      [id, other, id],
+    );
+    h.events.dispatchEvent(new Event("focus"));
+    await h.settle();
+    assert.equal(gets.length, 4);
+    live.statements = [{ id, state: "saved" }];
+    h.render();
+    await h.settle();
+    assert.ok(gets[3].signal.aborted);
+    held.resolve({ id, state: "locked", trashed_at: "yesterday" });
+    await h.settle();
+    assert.equal(h.exports.statementStatus(h.current[0].value), "Saved");
+    assert.equal(h.current[1].value.state, "applied");
+    await h.advance(60000);
+    assert.equal(gets.length, 5);
+  } finally {
+    h.close();
+  }
+});

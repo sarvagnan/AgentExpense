@@ -36,7 +36,12 @@ from statement_pdf import (
     printed_currency,
     account_currency,
 )
-from statement_rules import MATCH_RULE_VERSION, plan, saved_choices
+from statement_rules import (
+    MATCH_RULE_VERSION,
+    plan,
+    saved_choices,
+    review_dependent_refund,
+)
 from statement_commands import matched_id
 from first_run import is_fresh
 from reconcile_statement import select_account, reconciliation_path
@@ -53,6 +58,35 @@ from ledger_manifest import read_manifest
 
 # What a checklist reads; audit-only saves and prices leave it current.
 CHECKLIST_DOMAINS = ("accounts", "entries", "rules", "statements")
+MAX_IDLE_CHECKLISTS = 128
+
+
+def _session_stamp(path):
+    try:
+        stat = path.stat()
+    except OSError:
+        return None  # No proof of identity. Fall back to a normal read.
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _idle_checklist(session):
+    """Only ordinary checklists waiting for the owner. Leave legacy files on the full path."""
+    plan = session.get("plan")
+    return (
+        session["state"] in ("found", "review")
+        and isinstance(plan, dict)
+        and plan.get("match_rule_version") == MATCH_RULE_VERSION
+        and session.get("checklist_revision")
+        and session.get("fingerprint")
+        and not session.get("first_run")
+        and not session.get("audit_pending")
+        and not session.get("discarded_until")
+        and not session.get("trashed_at")
+        and not session.get("handover_until")
+        and not session.get("waiting")
+        and not session.get("apply_started")
+        and not session.get("committed_result")
+    )
 
 
 class _ReplanSession(dict):
@@ -215,6 +249,7 @@ class Statements:
         self.in_flight = set()
         self.discard_pending = set()
         self.cleanup_candidates = {}
+        self._idle_checklists = {}
 
     @property
     def ledger(self):
@@ -324,6 +359,36 @@ class Statements:
     def all(self):
         with self.mutex:
             return [json.loads(p.read_text()) for p in self.root.glob("*/session.json")]
+
+    def worker_sessions(self):
+        """Candidates for audit, expiry, scheduling and work in either lane.
+
+        Only first-run Apply can replan here. Startup and page requests check
+        ledger-dependent replans separately, always using full sessions.
+        """
+        with self.mutex:
+            idle = {}
+            sessions = []
+            for path in self.root.glob("*/session.json"):
+                stamp = (
+                    _session_stamp(path) if len(idle) < MAX_IDLE_CHECKLISTS else None
+                )
+                if stamp and self._idle_checklists.get(path) == stamp:
+                    idle[path] = stamp
+                    continue
+                session = json.loads(path.read_text())
+                # Never associate an old reading with a replacement's stamp.
+                if (
+                    stamp
+                    and session.get("id") == path.parent.name
+                    and _idle_checklist(session)
+                    and _session_stamp(path) == stamp
+                ):
+                    idle[path] = stamp
+                else:
+                    sessions.append(session)
+            self._idle_checklists = idle
+            return sessions
 
     def needs_replan(self, session):
         """A pending checklist made under an older matching rule or over an older ledger.
@@ -453,9 +518,11 @@ class Statements:
             self.remove_files(session)
         return session
 
-    def purge(self):
+    def purge(self, *, worker=False):
+        """Return the surviving snapshot so a poll need not parse every file again."""
         with self.mutex:
-            for s in self.all():
+            retained = []
+            for s in self.worker_sessions() if worker else self.all():
                 completed = s["state"] in (
                     "applied",
                     "already_filed",
@@ -465,10 +532,16 @@ class Statements:
                 discarded = s.get("discarded_until") and datetime.fromisoformat(
                     s["discarded_until"]
                 ) <= datetime.now(timezone.utc)
-                if s.get("trashed_at") or s.get("audit_pending"):
-                    continue
-                if s["id"] not in self.in_flight and (completed or discarded):
+                if (
+                    (completed or discarded)
+                    and s["id"] not in self.in_flight
+                    and not s.get("trashed_at")
+                    and not s.get("audit_pending")
+                ):
                     shutil.rmtree(self.folder(s["id"]))
+                else:
+                    retained.append(s)
+            return retained
 
     def create(
         self, data, original_name, upload_id=None, *, client_time=None, client_zone=None
@@ -1576,6 +1649,8 @@ class Statements:
                 i is not item and matched_id(i) == selected for i in s["plan"]["items"]
             ):
                 raise ValueError("That entry is already assigned to another row.")
+            if selected != matched_id(item):
+                review_dependent_refund(s["plan"], item["row"])
             item["decision"] = decision
             s["decisions"].append(
                 dict(serial=serial, time=now(), **(decision or {"action": "reset"}))
@@ -1607,6 +1682,10 @@ class Statements:
                     "The ledger changed. Open this statement again to rebuild its checklist."
                     if "rows" in s.get("statement", {})
                     else "Upload this statement again to rebuild the checklist."
+                )
+            if s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
+                raise ValueError(
+                    "Matching rules changed. Open the statement to review it again."
                 )
             if any(i["needs_user"] and not i["decision"] for i in s["plan"]["items"]):
                 raise ValueError("Decide every row that needs you before applying.")
@@ -1651,8 +1730,8 @@ class Statements:
     def work(self, stop_event, before=None, lane=None):
         """`lane`: "agent" takes agent readings only, "line" everything else."""
         with self.mutex:
-            self.purge()
-            sessions = self.all()
+            self.purge(worker=True)
+            sessions = self.worker_sessions()
             for waiting in sessions:
                 if (
                     waiting["state"] == "agent_waiting"
@@ -1732,7 +1811,10 @@ class Statements:
                 s.get("first_run")
                 and not s.get("apply_started")
                 and not s.get("committed_result")
-                and fingerprint(self.ledger) != s.get("fingerprint")
+                and (
+                    s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION
+                    or fingerprint(self.ledger) != s.get("fingerprint")
+                )
             ):
                 self.first_run_replan(s)
             else:
@@ -1936,6 +2018,12 @@ class StatementTransaction(Transaction):
         from statement_commands import apply_plan, file_version
 
         s = self.draft
+        # The worker checks for an existing receipt before getting here. Never
+        # file an uncommitted, previously queued plan under obsolete rules.
+        if s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
+            raise StaleChecklist(
+                "Matching rules changed. Open the statement to review it again."
+            )
         folder = self.drafts.folder(s["id"])
         session_file = folder / "session.json"
         suffix = (

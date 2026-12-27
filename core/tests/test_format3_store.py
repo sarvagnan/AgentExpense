@@ -345,6 +345,43 @@ class SqliteStore(unittest.TestCase):
 
     # The server
 
+    def test_edit_reads_match_full_documents_for_every_fixture_entry(self):
+        from agentexpense_core import format3_committed_entry
+        from confirmed_balances import correction_locks
+        from ledger_manifest import SQLITE_DATABASE
+        from store import entries
+
+        for fixture in sorted(path for path in FIXTURES.iterdir() if path.is_dir()):
+            root = self.ledger(fixture.name)
+            database = root / SQLITE_DATABASE
+            store = connect(root)
+            versions, full, stamp = store.snapshot(include_data_version=True)
+            documents = {root / path: body for path, body in full.items()}
+            rows = entries(documents)
+            self.assertIsNone(format3_committed_entry(database, "missing"))
+            for row in rows:
+                with self.subTest(ledger=fixture.name, entry=row["id"]):
+                    current = format3_committed_entry(database, row["id"])
+                    self.assertEqual(json.dumps(current), json.dumps(row))
+                    tokens, partial, version = store.correction_snapshot(row["id"])
+                    self.assertEqual((tokens, version), (versions, stamp))
+                    for path in ("data/accounts.json", "data/card-statements.json"):
+                        self.assertEqual(partial[path], full[path])
+                    subset = {root / path: body for path, body in partial.items()}
+                    self.assertEqual(
+                        entries(subset),
+                        [
+                            e
+                            for e in rows
+                            if e["id"] == row["id"]
+                            or any(p["assert"] for p in e["postings"])
+                        ],
+                    )
+                    self.assertEqual(
+                        correction_locks(subset, root, current),
+                        correction_locks(documents, root, row),
+                    )
+
     def test_saved_payment_and_receipt_projection_replay_once(self):
         from format3_server import finish_drafts
 

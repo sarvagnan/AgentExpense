@@ -23,6 +23,7 @@ import shutil
 import stat
 from threading import Lock
 import time
+from types import MappingProxyType
 from typing import Literal
 from urllib.parse import unquote, urlsplit
 
@@ -128,7 +129,7 @@ API_COMMITTED_READ_SLOTS = 8
 GZIP_MINIMUM_SIZE = 1024
 COMMITTED_GET = re.compile(
     r"/api/(?:accounts/details|drafts|entries/[^/]+/retention|review(?:/details|/weekly|/sources/[^/]+)?"
-    r"|settings/retention|statements|trash)"
+    r"|settings/retention|setup|statements|trash)"
 )
 
 TRUE_QUERY = {"1", "on", "t", "true", "y", "yes"}
@@ -246,23 +247,54 @@ class CurrencyAnswer(BaseModel):
     estimate: bool = True
 
 
-def sniff(data, filename=None):
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            kind = FORMATS.get(image.format)
-            image.verify()
-            if kind:
-                return kind
-    except (OSError, ValueError, SyntaxError):
-        pass
-    if data.startswith(b"%PDF-"):
+class _UploadView(io.RawIOBase):
+    """Borrow the multipart spool without giving a validator ownership of it."""
+
+    def __init__(self, spool):
+        self.spool = spool
+        spool.seek(0)
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        return self.spool.seek(offset, whence)
+
+    def readinto(self, buffer):
+        return self.spool.readinto(buffer)
+
+
+def sniff(spool, filename=None):
+    # A buffered view fills short reads and can be closed by its parser. Each
+    # parser starts at byte zero, even if the previous one failed midway.
+    with io.BufferedReader(_UploadView(spool)) as stream:
+        header = stream.read(8)
+        stream.seek(0)
+        try:
+            with Image.open(stream) as image:
+                kind = FORMATS.get(image.format)
+                image.verify()
+                if kind:
+                    return kind
+        except (OSError, ValueError, SyntaxError):
+            pass
+    if header.startswith(b"%PDF-"):
         try:
             from pypdf import PdfReader
 
-            reader = PdfReader(io.BytesIO(data))
-            if reader.is_encrypted and not reader.decrypt(""):
-                return ".pdf", "application/pdf"
-            with pdfium.PdfDocument(data) as pdf:
+            with (
+                io.BufferedReader(_UploadView(spool)) as stream,
+                PdfReader(stream) as reader,
+            ):
+                if reader.is_encrypted and not reader.decrypt(""):
+                    return ".pdf", "application/pdf"
+            with (
+                io.BufferedReader(_UploadView(spool)) as stream,
+                pdfium.PdfDocument(stream) as pdf,
+            ):
                 if len(pdf):
                     return ".pdf", "application/pdf"
         except Exception:
@@ -272,11 +304,14 @@ def sniff(data, filename=None):
         # The configured reader owns encoding and column validation. Exports may
         # use a legacy encoding or UTF-16; none is sent to an expense agent.
         return ".csv", "text/csv"
-    if suffix == ".xlsx" and data.startswith(b"PK\x03\x04"):
+    if suffix == ".xlsx" and header.startswith(b"PK\x03\x04"):
         import zipfile
 
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            with (
+                io.BufferedReader(_UploadView(spool)) as stream,
+                zipfile.ZipFile(stream) as archive,
+            ):
                 if (
                     "[Content_Types].xml" in archive.namelist()
                     and "xl/workbook.xml" in archive.namelist()
@@ -287,7 +322,7 @@ def sniff(data, filename=None):
                     )
         except zipfile.BadZipFile:
             pass
-    if suffix == ".xls" and data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+    if suffix == ".xls" and header == bytes.fromhex("d0cf11e0a1b11ae1"):
         return ".xls", "application/vnd.ms-excel"
     raise HTTPException(415, "Choose a valid photo, PDF, CSV or spreadsheet file")
 
@@ -784,9 +819,11 @@ def create_app(
     rules_cache = ReadCache(settings.ledger)
     review_cache = ReadCache(settings.ledger)
     receipt_audit_cache = ReadCache(settings.ledger)
+    entry_history_cache = ReadCache(settings.ledger)
     queue_review_cache = ReadCache(settings.ledger)
     retention_cache = ReadCache(settings.ledger)
     rule_match_cache = ReadCache(settings.ledger)
+    payment_summary_cache = ReadCache(settings.ledger)
     empty_typing = (
         ([], {}, {"defaultCurrency": None}),
         None,
@@ -1517,6 +1554,14 @@ def create_app(
         from payment_matches import preview
 
         try:
+            if not (target or issue or payment):
+                # Forecast compares stored payment and due dates, independent of today.
+                return payment_summary_cache.committed(
+                    lambda _, documents, lines, *_history: preview(
+                        settings, inputs=(documents, lines)
+                    ),
+                    audit=True,
+                )
             return preview(settings, target, issue, payment)
         except ValueError as exc:
             raise HTTPException(409, error_detail(exc)) from exc
@@ -1856,23 +1901,39 @@ def create_app(
 
     @app.get("/api/settings")
     def committed_settings(account: str | None = None):
+        from ledger_manifest import manifest_schema, validate_manifest
 
+        root = settings.ledger
+        paths = ["ledger.json"]
+        if account:
+            paths.append("data/accounts.json")
         try:
-            from currency_settings import account_details
+            revision, documents, *_ = committed_inputs(root, paths)
+            if revision is None:
+                raise ValueError("Expected a SQLite ledger")
+            manifest = documents.get(root / "ledger.json")
+            validate_manifest(manifest, manifest_schema())
+            result = dict(
+                name=manifest["name"],
+                currency=manifest["defaultCurrency"],
+                commit_id=revision,
+            )
+            if account:
+                from store import commodities
+                from store_models import Accounts
 
-            with committed_reader() as reader:
-                manifest = read_manifest(reader.ledger)
-                result = dict(
-                    name=manifest["name"],
-                    currency=manifest["defaultCurrency"],
-                    commit_id=reader.ledger.name,
-                )
-                if account:
-                    result.update(
-                        account=account,
-                        account_currency=account_details(reader, account)["currency"],
+                path = root / "data/accounts.json"
+                declarations = documents.get(path)
+                check_document(path, declarations, root, model=Accounts)
+                currency = declarations["accounts"].get(account, {}).get("currency")
+                if not currency:
+                    raise ValueError("Choose a declared balance-sheet account")
+                if currency not in commodities(declarations):
+                    raise ValueError(
+                        f"{account}: account currency is not a declared commodity"
                     )
-                return result
+                result.update(account=account, account_currency=currency)
+            return result
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -1903,20 +1964,31 @@ def create_app(
 
     @app.get("/api/accounts/details")
     def account_details_read(request: Request, account: str):
-        from currency_settings import account_details
+        from currency_settings import BALANCE_ACCOUNT_REQUIRED, account_details_index
+
+        def capture():
+            revision, documents, *_ = committed_inputs(settings.ledger)
+            details = account_details_index(settings, documents)
+            # Drop all document references before checking the revision or retrying.
+            return revision, {
+                name: JSONResponse(body).body for name, body in details.items()
+            }
+
+        def pin():
+            # A save can finish while we group postings. Retry inside the cache's
+            # rebuild lock so concurrent switches share the replacement snapshot.
+            for _ in range(2):
+                revision, bodies = capture()
+                if revision == account_details_cache.signature(settings.ledger):
+                    return revision, bodies
+            raise LedgerLockTimeout
 
         try:
-            result = account_details_cache.committed(
-                lambda _, documents, *history: account_details(
-                    settings, account, documents=documents
-                ),
-                key=account,
-            )
+            _, _, bodies = account_details_cache.snapshot(MappingProxyType, pin=pin)
+            if account not in bodies:
+                raise ValueError(BALANCE_ACCOUNT_REQUIRED)
             return conditional_json(
-                request,
-                Response(result, media_type="application/json")
-                if isinstance(result, bytes)
-                else result,
+                request, Response(bodies[account], media_type="application/json")
             )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -1952,8 +2024,7 @@ def create_app(
     def first_run_status():
         from first_run import status
 
-        with committed_reader() as reader:
-            return status(reader)
+        return status(settings)
 
     @app.post("/api/setup/about")
     def first_run_about(body: dict = Body(...)):
@@ -2246,16 +2317,48 @@ def create_app(
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    def build_entry_history(_revision, _documents, rows, *_):
+        from audit import validate_event
+        from format3_store import audit_validator
+        from jsonschema import ValidationError
+        from review_decisions import entry_issues
+
+        # committed_inputs decodes the same raw lines as audit.records. The
+        # store derives the year from time on append, and conversion checked
+        # each imported year file before inserting its immutable rows.
+        validator = audit_validator()
+        seen, changes, commits = set(), set(), set()
+        for number, row in enumerate(rows, 1):
+            try:
+                validate_event(validator, row)
+            except ValidationError as exc:
+                # A schema error can include the entire private record.
+                raise ValueError(
+                    f"Invalid audit event {number} at {exc.json_path}"
+                ) from None
+            if row["id"] in seen:
+                raise ValueError("Duplicate audit ID " + row["id"])
+            seen.add(row["id"])
+            if row["kind"] == "change" and "change_id" in row:
+                if row["change_id"] in changes or row["commit"] in commits:
+                    raise ValueError("Duplicate recorded change")
+                changes.add(row["change_id"])
+                if row["commit"]:
+                    commits.add(row["commit"])
+        return rows, entry_issues(rows)
+
     @app.get("/api/entries/{entry_id}/review-history")
     def entry_review_history(
         entry_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
     ):
-        from review_decisions import entry_issues, issue_history, latest_published
+        from review_decisions import issue_history
 
-        _, rows = latest_published(settings.ledger)
+        rows, issues = entry_history_cache.committed(
+            build_entry_history, paths=[], audit=True
+        )
         return issue_history(
             rows,
-            entry_issues(rows).get(entry_id, set()),
+            issues.get(entry_id, set()),
             offset,
             limit,
             base=settings.base_path,
@@ -2441,30 +2544,54 @@ def create_app(
                 )
             if len(files) + len(draft["files"]) > MAX_FILES:
                 raise HTTPException(413, f"At most {MAX_FILES} files per item")
+            # Multipart parsing has already spooled the complete request. Validate
+            # every file in place before writing any of them to the draft.
             staged = []
+            used_ids = {f["id"] for f in draft["files"]}
             for file in files:
-                data = file.file.read(UPLOAD_FILE_BYTES + 1)
-                if len(data) > UPLOAD_FILE_BYTES:
+                size = file.file.seek(0, os.SEEK_END)
+                if size > UPLOAD_FILE_BYTES:
                     raise HTTPException(413, "At most 25 MB per file")
-                extension, media = sniff(data, None if claim_token else file.filename)
+                extension, media = sniff(
+                    file.file, None if claim_token else file.filename
+                )
+                file_id = upload_id or secrets.token_hex(16)
+                if file_id in used_ids:
+                    raise HTTPException(409, "Attachment id in use. Try again.")
+                used_ids.add(file_id)
                 info = dict(
-                    id=upload_id or secrets.token_hex(16),
+                    id=file_id,
                     original_name=file.filename or "Attachment",
                     extension=extension,
                     media_type=media,
-                    size=len(data),
+                    size=size,
                 )
                 info["name"] = info["id"] + extension
-                staged.append((info, data))
+                staged.append(info)
             folder = drafts.folder(identity) / "files"
+            written = []
             try:
-                for info, data in staged:
-                    (folder / info["name"]).write_bytes(data)
-                draft["files"].extend(info for info, _ in staged)
+                for info, file in zip(staged, files, strict=True):
+                    file.file.seek(0)
+                    path = folder / info["name"]
+                    # A removed attachment may still be needed to cancel a fix.
+                    try:
+                        target = path.open("xb")
+                    except FileExistsError:
+                        raise HTTPException(
+                            409,
+                            "Attachment already exists. Try again with a new upload id.",
+                        ) from None
+                    with target:
+                        written.append(path)
+                        shutil.copyfileobj(file.file, target, length=1024 * 1024)
+                        if target.tell() != info["size"]:
+                            raise OSError("Incomplete attachment copy")
+                draft["files"].extend(staged)
                 drafts.put(draft)
             except BaseException:
-                for info, _ in staged:
-                    (folder / info["name"]).unlink(missing_ok=True)
+                for path in written:
+                    path.unlink(missing_ok=True)
                 raise
             return public(draft)
 
@@ -3104,6 +3231,8 @@ def create_app(
 
     @app.get("/api/drafts/{identity}/edit-status")
     def edit_status(identity: str):
+        from agentexpense_core import format3_committed_entry
+        from ledger_manifest import SQLITE_DATABASE, activated
         from replacements import entry_hash
 
         info = get(identity).get("correction")
@@ -3111,11 +3240,13 @@ def create_app(
             raise HTTPException(409, "This item is not an entry edit")
         entry_id = info["entry_id"]
 
-        def current_entry():
+        if activated(settings.ledger):
+            current = format3_committed_entry(
+                settings.ledger / SQLITE_DATABASE, entry_id
+            )
+        else:
             documents = committed_inputs(settings.ledger)[1]
-            return next((e for e in entries(documents) if e["id"] == entry_id), None)
-
-        current = current_entry()
+            current = next((e for e in entries(documents) if e["id"] == entry_id), None)
         return dict(
             changed=not current or entry_hash(current) != info["version"],
             entry_id=entry_id,
@@ -3591,10 +3722,34 @@ def create_app(
         except (FileNotFoundError, ValueError):
             raise HTTPException(404, "Unknown statement session")
 
-    @app.get("/api/statements")
-    def statement_list(request: Request):
+    def statement_queue_item(session):
+        # Queue and Add use the file's status and caption. Keep rows, matching
+        # decisions and any future session fields out of the global poll.
+        keys = (
+            "id",
+            "state",
+            "original_name",
+            "created_at",
+            "error",
+            "duplicate_of",
+            "trashed_at",
+        )
+        item = {k: session[k] for k in keys if k in session}
+        if statement := session.get("statement"):
+            item["statement"] = {
+                k: statement[k]
+                for k in ("account", "accountLabel", "currency", "periodEnd")
+                if k in statement
+            }
+        return item
 
-        statements.purge()
+    @app.get("/api/statements")
+    def statement_list(request: Request, view: str = ""):
+        def active(s):
+            return not s.get("discarded_until") and s["state"] not in (
+                "applied",
+                "already_filed",
+            )
 
         def ledger_metadata(documents=None):
             root = settings.ledger
@@ -3624,12 +3779,30 @@ def create_app(
                 accounts=list(documents[root / "data/accounts.json"]["accounts"]),
             )
 
-        for session in statements.all():
+        sessions = statements.purge()
+        reread = False
+        blocked = False
+        for session in sessions:
             if statements.needs_replan(session):
+                reread = True
                 try:
                     statements.replan_pending(session, blocking=False)
                 except BlockingIOError:
+                    blocked = True
                     break
+        if view == "queue-v1":
+            if reread:
+                sessions = statements.all()
+            items = [statement_queue_item(s) for s in sessions if active(s)]
+            if blocked:
+                # A prior ETag must not suppress the retry while a writer holds
+                # the ledger and the checklist may be out of date.
+                return JSONResponse(
+                    dict(sessions=items, fresh=False),
+                    headers={"Cache-Control": "private, no-store"},
+                )
+            return conditional_json(request, dict(sessions=items))
+
         metadata = statement_metadata_cache.committed(
             lambda _, documents, *history: ledger_metadata(documents),
             paths=["data/accounts.json", "data/card-statements.json"],
@@ -3639,12 +3812,7 @@ def create_app(
             request,
             dict(
                 **metadata,
-                sessions=[
-                    s
-                    for s in sessions
-                    if not s.get("discarded_until")
-                    and s["state"] not in ("applied", "already_filed")
-                ],
+                sessions=[s for s in sessions if active(s)],
                 recoverable=[
                     s
                     for s in sessions

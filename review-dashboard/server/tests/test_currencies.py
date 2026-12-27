@@ -1,5 +1,6 @@
 """Offline multi-currency proposals, settings commits and statement application."""
 
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import threading
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from support import (
     entry as store_entry,
     posting,
     meta,
+    rule,
 )
 from transactions import to_store, check, ProposalError
 from store import dump, load, read_json, entries
@@ -220,6 +222,93 @@ class CurrencyTests(Fixture):
         )
         dump(self.ledger / "data/expenses/2026.json", [opening])
         self.checkpoint("Shared opening in two currencies")
+
+    def test_grouped_account_details_match_the_full_currency_check(self):
+        from currency_settings import account_details, account_details_index
+
+        self.seed_shared_opening()
+        documents = load(self.ledger)
+        accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
+        accounts["Assets:Points:Club"] = meta(kind="points", currency="CLUBPTS")
+        rows = documents[self.ledger / "data/expenses/2026.json"]
+        start = rows[0]["date"]
+        documents[self.ledger / "ledger.json"] = dict(startDate=start)
+        # Splitting a posting must not count the whole shared opening twice.
+        rows[0]["postings"][0:1] = [
+            posting(BANK, "35.00", "USD"),
+            posting(BANK, "5.00", "USD"),
+        ]
+        zero = posting(
+            "Assets:Cash", "0.00", **{"assert": dict(amount="0.00", commodity="INR")}
+        )
+        rows.append(store_entry("2" * 16, start, "Opening assertion", [zero]))
+        documents[self.ledger / "data/card-statements.json"] = [dict(account=CARD)]
+        documents[self.ledger / "data/forecast.json"] = [
+            rule(
+                identity * 16,
+                start,
+                "Subscription",
+                [
+                    posting(TRAVEL, "-10.00", "EUR"),
+                    posting("Expenses:Food", "10.00", "EUR"),
+                ],
+            )
+            for identity in ("f", "a")
+        ]
+        expected = {
+            name: account_details(self.settings, name, documents=documents)
+            for name, metadata in accounts.items()
+            if metadata.get("currency")
+        }
+        actual = account_details_index(self.settings, documents)
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual[BANK]["openingBalance"], "40.00")
+        self.assertTrue(actual["Assets:Cash"]["currencyEditable"])
+        self.assertIn("filed statement", actual[CARD]["reason"])
+        self.assertIn("f" * 16, actual[TRAVEL]["reason"])
+
+    def test_account_switch_during_cold_read_and_save_shares_the_new_revision(self):
+        from currency_settings import account_details_index
+
+        self.seed_shared_opening()
+        captured, release = threading.Event(), threading.Event()
+        builds = []
+
+        def held(settings, documents):
+            details = account_details_index(settings, documents)
+            builds.append(details[TRAVEL]["currency"])
+            if len(builds) == 1:
+                captured.set()
+                self.assertTrue(release.wait(120))
+            return details
+
+        def read(account):
+            response = client.get("/api/accounts/details", params={"account": account})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        with (
+            self.client(worker=False) as client,
+            patch("currency_settings.account_details_index", held),
+            ThreadPoolExecutor(2) as pool,
+        ):
+            travel = pool.submit(read, TRAVEL)
+            try:
+                self.assertTrue(captured.wait(120))
+                bank = pool.submit(read, BANK)
+                saved = client.post(
+                    "/api/accounts/currency", json=dict(account=TRAVEL, currency="USD")
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+            finally:
+                release.set()
+            first, second = travel.result(120), bank.result(120)
+            self.assertEqual(first["currency"], "USD")
+            self.assertEqual(first["openingBalance"], "50.00")
+            self.assertEqual(second["openingBalance"], "40.00")
+            self.assertEqual(read(TRAVEL), first)
+            self.assertEqual(read(BANK), second)
+            self.assertEqual(builds, ["EUR", "USD"])
 
     def test_currency_retries_keep_the_current_revision_and_shared_opening_postings(
         self,
@@ -615,7 +704,7 @@ class CurrencyTests(Fixture):
 
 
 class CommittedSettingsTests(Fixture):
-    def test_current_settings_read_is_locked_committed_and_makes_no_commit(self):
+    def test_current_settings_read_is_committed_and_makes_no_commit(self):
         with self.client() as client:
             before = self.head()
             response = client.get("/api/settings")
@@ -625,3 +714,131 @@ class CommittedSettingsTests(Fixture):
                 response.json()["name"], read_json(self.view / "ledger.json")["name"]
             )
         self.assertEqual(self.head(), before)
+
+    def test_recovery_reads_only_the_requested_settings_in_one_snapshot(self):
+        from agentexpense_core import format3_committed_read
+
+        with self.client(worker=False) as client:
+            expected = dict(
+                name="Offline fixture", currency="INR", commit_id=self.head()
+            )
+            for query, paths, extra in (
+                ("", ["ledger.json"], {}),
+                ("?account=", ["ledger.json"], {}),
+                (
+                    "?account=Assets:Cash",
+                    ["ledger.json", "data/accounts.json"],
+                    dict(account="Assets:Cash", account_currency="INR"),
+                ),
+            ):
+                with (
+                    self.subTest(query=query),
+                    patch("format3_server.pinned_export", side_effect=AssertionError),
+                    patch(
+                        "agentexpense_core.format3_committed_read",
+                        wraps=format3_committed_read,
+                    ) as read,
+                ):
+                    response = client.get("/api/settings" + query)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json(), expected | extra)
+                    read.assert_called_once()
+                    self.assertEqual(read.call_args.args[1], paths)
+
+    def test_recovery_rejects_missing_accounts_and_categories(self):
+        with self.client(worker=False) as client:
+            for account in ("Assets:Missing", "Expenses:Food"):
+                with self.subTest(account=account):
+                    response = client.get("/api/settings", params={"account": account})
+                    self.assertEqual(response.status_code, 409)
+                    self.assertEqual(
+                        response.json(),
+                        {"detail": "Choose a declared balance-sheet account"},
+                    )
+
+    def test_recovery_ignores_uncommitted_currency_and_receipt(self):
+        from currency_settings import update_currency
+        from format3_store import Compatibility
+
+        url = "/api/settings?account=Assets:Cash"
+        with self.client(worker=False) as client:
+            before = client.get(url).json()
+            pending = []
+
+            def read_before_commit(point):
+                # All rows written, SQLite transaction still open.
+                if point == "receipt":
+                    pending.append(client.get(url).json())
+
+            with patch.object(
+                Compatibility, "fault", staticmethod(read_before_commit), create=True
+            ):
+                saved = update_currency(self.settings, "USD", "Assets:Cash")
+            self.assertEqual(pending, [before])
+            self.assertNotEqual(saved["commit_id"], before["commit_id"])
+            self.assertEqual(
+                client.get(url).json(),
+                dict(before, account_currency="USD", commit_id=saved["commit_id"]),
+            )
+
+    def test_recovery_refuses_invalid_account_currency(self):
+        from agentexpense_core import format3_committed_read
+
+        def invalid_currency(*args):
+            snapshot = format3_committed_read(*args)
+            accounts = snapshot[1]["data/accounts.json"]["accounts"]
+            accounts["Assets:Cash"]["currency"] = currency
+            return snapshot
+
+        with (
+            self.client(worker=False) as client,
+            patch(
+                "agentexpense_core.format3_committed_read", side_effect=invalid_currency
+            ),
+        ):
+            for currency, detail in (
+                (["USD"], "data/accounts.json"),
+                ("EUR", "account currency is not a declared commodity"),
+            ):
+                with self.subTest(currency=currency):
+                    response = client.get("/api/settings?account=Assets:Cash")
+                    self.assertEqual(response.status_code, 409, response.text)
+                    self.assertIn(detail, response.json()["detail"])
+
+    def test_recovery_refuses_a_pending_restore(self):
+        from ledger_manifest import RESTORE_PENDING
+
+        with self.client(worker=False) as client:
+            self.assertTrue(client.app.state.data_refresh.wait_idle())
+            pending = self.ledger / ".format3/pending"
+            pending.touch()
+            try:
+                response = client.get("/api/settings")
+            finally:
+                pending.unlink()
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertEqual(response.json(), {"detail": RESTORE_PENDING})
+
+    def test_recover_account_currency_after_losing_the_save_response(self):
+        def drop_response(response):
+            self.assertEqual(response.status_code, 200)
+            raise ConnectionError("Lost save response")
+
+        with self.client(worker=False) as client:
+            url = "/api/settings?account=Assets:Cash"
+            before = client.get(url).json()
+            with (
+                patch.dict(client.event_hooks, response=[drop_response]),
+                self.assertRaisesRegex(ConnectionError, "Lost save response"),
+            ):
+                client.post(
+                    "/api/accounts/currency",
+                    json={"account": "Assets:Cash", "currency": "USD"},
+                )
+            saved = self.head()
+            self.assertNotEqual(saved, before["commit_id"])
+            self.assertEqual(
+                client.get(url).json(),
+                dict(before, account_currency="USD", commit_id=saved),
+            )
+            self.assertEqual(self.head(), saved)

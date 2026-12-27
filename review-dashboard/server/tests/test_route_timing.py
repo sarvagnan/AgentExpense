@@ -343,10 +343,6 @@ class CommittedReadTests(Fixture):
                         self.assertRegex(revision, r"^[0-9a-f]{16}$")
                         body = expected[route] = dict(body, snapshot_revision=revision)
                     self.assertEqual(response.content, JSONResponse(body).body)
-            for route in (*account_routes, account_routes[0]):
-                self.assertEqual(
-                    client.get(route).content, JSONResponse(expected[route]).body
-                )
             for values, body in previews:
                 response = client.post("/api/settings/retention-preview", json=values)
                 self.assertEqual(response.status_code, 200, response.text)
@@ -358,7 +354,7 @@ class CommittedReadTests(Fixture):
                 ),
             ):
                 for route, body in expected.items():
-                    if route in (weekly_route, account_routes[1]):
+                    if route == weekly_route:
                         continue
                     with self.subTest(route=route, phase="warm"):
                         self.assertEqual(
@@ -431,6 +427,41 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertEqual(result.content, JSONResponse(expected).body)
                 lease.assert_any_call(generation, fcntl.LOCK_SH)
+
+    def test_settings_keep_the_captured_revision_when_a_save_overtakes_the_read(self):
+        from agentexpense_core import format3_committed_read
+
+        url = "/api/settings?account=Assets:Cash"
+        with self.client(worker=False) as client:
+            before = client.get(url).json()
+            manifest = self.stored("ledger.json")
+            accounts = self.stored("data/accounts.json")
+            manifest.update(name="River Ledger", defaultCurrency="USD")
+            accounts["accounts"]["Assets:Cash"]["currency"] = "USD"
+
+            def commit_after_capture(*args):
+                captured = format3_committed_read(*args)
+                self.revise(
+                    documents={"ledger.json": manifest, "data/accounts.json": accounts}
+                )
+                return captured
+
+            with patch(
+                "agentexpense_core.format3_committed_read",
+                side_effect=commit_after_capture,
+            ):
+                self.assertEqual(client.get(url).json(), before)
+            self.assertNotEqual(self.head(), before["commit_id"])
+            self.assertEqual(
+                client.get(url).json(),
+                dict(
+                    before,
+                    name="River Ledger",
+                    currency="USD",
+                    account_currency="USD",
+                    commit_id=self.head(),
+                ),
+            )
 
     def test_review_pairs_audit_and_documents_and_invalidates_review_and_queue(self):
         from agentexpense_core import format3_committed_read
@@ -524,10 +555,9 @@ class CommittedReadTests(Fixture):
         history.times[active[3]["id"]] = eligible.isoformat()
         docs = {self.ledger / "data/expenses/2026.json": active}
         before = limits({})
-        with patch(
-            "retention_service.coverage",
-            side_effect=lambda _, root, row: row == active[4],
-        ) as coverage:
+        with patch("retention_service._preview_coverage") as index:
+            covered = index.return_value
+            covered.side_effect = lambda row: row == active[4]
             report = retention.preview(
                 dict(before, delete_days=14),
                 documents=docs,
@@ -536,8 +566,9 @@ class CommittedReadTests(Fixture):
                 history=history,
             )
         self.assertEqual(lines.passes, 1)
+        index.assert_called_once_with(docs, self.ledger, active)
         self.assertEqual(
-            [call.args[2]["id"] for call in coverage.call_args_list],
+            [call.args[0]["id"] for call in covered.call_args_list],
             [row["id"] for row in (active[0], active[3], active[4])],
         )
         self.assertEqual(
@@ -574,6 +605,34 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(saved.json()["limits"], changed)
                 self.assertEqual(client.get(path).json(), changed)
             self.assertNotEqual(self.head(), head)
+
+    def test_account_details_bound_retries_and_recover_after_overlapping_saves(self):
+        from currency_settings import account_details_index
+
+        cash = "Assets:Cash"
+        route = "/api/accounts/details?account=" + cash
+        changes = iter(("a" * 16, "b" * 16))
+
+        def save_during_build(settings, documents):
+            result = account_details_index(settings, documents)
+            purchase = entry(
+                next(changes),
+                "2026-10-01",
+                "Lunch",
+                [posting(cash, "-20.00"), posting("Expenses:Food", "20.00")],
+            )
+            self.revise(documents={"data/expenses/2026.json": [purchase]})
+            return result
+
+        with self.client(worker=False) as client:
+            with patch("currency_settings.account_details_index", save_during_build):
+                busy = client.get(route)
+                self.assertEqual(busy.status_code, 503)
+                self.assertIn("Retry-After", busy.headers)
+            current = client.get(route)
+            self.assertEqual(current.status_code, 200, current.text)
+            self.assertFalse(current.json()["currencyEditable"])
+            self.assertIn("b" * 16, current.json()["reason"])
 
     def test_new_revision_invalidates_a_warm_retention_read(self):
         limits = "/api/settings/retention"

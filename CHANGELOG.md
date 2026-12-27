@@ -12,6 +12,38 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- **Accounts** groups entries once per portfolio and reuses each fund’s history when plotting all-time charts. Switching accounts reuses details from the same committed ledger revision.
+- **Settings** reads the saved name and currency directly. After a disconnect, setup checks the saved accounts and whether setup is still available without exporting the ledger.
+- **Explorer** and **Journal** move keyboard focus faster when the inspector is closed. Opening review history in the inspector reads just the audit records.
+- **Forecast** reuses unfiltered payment summaries while the ledger is unchanged. **Rules** resolves links to recent payments together.
+- **Fuel Log** checks linked readings against matching entries in one pass.
+- **Weekly review** shares pending availability checks for pages of the same evidence file.
+- Opening a correction reads the entry and the balance boundaries it needs. Checking an edit’s status reads just that entry.
+- Editing the whole **Rules file** shows changes more quickly when edits are far apart.
+- Startup skips repeated filing checks when all retained statement sessions have finished. Mixed queues keep the original recovery sequence.
+- **Queue** and **Add** fetch compact statement summaries. Opening a statement still loads its full checklist.
+- Bank and card statement planning narrows the payment history searched for each suggestion.
+- The Delete time limit preview checks which entries would become eligible in one pass. Delete and Restore still check the current ledger.
+- Draft uploads copy validated files in chunks and protect existing attachments if a copy fails.
+- The background worker reuses the date of an unchanged dashboard between freshness checks.
+- Background statement checks skip repeated reads of unchanged checklists waiting for the owner.
+
+- CI and browser test containers use hledger 2.0.2. The strict-check tests recognize its diagnostic for unquoted commodity symbols containing digits.
+
+### Fixed
+
+- Queue and Add show statements and drafts restored in another tab on the next refresh. Add retries interrupted result lookups even when the list has not changed.
+- Statement checklists ask for review when references, merchants, dates or original amounts disagree. They distinguish Unicode merchant names, avoid guessing split allocations and reverse only a verified full charge without competing refunds.
+
+### Upgrade notes
+
+1. Install the release in **Settings › Installation & updates**, or run `make update`. No ledger migration or configuration change is required.
+2. Reload open dashboard tabs to use the updated page.
+3. Reopen pending statements to review updated matches. Older uncommitted checklists need review before filing. Completed saves retain their receipts.
+4. To reproduce the CI checks locally, use hledger 2.0.2. It remains optional for normal use.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

@@ -195,6 +195,32 @@ pub fn identity(path: &Path) -> Result<(String, String, i64)> {
     state(&db)
 }
 
+/// Read both parts of setup recovery from one committed snapshot. Entries in
+/// Trash and old entry origins do not close setup.
+pub fn setup_status(database: &Path, uuid: &str, incarnation: &str) -> Result<(bool, Vec<String>)> {
+    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    check_header(&db)?;
+    let read = db.unchecked_transaction()?;
+    let (current_uuid, current_incarnation, _) = state(&read)?;
+    if current_uuid != uuid || current_incarnation != incarnation {
+        return Err(invalid(
+            "The format 3 database was replaced. Reopen the ledger.",
+        ));
+    }
+    let fresh = read.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM entries) AND NOT EXISTS (SELECT 1 FROM statements)",
+        [],
+        |row| row.get(0),
+    )?;
+    let accounts = read
+        .prepare("SELECT name FROM accounts WHERE kind <> '' ORDER BY position")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    read.commit()?;
+    Ok((fresh, accounts))
+}
+
 type CommittedRead = (
     String,
     Map<String, Value>,
@@ -203,10 +229,26 @@ type CommittedRead = (
     Vec<(String, bool, Option<String>, Option<i64>)>,
 );
 
+pub enum Selection<'a> {
+    Documents(Option<&'a [String]>),
+    Entry(&'a str),
+    CorrectionForm(&'a str),
+}
+
+impl Selection<'_> {
+    fn read(self, db: &Connection) -> Result<Map<String, Value>> {
+        match self {
+            Self::Documents(paths) => projection::selected(db, paths),
+            Self::Entry(id) => projection::edit(db, id, false),
+            Self::CorrectionForm(id) => projection::edit(db, id, true),
+        }
+    }
+}
+
 /// Capture web read inputs together from WAL without opening a compatibility export.
 pub fn committed_read(
     database: &Path,
-    paths: Option<&[String]>,
+    selection: Selection<'_>,
     audit: bool,
     entry_origins: bool,
     cutover: bool,
@@ -216,7 +258,7 @@ pub fn committed_read(
     check_header(&db)?;
     let read = db.unchecked_transaction()?;
     let (_, incarnation, number) = state(&read)?;
-    let documents = projection::selected(&read, paths)?;
+    let documents = selection.read(&read)?;
     let audit = if audit {
         let mut query = read.prepare(
             "SELECT CAST(raw AS TEXT) FROM audit_events WHERE length(raw)>0
@@ -306,12 +348,12 @@ impl<H: Compatibility> Format3<H> {
     /// Read the document and revision inputs for a planner from one snapshot.
     pub fn snapshot(
         &self,
-        paths: Option<&[String]>,
+        selection: Selection<'_>,
     ) -> Result<(Versions, Map<String, Value>, i64)> {
         let read = self.db.unchecked_transaction()?;
         let versions = versions(&read, DOMAINS.into_iter().chain(["ledger"]))?;
         let version = data_version(&read)?;
-        let docs = projection::selected(&read, paths)?;
+        let docs = selection.read(&read)?;
         read.commit()?;
         Ok((versions, docs, version))
     }

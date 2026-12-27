@@ -134,6 +134,8 @@ with sqlite3.connect(sys.argv[1]) as db:
             )
             with self.assertRaises(WriteConflict):
                 session.snapshot("data/recurring-settings.json")
+            with self.assertRaises(WriteConflict):
+                session.correction_documents("a" * 16)
             self.assertEqual(session.store.snapshot([])[0], versions)
 
     def test_save_refuses_a_same_revision_edit_after_planning(self):

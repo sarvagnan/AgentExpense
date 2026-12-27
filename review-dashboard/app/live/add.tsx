@@ -13,7 +13,7 @@ import { AddUnderstood } from "./add-understood";
 import { AddResults, useAddResults, draftStatus, statementStatus } from "./add-results";
 import { BalanceNotice } from "./balance-refusal";
 import type { Draft } from "./api";
-import type { StatementSession } from "./statements-api";
+import type { StatementQueueItem } from "./statements-api";
 import { intakeView } from "./add-intake";
 import { firstRunDone } from "../first-run-state";
 import { AgentNotice, FallbackNotice, type AgentStatus } from "./agent-status";
@@ -105,7 +105,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
     barResult = latest
       ? latest.type === "draft"
         ? draftStatus(latest.value as Draft)
-        : statementStatus(latest.value as StatementSession)
+        : statementStatus(latest.value as StatementQueueItem)
       : "";
   const empty = !form.text && !draft?.files.length && !pending.length;
   const blockedSave =

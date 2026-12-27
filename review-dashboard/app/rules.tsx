@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import "./styles/live.css";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
-import { entryHref, ruleHref } from "./entry-links";
+import { entryHref, ruleHref, useLastPaymentLinks } from "./entry-links";
 import { dayLabel, Icon, money, PageHeader, useQueryState } from "./ui";
 import {
   cadenceLabel,
@@ -88,6 +88,7 @@ export default function Rules({ online }: { online: boolean | null }) {
   const [sort, setSort] = useQueryState("sort", "due"),
     [direction, setDirection] = useQueryState("direction", "asc");
   const ordered = sortRules(data.rules, sort, direction, dashboard.meta.accounts) as Rule[];
+  const paymentHref = useLastPaymentLinks(data.rules);
   const op = useRuleOperation(refresh),
     readonly = online !== true || !ready,
     catchingUp =
@@ -205,6 +206,7 @@ export default function Rules({ online }: { online: boolean | null }) {
             <RuleRow
               key={rule.id}
               rule={rule}
+              paymentHref={paymentHref}
               readonly={readonly}
               busy={settling.includes(rule.id)}
               onEdit={setEditing}
@@ -290,6 +292,7 @@ export default function Rules({ online }: { online: boolean | null }) {
 
 export function RuleRow({
   rule,
+  paymentHref = entryHref,
   readonly,
   busy,
   onEdit,
@@ -300,6 +303,7 @@ export function RuleRow({
 }: {
   owner?: import("./live/direct-writes").WriteOwner;
   rule: Rule;
+  paymentHref?: (id: string) => string;
   readonly: boolean;
   busy: boolean;
   onEdit: (rule: Rule) => void;
@@ -339,7 +343,7 @@ export function RuleRow({
           <dt>Last paid</dt>
           <dd>
             {rule.last_payment ? (
-              <a href={entryHref(rule.last_payment.id)}>{dayLabel(rule.last_payment.date)}</a>
+              <a href={paymentHref(rule.last_payment.id)}>{dayLabel(rule.last_payment.date)}</a>
             ) : (
               "No payment recorded"
             )}

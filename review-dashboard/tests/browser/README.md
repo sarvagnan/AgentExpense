@@ -176,7 +176,7 @@ records the actions; ordinary runs never prune images.
 
 The networked build container installs Node from `.node-version` through fnm
 1.39.0, uv 0.12.13, Python 3.14.7 with the server's locked dependencies, hledger
-1.52.4, jj 0.47.1, and Playwright 1.64.1 with Chromium's headless shell, Firefox,
+2.0.2, jj 0.47.1, and Playwright 1.64.1 with Chromium's headless shell, Firefox,
 WebKit and their system dependencies. Distribution sources are Debian, the
 tools' official releases, Node's distribution, Playwright's distribution and the
 npm/PyPI registries required by the package locks. Application package lifecycle
@@ -894,6 +894,16 @@ The attachment focus also checks affected Queue controls: real one-second local
 deadlines, a held Retry after its first timeout (queued/count 1), receipt Dismiss and
 saved-payment totals, and resolved ledger-fix notices/Discard. Provider error text is
 never used to simulate a local deadline.
+
+`PERSONA=asha BROWSER_FOCUS=statement-poll make browser-tests` exercises Queue
+and Add in two tabs across the selected browsers, themes and sizes. The full
+suite includes the light 1440px case for Asha in each engine. Playwright holds
+real responses across a simulated page resume and a Discard, truncates an Add
+poll and resets its retry. The tests check the visible rows, conditional
+requests after recovery and a single DELETE and Trash item for one click.
+A truncated Add detail read must recover while polling stays online. Restoring
+the statement in a separate Trash tab must bring it back to both Queue and Add
+without reloading. A saved draft must also return to Queue after Restore.
 
 `BROWSER_FOCUS=ui-intent` exercises explicit Queue selection, the desktop empty
 detail prompt, Edit entry Back/Cancel, the discard question, a held autosave during

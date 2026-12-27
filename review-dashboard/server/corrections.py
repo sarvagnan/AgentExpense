@@ -127,7 +127,9 @@ def open_form(settings, drafts, entry_id, *, review=None):
                 target=entry_id,
                 choice_root=settings.ledger,
             )
-        documents = session.absolute_documents()
+        # Dropping other non-asserting entries preserves the order of the target
+        # and all possible boundaries, including assertions on the same date.
+        documents = session.correction_documents(entry_id)
         entry = next((e for e in entries(documents) if e["id"] == entry_id), None)
         if not entry:
             raise ValueError("Unknown entry")

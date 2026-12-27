@@ -73,6 +73,18 @@ export default function FuelLog({ onClose }: { onClose: () => void }) {
         return (x < y ? -1 : x > y ? 1 : 0) * (sort.ascending ? 1 : -1);
       })
     : [];
+  // Keep every candidate for the displayed IDs. Only fuelLedgerEntry can decide
+  // whether exactly one transaction matches a particular reading.
+  const candidates = new Map<string, typeof dashboardData.transactions>();
+  for (const item of entries) {
+    if (item.ledgerStatus === "Linked" && item.entryId && item.litres !== null)
+      candidates.set(item.entryId, []);
+  }
+  if (candidates.size) {
+    for (const transaction of dashboardData.transactions) {
+      if (transaction.fuelLog) candidates.get(transaction.id)?.push(transaction);
+    }
+  }
   const heading = (key: FuelSort, label: string, numeric = false) => (
     <th
       className={numeric ? "th-num" : ""}
@@ -167,11 +179,8 @@ export default function FuelLog({ onClose }: { onClose: () => void }) {
             </thead>
             <tbody>
               {entries.map((item) => {
-                const linked = fuelLedgerEntry(
-                  item,
-                  dashboardData.transactions,
-                  dashboardData.meta.ledger,
-                );
+                const bucket = item.entryId ? candidates.get(item.entryId) : undefined;
+                const linked = bucket && fuelLedgerEntry(item, bucket, dashboardData.meta.ledger);
                 return (
                   <tr key={item.id}>
                     <td className="date">

@@ -309,6 +309,117 @@ class Format3ReviewTests(WriterFixture):
         self.seed_review()
         self.assertEqual(json.loads(self.history(1))["number"], 1)
 
+    def test_entry_history_reads_only_committed_audit_and_pages_the_same_events(self):
+        from format3_store import Compatibility
+        from read_cache import committed_inputs
+        from review_decisions import issue_history, keep, latest_published
+
+        first, second, _ = self.seed()
+        issue = audit.event(
+            "review",
+            line_id=self.add(entry_id=first["id"]),
+            verdict="issue",
+            note="Check the receipt",
+            reviewer="Offline reviewer",
+        )
+        audit.append(self.ledger, issue)
+        message = audit.event(
+            "review-message",
+            actor="user",
+            review_issue_id=issue["id"],
+            operation_id=secrets.token_hex(16),
+            reply_to=issue["id"],
+            text="It includes delivery.",
+            request_hash="f" * 64,
+        )
+        audit.append(self.ledger, message)
+        url = f"/api/entries/{first['id']}/review-history"
+        pending = []
+
+        def during_save(point):
+            # Audit and receipt inserted, transaction still open.
+            if point == "receipt":
+                pending.append(client.get(url).json())
+
+        with self.client(worker=False) as client:
+            with patch.object(
+                Compatibility, "fault", staticmethod(during_save), create=True
+            ):
+                keep(self.settings, issue["id"], secrets.token_hex(16), "Keep it")
+            (before,) = pending
+            self.assertEqual([r["id"] for r in before["items"]], [message["id"]])
+            with (
+                patch("review_lookup.committed_snapshot", side_effect=AssertionError),
+                patch("read_cache.committed_inputs", wraps=committed_inputs) as read,
+            ):
+                pages = [
+                    client.get(url, params=dict(offset=i, limit=1)).json()
+                    for i in range(3)
+                ]
+                self.assertEqual(
+                    client.get(f"/api/entries/{second['id']}/review-history").json(),
+                    dict(items=[], next_offset=None),
+                )
+                read.assert_called_once_with(self.ledger, paths=[], audit=True)
+            _, rows = latest_published(self.ledger)
+            self.assertEqual(
+                pages,
+                [
+                    issue_history(
+                        rows, {issue["id"]}, i, 1, base=self.settings.base_path
+                    )
+                    for i in range(3)
+                ],
+            )
+            self.assertEqual([p["next_offset"] for p in pages], [1, None, None])
+            self.assertEqual(pages[1]["items"][0]["kind"], "review-resolution")
+
+        with (
+            self.client(worker=False, base_path="/other/") as other,
+            patch("read_cache.committed_inputs", wraps=committed_inputs) as read,
+        ):
+            self.assertEqual(
+                other.get(url).json(),
+                issue_history(rows, {issue["id"]}, base="/other/"),
+            )
+            read.assert_called_once_with(self.ledger, paths=[], audit=True)
+
+    def test_entry_history_rejects_bad_audit_before_caching(self):
+        self.add()
+        url = "/api/entries/0000000000000001/review-history"
+        with self.client(worker=False) as client:
+            row = audit.records(self.view)[0]
+            change = audit.event(
+                "change",
+                actor="user",
+                message="Earlier edit",
+                entries=[],
+                rules=[],
+                paths=[],
+                change_id="k" * 32,
+                commit="a" * 40,
+            )
+            other = dict(change, id=secrets.token_hex(16))
+            for rows, error in (
+                ([dict(row, unexpected=True)], "Invalid audit event"),
+                ([row, row], "Duplicate audit ID"),
+                ([change, dict(other, commit=None)], "Duplicate recorded change"),
+                (
+                    [change, dict(other, change_id="m" * 32)],
+                    "Duplicate recorded change",
+                ),
+            ):
+                with (
+                    self.subTest(rows=rows),
+                    patch(
+                        "read_cache.committed_inputs",
+                        return_value=(self.head(), {}, rows, [], []),
+                    ),
+                    self.assertRaisesRegex(ValueError, error),
+                ):
+                    client.get(url)
+            self.assertEqual(client.get(url).json(), dict(items=[], next_offset=None))
+
     def stopped_edit(self, drafts, url, body):
         """Save an Edit as its route does, stopping after the commit and before the draft update."""
         from corrections import apply

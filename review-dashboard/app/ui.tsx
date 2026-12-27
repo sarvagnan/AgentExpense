@@ -470,6 +470,29 @@ export function useRowNavigation<T>(
       : rows[0]
         ? idOf(rows[0])
         : null;
+  // Lists whose focus can move independently of selection can move just the two
+  // Tab stops without rendering all the rows. Keep the cursor by ID across filters.
+  const cursor = useRef<string | null>(null);
+  const setCursor = useCallback(
+    (id: string) => {
+      const items = elements.current;
+      const previous = items.get(cursor.current ?? "") ?? items.get(tabStop ?? "");
+      const next = items.get(id);
+      if (previous && previous !== next) previous.tabIndex = -1;
+      if (next && next.tabIndex !== 0) next.tabIndex = 0;
+      cursor.current = id;
+    },
+    [tabStop],
+  );
+  useLayoutEffect(() => {
+    // React only updates changed props. Reconcile even when a filter removes
+    // the cursor and the original first row still has the same JSX tabIndex.
+    if (!cursor.current || !tabStop) return;
+    const initial = elements.current.get(tabStop);
+    const current = elements.current.get(cursor.current);
+    if (initial) initial.tabIndex = current && current !== initial ? -1 : 0;
+    if (current && current !== initial) current.tabIndex = 0;
+  });
   const moveTo = useCallback(
     (row: T) => {
       onMove(row, "replace");
@@ -545,7 +568,7 @@ export function useRowNavigation<T>(
     (id: string, preventScroll = false) => elements.current.get(id)?.focus({ preventScroll }),
     [],
   );
-  return { onKeyDown, rowProps, focusRow };
+  return { onKeyDown, rowProps, focusRow, setCursor };
 }
 
 /** A selected cell fragment should finish its browser gesture without opening details. */

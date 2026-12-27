@@ -45,15 +45,19 @@ def audited_links(root):
     return result
 
 
+def statement_entry_ids(documents, root):
+    for statement in documents[root / "data/card-statements.json"]:
+        yield statement.get("assertion-id")
+        for member in statement.get("members", []):
+            yield member.get("entry-id")
+
+
+def claimed_by_statement(entry, claimed_ids):
+    return bool((entry["statement"] or {}).get("end") or entry["id"] in claimed_ids)
+
+
 def statement_locked(documents, root, entry):
-    return bool(
-        (entry["statement"] or {}).get("end")
-        or any(
-            s.get("assertion-id") == entry["id"]
-            or any(m.get("entry-id") == entry["id"] for m in s.get("members", []))
-            for s in documents[root / "data/card-statements.json"]
-        )
-    )
+    return claimed_by_statement(entry, statement_entry_ids(documents, root))
 
 
 def enforce_statement(before, after, documents, root):

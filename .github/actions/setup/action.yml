@@ -9,10 +9,10 @@ inputs:
     default: "true"
   hledger-version:
     description: Exact hledger version, the one development uses (Ubuntu's package is older and words errors differently)
-    default: "1.52.4"
+    default: "2.0.2"
   hledger-sha256:
     description: SHA-256 of that version's hledger-linux-x64.tar.gz, from its GitHub release
-    default: "f76a2e4088e162b7658e43077502569d5a6fdacd219b19bfb9aab6588b69643a" # pragma: allowlist secret (public release digest)
+    default: "86760358210eee46e083fcd195d55ddbeea050cc3a351da84f27fa2b1abedb30" # pragma: allowlist secret (public release digest)
   jj-version:
     description: Exact Jujutsu version
     default: "0.47.1"
@@ -39,7 +39,7 @@ runs:
       run: |
         mkdir -p "$RUNNER_TEMP/hledger"
         hledger_archive="$RUNNER_TEMP/hledger-${HLEDGER_VERSION}.tar.gz"
-        curl -fsSL -o "$hledger_archive" "https://github.com/simonmichael/hledger/releases/download/${HLEDGER_VERSION}/hledger-linux-x64.tar.gz"
+        curl -fsSL -o "$hledger_archive" "https://github.com/hledgerorg/hledger/releases/download/${HLEDGER_VERSION}/hledger-linux-x64.tar.gz"
         echo "${HLEDGER_SHA256}  $hledger_archive" | sha256sum --check --strict
         tar -xzf "$hledger_archive" -C "$RUNNER_TEMP/hledger"
         # Some releases wrap the binaries in an inner tar to keep their permissions.

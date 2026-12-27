@@ -246,6 +246,65 @@ class RuleTests(Fixture):
         )
         return rule
 
+    def test_payment_summary_reused_only_for_same_app_and_revision(self):
+        from payment_matches import options, preview
+
+        path = "/api/payment-matches"
+        rule = self.match_ledger("2026-11-15", ("1", "2026-11-14"))
+        self.activate_format3()
+        expected = preview(self.settings)
+        self.assertEqual([r["target"] for r in expected["rules"]], [rule["id"]])
+        with patch("payment_matches.options", wraps=options) as build:
+            with self.client(worker=False) as client:
+                cold = client.get(path)
+                self.assertEqual(cold.json(), expected)
+                warm = client.get(path, params=dict(target="", issue="", payment=""))
+                self.assertEqual(warm.content, cold.content)
+                self.assertEqual(build.call_count, 1)
+
+                self.assertEqual(
+                    client.get(path, params={"payment": "2" * 16}).json(), {"rules": []}
+                )
+                self.assertEqual(
+                    client.get(path, params={"issue": "missing"}).status_code, 409
+                )
+                self.assertIn(
+                    "candidates", client.get(path, params={"target": rule["id"]}).json()
+                )
+                self.assertEqual(client.get(path).content, cold.content)
+                self.assertEqual(build.call_count, 4)
+
+            with self.client(worker=False) as other:
+                self.assertEqual(other.get(path).content, cold.content)
+                self.assertEqual(build.call_count, 5)
+                saved = self.settle(other, "1", rule["date"])
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(other.get(path).json(), {"rules": []})
+
+    def test_payment_summary_keeps_captured_revision_during_save(self):
+        from payment_matches import options
+
+        path = "/api/payment-matches"
+        rule = self.match_ledger("2026-11-15", ("1", "2026-11-14"))
+        started, release = threading.Event(), threading.Event()
+
+        def held(*args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(15))
+            return options(*args, **kwargs)
+
+        with self.client(worker=False) as client, ThreadPoolExecutor(1) as pool:
+            with patch("payment_matches.options", side_effect=held):
+                pending = pool.submit(client.get, path)
+                try:
+                    self.assertTrue(started.wait(5))
+                    self.op("paused", rule_id=rule["id"])
+                finally:
+                    release.set()
+                before = pending.result(timeout=5).json()
+            self.assertEqual([r["target"] for r in before["rules"]], [rule["id"]])
+            self.assertEqual(client.get(path).json(), {"rules": []})
+
     def declare_travel(self):
         path = self.ledger / "data/accounts.json"
         accounts = read_json(path)

@@ -278,7 +278,21 @@ class StatementWrites(Fixture):
             b"2026-01-02,Fictional print order,-8.00\n"
             b"2026-01-02,Fictional print order,-8.00\n"
         )
-        self.apply_bank(sessions, self.read_bank(sessions, rows))
+        first = self.read_bank(sessions, rows)
+        # No reference or balance distinguishes these two rows. Establish
+        # membership explicitly before checking the next period's overlap.
+        for item, identity in zip(
+            first["plan"]["items"], (later, same_day), strict=True
+        ):
+            self.assertTrue(item["needs_user"])
+            self.assertIsNone(item["entry_id"])
+            sessions.decide(
+                first["id"],
+                item["row"]["serial"],
+                dict(action="match", entry_id=identity),
+            )
+        applied = self.apply_bank(sessions, sessions.get(first["id"]))
+        self.assertEqual(applied["result"]["added"], 0)
         path = self.ledger / "data/accounts.json"
         declarations = self.stored("data/accounts.json")
         statement = declarations["accounts"][test_readers.BANK]["statement"]

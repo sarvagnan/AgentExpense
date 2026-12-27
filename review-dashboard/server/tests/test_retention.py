@@ -3,6 +3,7 @@
 from copy import deepcopy
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from itertools import product
 import secrets
 from threading import Event, Thread
 from unittest.mock import patch
@@ -15,7 +16,7 @@ from support import (
 )
 from audit import records
 from drafts import Drafts
-from retention_service import AdditionTimes, Retention
+from retention_service import AdditionTimes, Retention, coverage
 from replacements import entry_hash
 from store import load, dump, entries
 
@@ -53,6 +54,29 @@ class RetentionTests(Fixture):
     def delete(self, entry):
         return self.op("delete", entry_id=entry["id"], version=entry_hash(entry))
 
+    def test_pending_edit_status_follows_deletion_and_restore_by_id(self):
+        from corrections import open_form
+
+        e = self.add(source="Bills/2026-10-29/Willow.txt")
+        draft = open_form(self.settings, self.drafts, e["id"])
+        draft["hand_form"]["entry"]["description"] = "Unsaved change"
+        self.drafts.put(draft)
+        url = f"/api/drafts/{draft['id']}/edit-status"
+        unchanged = dict(entry_id=e["id"], date=e["date"], changed=False)
+        with self.client(worker=False) as client:
+            self.assertEqual(client.get(url).json(), unchanged)
+            deleted = self.delete(e)
+            self.assertEqual(
+                client.get(url).json(), dict(entry_id=e["id"], date=None, changed=True)
+            )
+            with self.assertRaisesRegex(ValueError, "Unknown entry"):
+                open_form(self.settings, self.drafts, e["id"])
+            self.op("restore", item_id=deleted["item_id"])
+            self.assertEqual(client.get(url).json(), unchanged)
+            self.assertEqual(
+                self.drafts.get(draft["id"])["hand_form"], draft["hand_form"]
+            )
+
     def test_delete_restore_exact_files_idempotent_and_commit_format(self):
         e = self.add(source="Bills/2026-10-29/Willow.txt")
         before = deepcopy(e)
@@ -77,6 +101,7 @@ class RetentionTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             out = response.json()
             self.assertEqual(entries(load(self.view)), [])
+            self.assertTrue(client.get("/api/setup").json()["fresh"])
             self.assertFalse((self.ledger / e["evidence"][0]).exists())
             self.assertTrue(client.post(path, json=body).json()["replayed"])
             self.assertEqual(
@@ -88,6 +113,7 @@ class RetentionTests(Fixture):
             )
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(entries(load(self.view)), [before])
+            self.assertFalse(client.get("/api/setup").json()["fresh"])
             self.assertEqual((self.ledger / e["evidence"][0]).read_bytes(), file)
             self.assertEqual(
                 (self.view / expense_path.relative_to(self.ledger)).read_bytes(),
@@ -109,6 +135,11 @@ class RetentionTests(Fixture):
         self.assertTrue(self.service.committed_status(e["id"])["offered"])
         self.now += timedelta(days=8)
         self.assertIn("window", self.service.committed_status(e["id"])["reason"])
+        preview = self.service.committed_preview(
+            dict(delete_days=30, trash_days=7, saved_hours=24)
+        )
+        self.assertIn(e["id"], [row["id"] for row in preview["deletable_again"]])
+        # An intervening balance must still block a Delete inside the original window.
         self.now -= timedelta(days=8)
         docs = self.load()
         docs[self.ledger / "data/accounts.json"]["accounts"][
@@ -406,6 +437,150 @@ class RetentionTests(Fixture):
                 ),
                 ("editing", None, None),
             )
+
+    def test_delete_preview_matches_individual_coverage_with_one_sort(self):
+        day = "2026-10-15"
+        bank = posting("bank", "-1")
+        credit = posting("bank", "1")
+        card = posting("card", "-1")
+        cash = posting("cash", "-1")
+        wallet = posting("wallet", "-1")
+        other = posting("other", "-1")
+
+        def payment(name, *postings, date=day, **fields):
+            return store_entry(name, date, name, list(postings), **fields)
+
+        candidates = [
+            payment("after", bank, date="2026-10-16"),
+            payment("direct", cash, statement={"end": day}),
+            payment("member", cash),
+            payment("assertion", cash),
+            payment("shared", cash),
+            payment("equal", bank),
+            payment("two payers", other, bank),
+            payment("refund", credit, posting("card", "1")),
+            payment("negative category", posting("expense", "-1"), credit),
+            payment("cash paid", cash, credit),
+            payment("wallet paid", credit, wallet),
+            payment("card paid", card, credit),
+            payment("other bank", other, credit),
+            payment("before", bank, date="2026-10-14"),
+        ]
+        statements = [
+            {"assertion-id": "assertion", "members": [{"entry-id": "shared"}]},
+            {"members": [{"entry-id": "member"}, {"entry-id": "shared"}, {}]},
+        ]
+        balance = {"assert": {"amount": "5", "commodity": "INR"}}
+        rows = [
+            *candidates,
+            payment("latest", posting("bank", "0", **balance)),
+            payment("older", posting("bank", "0", **balance), date="2026-10-01"),
+            payment("card balance", posting("card", "0", **balance)),
+        ]
+        docs = {
+            self.ledger / "data/expenses/2026.json": rows,
+            self.ledger / "data/card-statements.json": statements,
+            self.ledger / "data/accounts.json": {
+                "accounts": {
+                    name: {"kind": kind}
+                    for name, kind in [
+                        ("bank", "bank"),
+                        ("other", "bank"),
+                        ("cash", "cash"),
+                        ("wallet", "wallet"),
+                        ("card", "card"),
+                    ]
+                }
+            },
+        }
+        added = (self.now - timedelta(days=10)).isoformat()
+        self.service.history.times = {e["id"]: added for e in candidates}
+        before = dict(delete_days=7, trash_days=7, saved_hours=24)
+
+        def preview():
+            with patch("retention_service.entries", wraps=entries) as sorted_rows:
+                result = self.service.preview(
+                    dict(before, delete_days=30),
+                    documents=docs,
+                    lines=[],
+                    before=before,
+                )
+            sorted_rows.assert_called_once_with(docs)
+            expected = [
+                dict(id=e["id"], description=e["description"])
+                for e in entries(docs)
+                if e in candidates and not coverage(docs, self.ledger, e)
+            ]
+            self.assertEqual(result["deletable_again"], expected)
+            return [e["id"] for e in expected]
+
+        self.assertEqual(
+            preview(), ["cash paid", "wallet paid", "card paid", "other bank", "after"]
+        )
+        # A second preview sees changed claims and balances, even for the same IDs.
+        statements.clear()
+        rows[:] = candidates
+        self.assertEqual(len(preview()), len(candidates) - 1)
+
+    def test_delete_preview_matches_coverage_across_payment_pairs_and_dates(self):
+        accounts = {
+            "first": {"kind": "bank"},
+            "second": {"kind": "bank"},
+            "card": {"kind": "card"},
+            "cash": {"kind": "cash"},
+            "wallet": {"kind": "wallet"},
+            "category": {},
+        }
+        days = ["2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02"]
+        amounts = [("-1", "1"), ("0", "-0.00"), ("1", "1"), ("-1", "-0.01")]
+        members = []
+        statements = [{"members": members}]
+        by_year = {"2025": [], "2026": []}
+        history = AdditionTimes()
+        added = (self.now - timedelta(days=10)).isoformat()
+        for i, (day, a, b, (x, y)) in enumerate(
+            product(days, accounts, accounts, amounts)
+        ):
+            identity = f"{i:016x}"
+            row = store_entry(
+                identity, day, f"{a} and {b}", [posting(a, x), posting(b, y)]
+            )
+            if i % 13 == 0:
+                row["statement"] = {"end": day}
+            if i % 17 == 0:
+                members.append({"entry-id": identity})
+            if i % 19 == 0:
+                statements.append({"assertion-id": identity})
+            by_year[day[:4]].append(row)
+            history.times[identity] = added
+
+        # Ineligible assertions cover different dates on each bank. A later card
+        # assertion must not extend either bank's coverage or lock card payments.
+        for account, day in zip(("first", "second", "card"), days[1:], strict=True):
+            balance = posting(
+                account, "0", **{"assert": {"amount": "1", "commodity": "INR"}}
+            )
+            by_year[day[:4]].append(store_entry(account, day, "Balance", [balance]))
+        docs = {
+            self.ledger / "data/accounts.json": {"accounts": accounts},
+            self.ledger / "data/card-statements.json": statements,
+            self.ledger / "data/expenses/2025.json": by_year["2025"],
+            self.ledger / "data/expenses/2026.json": by_year["2026"],
+        }
+        before = dict(delete_days=7, trash_days=7, saved_hours=24)
+        result = self.service.preview(
+            dict(before, delete_days=30),
+            documents=docs,
+            lines=[],
+            before=before,
+            history=history,
+        )
+        expected = [
+            row["id"]
+            for row in entries(docs)
+            if row["id"] in history.times and not coverage(docs, self.ledger, row)
+        ]
+        self.assertEqual([row["id"] for row in result["deletable_again"]], expected)
 
     def test_settings_preview_immediate_effects_and_permanent_removal(self):
         e = self.add()
