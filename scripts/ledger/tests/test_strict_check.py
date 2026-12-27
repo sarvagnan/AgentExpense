@@ -87,6 +87,10 @@ def hledger_reason(stderr):
         ("Strict account checking", "account"),
         ("Strict commodity checking", "commodity"),
         ("Ordered dates checking", "ordereddates"),
+        (
+            "commodity symbols containing digits or other special characters",
+            "parseable",
+        ),
         ("expecting", "parseable"),
         ("unexpected", "parseable"),
         ("Please include a decimal point", "parseable"),

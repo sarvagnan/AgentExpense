@@ -108,7 +108,7 @@ class DoctorFixture(unittest.TestCase):
             executable(self.tools / tool, "exit 0\n")
         executable(
             self.tools / "hledger",
-            'echo "hledger ${HLEDGER_STUB_VERSION:-1.52.4}, fictional"\n',
+            'echo "hledger ${HLEDGER_STUB_VERSION:-2.0.2}, fictional"\n',
         )
         executable(self.tools / "git", 'echo "git version 2.54.0"\n')
         # Only the stub agent programs exist, and their first bytes count as native.
@@ -186,7 +186,7 @@ class DoctorTests(DoctorFixture):
         )
         self.assertIn("3.11.1", rows["Python"].detail)
         self.assertIn("3.14.7", rows["Python packages"].detail)
-        self.assertEqual(rows["hledger"].detail, "1.52.4 (needs 1.25+)")
+        self.assertEqual(rows["hledger"].detail, "2.0.2 (needs 1.25+)")
         self.assertEqual(
             rows["Agent adapter"].detail,
             f"codex 0.166.0, tested version, at {self.tools}/codex (sign-in not checked)",

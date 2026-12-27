@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- CI and browser test containers now use hledger 2.0.2. The strict-check tests
+  recognize its error for unquoted commodity symbols containing digits.
+
+### Upgrade notes
+
+1. No application or ledger changes are required. hledger remains optional.
+2. To reproduce the CI checks locally, use hledger 2.0.2.
+
 ## [0.4.2] - 2026-12-26
 
 ### Added

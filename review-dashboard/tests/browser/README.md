@@ -176,7 +176,7 @@ records the actions; ordinary runs never prune images.
 
 The networked build container installs Node from `.node-version` through fnm
 1.39.0, uv 0.12.13, Python 3.14.7 with the server's locked dependencies, hledger
-1.52.4, jj 0.47.1, and Playwright 1.64.1 with Chromium's headless shell, Firefox,
+2.0.2, jj 0.47.1, and Playwright 1.64.1 with Chromium's headless shell, Firefox,
 WebKit and their system dependencies. Distribution sources are Debian, the
 tools' official releases, Node's distribution, Playwright's distribution and the
 npm/PyPI registries required by the package locks. Application package lifecycle
