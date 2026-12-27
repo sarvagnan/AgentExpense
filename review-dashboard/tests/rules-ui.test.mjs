@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createTestServer, sourceApplication } from "./test-isolation.mjs";
+import { hookHarness } from "./hook-harness.mjs";
 import { loadPublishedData } from "./load-data.mjs";
 import { buildData, buildLedger } from "./build-data.mjs";
 import { entry as storeEntry, posting, rule as storeRule } from "./store-fixtures.mjs";
@@ -409,6 +410,70 @@ test("guess card renders payment choices, duplicate entry link, missing payer an
     await server.close();
   }
 });
+test("last payment links keep the first match by either ID and follow both snapshots", (t) => {
+  const data = {
+    dashboard: {
+      transactions: [
+        { id: "first/row", storeId: "alias", date: "2026-02-02" },
+        { id: "alias", storeId: "first/row", date: "2026-03-01" },
+        { id: "last", storeId: "alias", date: "2026-04-01" },
+      ],
+    },
+  };
+  let today = "2026-06-30";
+  const h = hookHarness("../app/entry-links.ts", {
+    "./data": data,
+    "./date-time": { localDate: () => today },
+  });
+  t.after(() => h.close());
+  const paid = (id) => ({ last_payment: { id } });
+  let rules = [paid("alias"), paid("first/row"), {}, paid("alias"), paid("missing?")];
+  const links = h.render((m) => m.useLastPaymentLinks(rules));
+  assert.equal(links("alias"), "/expenses/explorer/?month=2026-02&entry=first%2Frow");
+  assert.equal(links("first/row"), links("alias"));
+  assert.equal(links("missing?"), "/expenses/explorer/?month=2026-06&entry=missing%3F");
+  today = "2026-07-01";
+  assert.equal(h.render(), links);
+  assert.equal(links("missing?"), "/expenses/explorer/?month=2026-07&entry=missing%3F");
+
+  rules = [paid("last"), paid("alias")];
+  assert.equal(h.render()("last"), "/expenses/explorer/?month=2026-04&entry=last");
+  data.dashboard = { transactions: data.dashboard.transactions.slice(1) };
+  assert.equal(h.render()("alias"), "/expenses/explorer/?month=2026-03&entry=alias");
+});
+
+test("Rules reads transactions at most once and stops when all payments are found", (t) => {
+  const reads = [];
+  const transactions = new Proxy(
+    ["one", "two", "three"].map((id) => ({ id, date: "2026-02-01" })),
+    {
+      get(rows, key) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads.push(key);
+        return rows[key];
+      },
+    },
+  );
+  const h = hookHarness("../app/entry-links.ts", {
+    "./data": { dashboard: { transactions } },
+    "./date-time": {},
+  });
+  t.after(() => h.close());
+  const one = { last_payment: { id: "one" } };
+  const two = { last_payment: { id: "two" } };
+  h.render((m) => m.useLastPaymentLinks([{}]));
+  assert.deepEqual(reads, []);
+  const single = h.render((m) => m.useLastPaymentLinks([one]));
+  assert.equal(single("one"), "/expenses/explorer/?month=2026-02&entry=one");
+  assert.deepEqual(reads, ["0"]);
+  reads.length = 0;
+  const rules = [one, two, one];
+  const links = h.render((m) => m.useLastPaymentLinks(rules));
+  assert.equal(links("two"), "/expenses/explorer/?month=2026-02&entry=two");
+  assert.equal(links("one"), "/expenses/explorer/?month=2026-02&entry=one");
+  assert.equal(h.render(), links);
+  assert.deepEqual(reads, ["0", "1"]);
+});
+
 test("Rules rows render lifecycle controls, native facts, review proposals and offline disabled controls", async () => {
   const server = await createTestServer({
     server: { middlewareMode: true, hmr: false, ws: false },
