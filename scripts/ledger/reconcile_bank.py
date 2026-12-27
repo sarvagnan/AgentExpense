@@ -1,6 +1,7 @@
 """Balance-style statement proposals and persistent overlap identity, with no writes."""
 
-from collections import Counter
+from collections import Counter, defaultdict
+from functools import cached_property
 from decimal import Decimal
 import re
 from statement_readers import signed, money_text, card_debt
@@ -58,6 +59,62 @@ def identifiers(entry):
     )
 
 
+def _normal(value):
+    return re.sub(r"[\W_]+", " ", value.casefold()).strip()
+
+
+class _History:
+    """Narrow the original scans without changing ledger order or deciding matches."""
+
+    def __init__(self, previous, available, account):
+        self.available = available
+        self.account = account
+        self.by_date = defaultdict(list)
+        for member in previous:
+            self.by_date[member["date"]].append(member)
+
+    def members(self, row):
+        return self.by_date.get(row["date"], ())
+
+    @cached_property
+    def by_amount(self):
+        groups = defaultdict(list)
+        for entry in self.available:
+            try:
+                amount = card_amount(entry, self.account)
+            except ValueError:
+                # Multiple account postings may be ineligible. Let row_candidates
+                # validate them only after the original membership/currency checks.
+                return None
+            groups[amount].append(entry)
+        return groups
+
+    def candidates(self, row):
+        # A foreign match can have a different recorded amount.
+        if row.get("foreignAmount") or self.by_amount is None:
+            return self.available
+        return self.by_amount.get(signed(row), ())
+
+    @cached_property
+    def by_description(self):
+        groups = defaultdict(list)
+        for entry in self.available:
+            if entry["status"] == "confirmed" and (
+                key := _normal(entry["description"])
+            ):
+                groups[key].append(entry)
+        return groups
+
+    def precedent(self, row):
+        group = self.by_description.get(_normal(row["description"]), ())
+        # max keeps the first entry on ties, even if its postings cannot be copied.
+        return max(
+            (entry for entry in group if entry["date"] < row["date"]),
+            key=lambda entry: entry["date"],
+            default=None,
+        )
+
+
 def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserved=()):
     account, rows = statement["account"], statement["rows"]
     actual = {e["id"]: e for e in entries(documents)}
@@ -80,6 +137,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
     fixed = fixed or {}
     used, result = set(reserved), []
     debt = card_debt(statement)
+    history = _History(previous, available, account)
     for row in rows:
         if row["serial"] in fixed:
             result.append(fixed[row["serial"]])
@@ -121,13 +179,14 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
             )
             result.append(item)
             continue
+        members = history.members(row)
         overlaps = (
-            {m["entry-id"] for m in previous if possible_overlap(row, m)}
+            {m["entry-id"] for m in members if possible_overlap(row, m)}
             if not debt
             else set()
         )
         exact_overlaps = (
-            {m["entry-id"] for m in previous if same_row(row, m)} if not debt else set()
+            {m["entry-id"] for m in members if same_row(row, m)} if not debt else set()
         )
         distinct = bool(row.get("reference") or row.get("balance") is not None)
         if (
@@ -151,7 +210,7 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
         reference = row.get("reference")
         eligible = [
             e
-            for e in available
+            for e in history.candidates(row)
             if (not debt or not (e["statement"] or {}).get("end"))
             and (
                 e["id"] not in filed_ids
@@ -252,17 +311,8 @@ def bank_plan(documents, statement, root, start_date=None, *, fixed=None, reserv
             if start_date:
                 item["duplicate_reason"] = "imported-after-start"
         if not candidates and item["needs_user"] and not row.get("foreignAmount"):
-            normal = lambda value: re.sub(r"[\W_]+", " ", value.casefold()).strip()
-            precedent = [
-                e
-                for e in available
-                if normal(row["description"])
-                and e["status"] == "confirmed"
-                and e["date"] < row["date"]
-                and normal(e["description"]) == normal(row["description"])
-            ]
-            if precedent:
-                template = max(precedent, key=lambda e: e["date"])
+            template = history.precedent(row)
+            if template:
                 postings = None
                 if len(template["postings"]) == 2 and all(
                     p["commodity"]
