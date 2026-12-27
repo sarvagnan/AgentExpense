@@ -10,6 +10,7 @@ import {
   accountGroup,
   accountActivity,
   balanceAccounts,
+  holdingActivities,
   valueSeries,
 } from "../app/account-balances.ts";
 const transaction = (id, date, sequence, amount, currency = "INR") => ({
@@ -53,6 +54,77 @@ test("running balances retain earlier history and stable same-day order; repeate
       ["late", 90.3],
     ],
   );
+});
+test("holding activity preserves each entry occurrence and infers cost across dates and commodities", () => {
+  const funds = [
+    { account: "Broker", currency: "ALPHA" },
+    { account: "Broker", currency: "BETA" },
+    { account: "Savings", currency: "GAMMA" },
+  ];
+  const purchase = {
+    ...transaction("purchase", "2026-08-01", 1),
+    postings: [
+      { ...funds[0], amount: 2, cost: 30 },
+      { ...funds[2], amount: 1, cost: 10, costCurrency: "USD" },
+      { ...funds[0], amount: 1, cost: 15 },
+      { ...funds[1], amount: 1, cost: 20 },
+    ],
+  };
+  const entries = [
+    {
+      ...transaction("future", "2026-09-01", 3),
+      postings: [{ ...funds[1], amount: 5, cost: 100, costCurrency: "EUR" }],
+    },
+    {
+      ...transaction("sale", "2026-08-01", 2),
+      postings: [{ ...funds[0], amount: -2, costCurrency: "INR" }],
+    },
+    transaction("unrelated", "2026-07-31", 0, 15),
+    purchase,
+    purchase,
+  ];
+  const asOf = "2026-08-31";
+  for (const count of [0, 1, 2, 3]) {
+    const selected = funds.slice(0, count);
+    assert.deepEqual(
+      holdingActivities(entries, selected, asOf),
+      selected.map((account) => ({
+        account,
+        activity: accountActivity(entries, account.account, account.currency, asOf),
+      })),
+    );
+  }
+  const [alpha] = holdingActivities(entries, funds, asOf);
+  assert.deepEqual(
+    alpha.activity.map((row) => [row.entry.id, row.balance, row.costs]),
+    [
+      ["purchase", 3, { EUR: 45 }],
+      ["purchase", 6, { EUR: 90 }],
+      ["sale", 4, { EUR: 60 }],
+    ],
+  );
+});
+test("many holdings scan unrelated postings only once", () => {
+  const funds = Array.from({ length: 40 }, (_, i) => ({ account: `Fund ${i}`, currency: "UNITS" }));
+  let scans = 0;
+  const expense = transaction("expense", "2026-08-01", 1, -10);
+  const entries = [
+    {
+      ...expense,
+      get postings() {
+        scans++;
+        return expense.postings;
+      },
+    },
+    {
+      ...transaction("purchase", "2026-08-02", 2),
+      postings: funds.map((fund) => ({ ...fund, amount: 1, cost: 10, costCurrency: "INR" })),
+    },
+  ];
+  const holdings = holdingActivities(entries, funds, "2026-08-31");
+  assert.equal(holdings.length, funds.length);
+  assert.ok(holdings.every(({ activity }) => activity.length === 1));
+  assert.equal(scans, 1);
 });
 test("card liabilities and their activity use the entry date", () => {
   const purchase = {

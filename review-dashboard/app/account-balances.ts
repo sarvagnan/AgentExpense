@@ -239,6 +239,35 @@ export function accountActivity<T extends Entry>(
   }
   return result;
 }
+/** Calculate each holding's activity without scanning the entire ledger for every fund. */
+export function holdingActivities<T extends Entry, A extends { account: string; currency: string }>(
+  entries: T[],
+  funds: A[],
+  asOf: string,
+) {
+  const activityFor = (account: A, rows: T[]) => ({
+    account,
+    activity: accountActivity(rows, account.account, account.currency, asOf),
+  });
+  if (funds.length <= 2) return funds.map((account) => activityFor(account, entries));
+
+  // Keep input order, future entries and other commodities: the first cost currency
+  // anywhere in the account supplies the default, even for earlier purchases.
+  const byAccount = new Map<string, { rows: T[]; lastIndex: number }>();
+  for (const { account } of funds) byAccount.set(account, { rows: [], lastIndex: -1 });
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    for (const posting of entry.postings) {
+      const group = byAccount.get(posting.account);
+      // accountActivity handles all matching postings together, once per entry.
+      if (group && group.lastIndex !== i) {
+        group.rows.push(entry);
+        group.lastIndex = i;
+      }
+    }
+  }
+  return funds.map((account) => activityFor(account, byAccount.get(account.account)!.rows));
+}
 /** The latest NAV on or before a day. */
 export function priceOn(series: PriceSeries | undefined, day: string) {
   if (!series) return null;
