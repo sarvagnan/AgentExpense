@@ -5,7 +5,7 @@ use agentexpense_core::commands::{self, Plan, plan};
 use agentexpense_core::documents::Posting;
 use agentexpense_store::sqlite::format3::{
     Compatibility, EvidenceBusy as Busy, Format3, Result, committed_read, create, identity,
-    sha256_bytes, sha256_file,
+    setup_status, sha256_bytes, sha256_file,
 };
 use agentexpense_store::write::{ApplyError, WriteStore};
 use pyo3::prelude::*;
@@ -44,6 +44,17 @@ fn has_custom_file_sha256(callbacks: &Bound<'_, PyAny>) -> bool {
 #[pyfunction]
 pub(crate) fn format3_identity(database: PathBuf) -> PyResult<(String, String, i64)> {
     identity(&database).map_err(value_error)
+}
+
+#[pyfunction]
+pub(crate) fn format3_setup_status(
+    py: Python<'_>,
+    database: PathBuf,
+    uuid: &str,
+    incarnation: &str,
+) -> PyResult<(bool, Vec<String>)> {
+    py.detach(|| setup_status(&database, uuid, incarnation))
+        .map_err(value_error)
 }
 
 /// Create the database of a new, empty ledger. The caller validates it through `SqliteCandidate`.

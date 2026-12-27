@@ -37,12 +37,16 @@ def require_fresh(root, documents=None):
 
 
 def status(settings):
-    documents = load(settings.ledger)
-    accounts = documents[settings.ledger / "data/accounts.json"]["accounts"]
-    return dict(
-        fresh=is_fresh(settings.ledger, documents),
-        accounts=[name for name, meta in accounts.items() if meta.get("kind")],
+    from agentexpense_core import format3_setup_status
+    from ledger_manifest import SQLITE_DATABASE, sqlite_identity
+
+    identity = sqlite_identity(settings.ledger)
+    if not identity:
+        raise ValueError("Expected a SQLite ledger")
+    fresh, accounts = format3_setup_status(
+        settings.ledger / SQLITE_DATABASE, identity[0], identity[1]
     )
+    return dict(fresh=fresh, accounts=accounts)
 
 
 def _currency(code):

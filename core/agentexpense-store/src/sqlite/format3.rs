@@ -195,6 +195,32 @@ pub fn identity(path: &Path) -> Result<(String, String, i64)> {
     state(&db)
 }
 
+/// Read both parts of setup recovery from one committed snapshot. Entries in
+/// Trash and old entry origins do not close setup.
+pub fn setup_status(database: &Path, uuid: &str, incarnation: &str) -> Result<(bool, Vec<String>)> {
+    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(2))?;
+    check_header(&db)?;
+    let read = db.unchecked_transaction()?;
+    let (current_uuid, current_incarnation, _) = state(&read)?;
+    if current_uuid != uuid || current_incarnation != incarnation {
+        return Err(invalid(
+            "The format 3 database was replaced. Reopen the ledger.",
+        ));
+    }
+    let fresh = read.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM entries) AND NOT EXISTS (SELECT 1 FROM statements)",
+        [],
+        |row| row.get(0),
+    )?;
+    let accounts = read
+        .prepare("SELECT name FROM accounts WHERE kind <> '' ORDER BY position")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    read.commit()?;
+    Ok((fresh, accounts))
+}
+
 type CommittedRead = (
     String,
     Map<String, Value>,
