@@ -57,7 +57,7 @@ import { displayAccountLabel, summarizeAccounts } from "./account-labels";
 import { paymentSide } from "./payment-side";
 import { commodityAmount } from "../scripts/formatting.mjs";
 import { niceScale, trendMonths } from "./chart-scale";
-import { useEntryTextTooltip } from "./entry-text-tooltip";
+import { EntryTableScroll } from "./entry-text-tooltip";
 import { sortTransactions, type SortKey, type SortDirection } from "./transaction-sort";
 
 const AccountSummary = lazy(() => import("./account-summary"));
@@ -1454,14 +1454,12 @@ export const Explorer = memo(function Explorer({
     payment: 152,
     amount: 112,
   });
-  const [cursor, setCursor] = useState<string | null>(null);
   // Entries chosen for one change. The choice survives filters and months.
   const [selecting, setSelecting] = useState(false),
     [picked, setPicked] = useState<ReadonlySet<string>>(new Set()),
     [changing, setChanging] = useState(false),
     [changed, setChanged] = useState(0);
   const selectButton = useRef<HTMLButtonElement>(null);
-  const textTooltip = useEntryTextTooltip();
   const { allMonthKeys, hasAnyExpenses } = useMemo(
     () => ({
       allMonthKeys: monthKeys(snapshot),
@@ -1564,22 +1562,18 @@ export const Explorer = memo(function Explorer({
     },
     [setMonth, setCategory, setDay, setSelectedId],
   );
-  const select = useCallback(
-    (item: Transaction) => {
-      setSelectedId(item.id);
-      setCursor(item.id);
-    },
-    [setSelectedId],
-  );
   const idOf = useCallback((item: Transaction) => item.id, []);
   const follow = useCallback(
     (item: Transaction) => {
-      setCursor(item.id);
       if (selectedId) setSelectedId(item.id, "replace");
     },
     [selectedId, setSelectedId],
   );
-  const rows = useRowNavigation(filtered, idOf, cursor || selectedId || null, follow, 0, describe);
+  const rows = useRowNavigation(filtered, idOf, selectedId || null, follow, 0, describe);
+  const select = (item: Transaction) => {
+    setSelectedId(item.id);
+    rows.setCursor(item.id);
+  };
   const close = useCallback(() => {
     const id = selectedId;
     setSelectedId("");
@@ -1635,7 +1629,6 @@ export const Explorer = memo(function Explorer({
 
   return (
     <div className="split">
-      {textTooltip.element}
       {changing && (
         <ChangeDialog
           entries={[...picked]}
@@ -1826,7 +1819,7 @@ export const Explorer = memo(function Explorer({
                 </button>
               </div>
             )}
-            <div className="table-scroll">
+            <EntryTableScroll setCursor={rows.setCursor}>
               <table className="data-table entries-table" role="table">
                 <colgroup>
                   <col className="col-date" style={{ width: widths.date }} />
@@ -1926,7 +1919,6 @@ export const Explorer = memo(function Explorer({
                                 aria-label={entryText}
                                 checked={picked.has(storeId)}
                                 onChange={(event) => pick([storeId], event.target.checked)}
-                                onFocus={() => setCursor(item.id)}
                               />
                               <span>{text}</span>
                             </label>
@@ -1944,11 +1936,6 @@ export const Explorer = memo(function Explorer({
                                 select(item);
                                 rows.focusRow(item.id);
                               }}
-                              onFocus={(event) => {
-                                setCursor(item.id);
-                                textTooltip.show(event, entryText);
-                              }}
-                              onBlur={textTooltip.hide}
                               onKeyDown={(event) => {
                                 if (menu.keyOpens(event))
                                   openMenu(event, item, event.currentTarget.closest("tr"));
@@ -1979,7 +1966,7 @@ export const Explorer = memo(function Explorer({
                   </button>
                 </div>
               )}
-            </div>
+            </EntryTableScroll>
           </section>
           <aside className="explorer-aside panel" aria-label="The month at a glance">
             <div className="explorer-day-filters">
@@ -2692,8 +2679,6 @@ export const Journal = memo(function Journal({
     "asc" | "desc",
   ];
   const [selectedId, setSelectedId] = useQueryState("entry", "");
-  const [cursor, setCursor] = useState<string | null>(null);
-  const textTooltip = useEntryTextTooltip();
   const { widths, resizer } = useColumnWidths("ledger-journal-columns", {
     type: 120,
     route: 260,
@@ -2763,12 +2748,11 @@ export const Journal = memo(function Journal({
   const idOf = useCallback((item: Transaction) => item.id, []);
   const follow = useCallback(
     (item: Transaction) => {
-      setCursor(item.id);
       if (selectedId) setSelectedId(item.id, "replace");
     },
     [selectedId, setSelectedId],
   );
-  const nav = useRowNavigation(rows, idOf, cursor || selectedId || null, follow, 0, describe);
+  const nav = useRowNavigation(rows, idOf, selectedId || null, follow, 0, describe);
   const close = useCallback(() => {
     const id = selectedId;
     setSelectedId("");
@@ -2788,7 +2772,7 @@ export const Journal = memo(function Journal({
         item,
         () => {
           setSelectedId(item.id);
-          setCursor(item.id);
+          nav.setCursor(item.id);
         },
         "explorer",
         month,
@@ -2797,7 +2781,7 @@ export const Journal = memo(function Journal({
     );
   const choose = (item: Transaction) => {
     setSelectedId(item.id);
-    setCursor(item.id);
+    nav.setCursor(item.id);
     nav.focusRow(item.id);
   };
   const heading = (key: JournalKey, label: string, width?: string, numeric = false) => (
@@ -2831,7 +2815,6 @@ export const Journal = memo(function Journal({
   return (
     <div className="split">
       {menu.element}
-      {textTooltip.element}
       <section className="page journal">
         <PageHeader title="Journal" subtitle={`Every ledger entry in ${monthLong(month)}, by day`}>
           <MemoMonthStepper
@@ -2861,7 +2844,7 @@ export const Journal = memo(function Journal({
         </PageHeader>
         <div className="journal-layout with-summary">
           <section className="panel journal-book" aria-label={`Journal for ${monthLong(month)}`}>
-            <div className="table-scroll">
+            <EntryTableScroll setCursor={nav.setCursor}>
               <table className="data-table journal-table" role="table">
                 <colgroup>
                   <col />
@@ -2920,11 +2903,6 @@ export const Journal = memo(function Journal({
                               aria-current={item.id === selectedId ? "true" : undefined}
                               aria-controls="transaction-inspector"
                               data-copy={formatCopyLine(item, amount)}
-                              onFocus={(event) => {
-                                setCursor(item.id);
-                                textTooltip.show(event, entryText);
-                              }}
-                              onBlur={textTooltip.hide}
                               onOpen={() => choose(item)}
                               onKeyDown={(event) => {
                                 if (menu.keyOpens(event))
@@ -2986,7 +2964,7 @@ export const Journal = memo(function Journal({
                   </button>
                 </div>
               )}
-            </div>
+            </EntryTableScroll>
           </section>
           <JournalSummary month={month} rows={rows} />
         </div>

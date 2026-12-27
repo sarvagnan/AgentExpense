@@ -68,6 +68,65 @@ async function initialMonthBookmark({ page, base, expect, record }) {
   record("initial load: an unsupported bookmarked month falls back once the snapshot arrives");
 }
 
+async function entryNavigation({ page, expect, control, go, refresh, record }, seed) {
+  for (const view of ["explorer", "journal"]) {
+    await go(view + "/?month=2026-11&q=Willow+retention");
+    const table = page.locator("." + view + " .data-table");
+    const stop = table.locator('[data-row-id][tabindex="0"]');
+    const row = (id) => table.locator(`[data-row-id="${id}"]`);
+    const assertStop = async (id) => {
+      await expect(stop).toHaveCount(1);
+      await expect(stop).toHaveAttribute("data-row-id", id);
+    };
+    const tip = page.locator(".entry-text-tooltip");
+    const url = page.url();
+    await assertStop(seed.old);
+    await row(seed.old).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(row(seed.shared)).toBeFocused();
+    await assertStop(seed.shared);
+    await expect(tip).toHaveText(await row(seed.shared).getAttribute("aria-label"));
+    assert.equal(page.url(), url);
+    await page.keyboard.press("Escape");
+    await expect(tip).toHaveCount(0);
+    await expect(row(seed.shared)).toBeFocused();
+
+    await table.locator('th[aria-label="Description"] button.sort-button').click();
+    await expect(table.locator("[data-row-id]").first()).toHaveAttribute("data-row-id", seed.plain);
+    await assertStop(seed.shared);
+    const search = page.locator("#" + view + "-search");
+    // The first row stays mounted while the cursor row disappears and returns.
+    await search.fill("Willow lunch");
+    await assertStop(seed.plain);
+    await search.fill("Willow retention");
+    await assertStop(seed.shared);
+    await row(seed.shared).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#entry-title")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page).toHaveURL(new RegExp("entry=" + seed.old));
+    await page.keyboard.press("Escape");
+    await expect(row(seed.old)).toBeFocused();
+    await assertStop(seed.old);
+    assert.equal(new URL(page.url()).searchParams.has("entry"), false);
+
+    const data = await holdViewPublication({ page, control, refresh }, (snapshot) => {
+      snapshot.transactions = snapshot.transactions.filter((item) => item.id !== seed.shared);
+    });
+    try {
+      await page.keyboard.press("ArrowUp");
+      await expect(row(seed.shared)).toBeFocused();
+      await assertStop(seed.shared);
+      await data.release();
+      await expect(row(seed.shared)).toHaveCount(0);
+      await assertStop(seed.plain);
+    } finally {
+      await data.release();
+    }
+    record(view + ": one row Tab stop across arrows, sort, filter, inspector and data replacement");
+  }
+}
+
 export async function runViewTiming({
   page,
   base,
@@ -109,6 +168,7 @@ export async function runViewTiming({
     await data.release();
   }
   record("views timing: Explorer search keeps focus and typing through a held data reload");
+  await entryNavigation({ page, expect, control, go, refresh, record }, seed);
 
   await quiesce();
   await control("reset-review", {});
