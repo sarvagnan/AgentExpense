@@ -3,6 +3,7 @@
 import gzip
 import json
 import logging
+import os
 import time
 
 from ledger_lock import ledger_lock
@@ -20,6 +21,33 @@ class DailyRefresh:
         self.next_check = 0
         self.retry_failed = False
         self.failed_version = None
+        self._cached_day = None
+
+    def _built_day(self):
+        path = public_data(self.settings.dashboard_data) / "dashboard.json.gz"
+        try:
+            dashboard = path.open("rb")
+        except FileNotFoundError:
+            self._cached_day = None
+            return None
+        with dashboard:
+            # Publication can replace the path between checks. Identify the file we read.
+            stat = os.fstat(dashboard.fileno())
+            identity = (
+                path,
+                stat.st_dev,
+                stat.st_ino,
+                stat.st_size,
+                stat.st_mtime_ns,
+                stat.st_ctime_ns,
+            )
+            if self._cached_day is not None and self._cached_day[0] == identity:
+                return self._cached_day[1]
+            self._cached_day = None
+            day = json.loads(gzip.decompress(dashboard.read()))["meta"].get("today")
+            if isinstance(day, str):
+                self._cached_day = (identity, day)
+            return day
 
     def tick(self):
         now = self.clock()
@@ -53,12 +81,7 @@ class DailyRefresh:
             source_matches = check_source(
                 self.settings.dashboard_data, self.settings.ledger
             )
-            path = public_data(self.settings.dashboard_data) / "dashboard.json.gz"
-            built_today = (
-                json.loads(gzip.decompress(path.read_bytes()))["meta"].get("today")
-                if path.exists()
-                else None
-            )
+            built_today = self._built_day()
             if source_matches and built_today == today and not self.retry_failed:
                 return
             try:

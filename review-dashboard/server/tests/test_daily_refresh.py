@@ -58,6 +58,49 @@ class DailyRefreshTests(unittest.TestCase):
         self.write({"meta": {"today": self.today}})
         return dict(data_stale=False, refresh_error=None)
 
+    def test_unchanged_dashboard_is_read_once_even_across_rollover(self):
+        self.write({"meta": {"today": self.today}})
+        with patch("daily_refresh.gzip.decompress", wraps=gzip.decompress) as decode:
+            self.job.tick()
+            self.time = 30
+            self.job.tick()
+            self.refresh.assert_not_called()
+            self.today = "2026-11-02"
+            self.time = 60
+            self.job.tick()
+            self.refresh.assert_called_once_with(force=True, day=self.today)
+            decode.assert_called_once()
+
+    def test_same_size_replacement_with_preserved_mtime_rechecks_day(self):
+        self.write({"meta": {"today": self.today}})
+        self.job.tick()
+        original = self.path.stat()
+        replacement = self.path.with_suffix(".tmp")
+        replacement.write_bytes(gzip.compress(b'{"meta": {"today": "2026-10-31"}}'))
+        self.assertEqual(replacement.stat().st_size, original.st_size)
+        os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+        replacement.replace(self.path)
+        self.time = 30
+        self.job.tick()
+        self.refresh.assert_called_once_with(force=True, day=self.today)
+
+    def test_corrupt_dashboard_after_cache_hit_backs_off_then_recovers(self):
+        self.write({"meta": {"today": self.today}})
+        self.job.tick()
+        self.path.write_bytes(b"bad gzip")
+        self.time = 30
+        with self.assertLogs("daily_refresh", level="ERROR"):
+            self.job.tick()
+        self.assertEqual(self.job.next_check, 630)
+        self.write({"meta": {"today": self.today}})
+        self.time = 629
+        self.job.tick()
+        self.refresh.assert_not_called()
+        self.time = 630
+        self.job.tick()
+        self.refresh.assert_called_once_with(force=True, day=self.today)
+        self.assertFalse(self.job.retry_failed)
+
     def test_startup_then_thirty_second_checks_and_local_day_rollover(self):
         self.job.tick()
         self.refresh.assert_called_once_with(force=True, day=self.today)
@@ -121,18 +164,21 @@ class DailyRefreshTests(unittest.TestCase):
                 self.assertEqual(self.refresh.call_count, 2)
 
     def test_missing_or_old_metadata_rebuilds_and_bad_json_backs_off(self):
+        self.write({"meta": {"today": self.today}})
+        self.job.tick()
         self.path.unlink()
+        self.time = 30
         self.job.tick()
         self.refresh.assert_called_once()
         self.write({"meta": {}})
-        self.time = 30
+        self.time = 60
         self.job.tick()
         self.assertEqual(self.refresh.call_count, 2)
         self.path.write_bytes(gzip.compress(b"{"))
-        self.time = 60
+        self.time = 90
         with self.assertLogs("daily_refresh", level="ERROR"):
             self.job.tick()
-        self.assertEqual(self.job.next_check, 660)
+        self.assertEqual(self.job.next_check, 690)
         self.refresh.assert_called_with(force=True, day=self.today)
 
     def test_partially_published_refresh_still_retries_after_backoff(self):
@@ -158,17 +204,19 @@ class DailyRefreshTests(unittest.TestCase):
         self.refresh.assert_not_called()
 
     def test_fresh_data_from_another_ledger_still_refuses(self):
+        self.write({"meta": {"today": self.today}})
+        self.job.tick()
         stamp = self.settings.dashboard_data / "app/data/.source-ledger.json"
         stamp.parent.mkdir(parents=True)
         stamp.write_text(
             json.dumps({"format": 1, "ledger": str(self.settings.ledger / "another")})
         )
-        self.write({"meta": {"today": self.today}})
+        self.time = 30
         with self.assertLogs("daily_refresh", level="ERROR"):
             self.job.tick()
         self.refresh.assert_not_called()
         self.assertTrue(self.job.retry_failed)
-        self.assertEqual(self.job.next_check, 600)
+        self.assertEqual(self.job.next_check, 630)
 
     def test_explicit_source_replacement_rebuilds_even_when_the_other_data_is_fresh(
         self,
