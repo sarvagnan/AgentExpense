@@ -246,23 +246,54 @@ class CurrencyAnswer(BaseModel):
     estimate: bool = True
 
 
-def sniff(data, filename=None):
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            kind = FORMATS.get(image.format)
-            image.verify()
-            if kind:
-                return kind
-    except (OSError, ValueError, SyntaxError):
-        pass
-    if data.startswith(b"%PDF-"):
+class _UploadView(io.RawIOBase):
+    """Borrow the multipart spool without giving a validator ownership of it."""
+
+    def __init__(self, spool):
+        self.spool = spool
+        spool.seek(0)
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        return self.spool.seek(offset, whence)
+
+    def readinto(self, buffer):
+        return self.spool.readinto(buffer)
+
+
+def sniff(spool, filename=None):
+    # A buffered view fills short reads and can be closed by its parser. Each
+    # parser starts at byte zero, even if the previous one failed midway.
+    with io.BufferedReader(_UploadView(spool)) as stream:
+        header = stream.read(8)
+        stream.seek(0)
+        try:
+            with Image.open(stream) as image:
+                kind = FORMATS.get(image.format)
+                image.verify()
+                if kind:
+                    return kind
+        except (OSError, ValueError, SyntaxError):
+            pass
+    if header.startswith(b"%PDF-"):
         try:
             from pypdf import PdfReader
 
-            reader = PdfReader(io.BytesIO(data))
-            if reader.is_encrypted and not reader.decrypt(""):
-                return ".pdf", "application/pdf"
-            with pdfium.PdfDocument(data) as pdf:
+            with (
+                io.BufferedReader(_UploadView(spool)) as stream,
+                PdfReader(stream) as reader,
+            ):
+                if reader.is_encrypted and not reader.decrypt(""):
+                    return ".pdf", "application/pdf"
+            with (
+                io.BufferedReader(_UploadView(spool)) as stream,
+                pdfium.PdfDocument(stream) as pdf,
+            ):
                 if len(pdf):
                     return ".pdf", "application/pdf"
         except Exception:
@@ -272,11 +303,14 @@ def sniff(data, filename=None):
         # The configured reader owns encoding and column validation. Exports may
         # use a legacy encoding or UTF-16; none is sent to an expense agent.
         return ".csv", "text/csv"
-    if suffix == ".xlsx" and data.startswith(b"PK\x03\x04"):
+    if suffix == ".xlsx" and header.startswith(b"PK\x03\x04"):
         import zipfile
 
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            with (
+                io.BufferedReader(_UploadView(spool)) as stream,
+                zipfile.ZipFile(stream) as archive,
+            ):
                 if (
                     "[Content_Types].xml" in archive.namelist()
                     and "xl/workbook.xml" in archive.namelist()
@@ -287,7 +321,7 @@ def sniff(data, filename=None):
                     )
         except zipfile.BadZipFile:
             pass
-    if suffix == ".xls" and data.startswith(bytes.fromhex("d0cf11e0a1b11ae1")):
+    if suffix == ".xls" and header == bytes.fromhex("d0cf11e0a1b11ae1"):
         return ".xls", "application/vnd.ms-excel"
     raise HTTPException(415, "Choose a valid photo, PDF, CSV or spreadsheet file")
 
@@ -2441,30 +2475,54 @@ def create_app(
                 )
             if len(files) + len(draft["files"]) > MAX_FILES:
                 raise HTTPException(413, f"At most {MAX_FILES} files per item")
+            # Multipart parsing has already spooled the complete request. Validate
+            # every file in place before writing any of them to the draft.
             staged = []
+            used_ids = {f["id"] for f in draft["files"]}
             for file in files:
-                data = file.file.read(UPLOAD_FILE_BYTES + 1)
-                if len(data) > UPLOAD_FILE_BYTES:
+                size = file.file.seek(0, os.SEEK_END)
+                if size > UPLOAD_FILE_BYTES:
                     raise HTTPException(413, "At most 25 MB per file")
-                extension, media = sniff(data, None if claim_token else file.filename)
+                extension, media = sniff(
+                    file.file, None if claim_token else file.filename
+                )
+                file_id = upload_id or secrets.token_hex(16)
+                if file_id in used_ids:
+                    raise HTTPException(409, "Attachment id in use. Try again.")
+                used_ids.add(file_id)
                 info = dict(
-                    id=upload_id or secrets.token_hex(16),
+                    id=file_id,
                     original_name=file.filename or "Attachment",
                     extension=extension,
                     media_type=media,
-                    size=len(data),
+                    size=size,
                 )
                 info["name"] = info["id"] + extension
-                staged.append((info, data))
+                staged.append(info)
             folder = drafts.folder(identity) / "files"
+            written = []
             try:
-                for info, data in staged:
-                    (folder / info["name"]).write_bytes(data)
-                draft["files"].extend(info for info, _ in staged)
+                for info, file in zip(staged, files, strict=True):
+                    file.file.seek(0)
+                    path = folder / info["name"]
+                    # A removed attachment may still be needed to cancel a fix.
+                    try:
+                        target = path.open("xb")
+                    except FileExistsError:
+                        raise HTTPException(
+                            409,
+                            "Attachment already exists. Try again with a new upload id.",
+                        ) from None
+                    with target:
+                        written.append(path)
+                        shutil.copyfileobj(file.file, target, length=1024 * 1024)
+                        if target.tell() != info["size"]:
+                            raise OSError("Incomplete attachment copy")
+                draft["files"].extend(staged)
                 drafts.put(draft)
             except BaseException:
-                for info, _ in staged:
-                    (folder / info["name"]).unlink(missing_ok=True)
+                for path in written:
+                    path.unlink(missing_ok=True)
                 raise
             return public(draft)
 
