@@ -60,6 +60,178 @@ class StatementTests(Fixture):
         statement.update(account=CARD, accountLabel="Main")
         return documents, year, entry, statement, text
 
+    def test_card_history_ranks_full_names_suffixes_and_merchant_notes_separately(self):
+        from statement_rules import plan
+
+        documents, year, entry, statement, _ = self.matching_statement()
+        row = statement["rows"][0]
+        documents[year].remove(entry)
+
+        def filed(day, end, description, category):
+            purchase = store_entry(
+                f"{len(documents[year]):016x}",
+                day,
+                description,
+                [posting(category, "20.00"), posting(CARD, "-20.00")],
+                statement=dict(end=end),
+                notes=["statement merchant: FABLE.shop", "statement merchant: Alias"],
+            )
+            documents[year].append(purchase)
+            return purchase
+
+        filed("2025-12-01", "2025-12-31", "Fable shop", "Expenses:Old")
+        filed("2025-12-02", "2025-12-28", "Fable shop", "Expenses:Earlier")
+        filed("2025-12-02", "2025-12-29", "A — B — Fable/shop", "Expenses:First")
+        filed("2025-12-02", "2025-12-29", "Fable Shop", "Expenses:Tied")
+        filed("2025-12-03", "2025-12-31", "Other", "Expenses:Alias")
+        filed("2026-01-02", statement["periodEnd"], "Fable Shop", "Expenses:Current")
+        statement["rows"] = [
+            dict(row, serial=str(i), description=name)
+            for i, name in enumerate(
+                ["FABLE shop", "A B Fable Shop", "ALIAS", "Alias", "Fable Shop"]
+            )
+        ]
+        for foreign in statement["rows"][-2:]:
+            foreign.update(foreignAmount="2.00", foreignCurrency="USD")
+        items = plan(documents, statement, self.ledger)["items"]
+        self.assertEqual(
+            [(i["rule"], i["postings"] and i["postings"][0]["account"]) for i in items],
+            [
+                ("booked_before", "Expenses:First"),
+                ("booked_before", "Expenses:First"),
+                ("familiar_merchant", "Expenses:Alias"),
+                ("needs_you", None),
+                ("needs_you", None),
+            ],
+        )
+        # An unusable latest description must not resurrect an older match.
+        latest = filed("2025-12-04", "2025-12-31", "Fable Shop", "Expenses:Complex")
+        latest["postings"][0]["date"] = "2025-12-05"
+        latest["notes"] = []
+        item = plan(documents, statement, self.ledger)["items"][0]
+        self.assertEqual(item["rule"], "familiar_merchant")
+        self.assertEqual(item["postings"][0]["account"], "Expenses:Alias")
+
+    def test_card_reversal_uses_first_visible_debit_in_statement_order(self):
+        from statement_rules import plan
+
+        documents, _, entry, statement, _ = self.matching_statement()
+        charge, credit = statement["rows"]
+        entry["statement"] = dict(serial=charge["serial"])
+        credit.update(description="zx 9987", amount=charge["amount"])
+        unknown = dict(charge, serial="unknown")
+        statement["rows"] = [
+            credit,
+            dict(credit, serial="precision", amount="120.0"),
+            unknown,
+            dict(credit, serial="after"),
+            charge,
+        ]
+        items = plan(documents, statement, self.ledger)["items"]
+        self.assertEqual(
+            [i["rule"] for i in items],
+            ["reversal", "needs_you", "needs_you", "needs_you", "serial"],
+        )
+        self.assertEqual(items[0]["postings"][0]["amount"], "-120.00")
+        # A saved manual choice can block the later charge even before its row.
+        items[2]["decision"] = dict(action="pending")
+        replanned = plan(documents, statement, self.ledger, fixed={"unknown": items[2]})
+        self.assertEqual(replanned["items"][0]["rule"], "needs_you")
+        self.assertEqual(replanned["items"][2], items[2])
+
+    def test_card_reversal_agrees_with_scan_in_every_row_order(self):
+        from itertools import permutations
+        from statement_rules import plan
+
+        documents, year, entry, statement, _ = self.matching_statement()
+        charge, credit = statement["rows"]
+        entry["statement"] = dict(serial=charge["serial"])
+        other = dict(charge, serial="other")
+        documents[year].append(
+            store_entry(
+                "c" * 16,
+                entry["date"],
+                "Train fare",
+                [posting("Expenses:Travel", "120.00"), posting(CARD, "-120.00")],
+                statement=dict(serial="other"),
+            )
+        )
+        accounts = {charge["serial"]: "Expenses:Food", "other": "Expenses:Travel"}
+        unknown = dict(charge, serial="unknown")
+        credit.update(description="zx 9987", amount=charge["amount"])
+        foreign = dict(credit, foreignAmount="2.00", foreignCurrency="USD")
+        pending = dict(
+            row=unknown,
+            decision=dict(action="pending"),
+            entry_id=None,
+            rule="needs_you",
+        )
+        for refund in (credit, foreign):
+            for rows in permutations([charge, other, unknown, refund]):
+                statement["rows"] = list(rows)
+                position = rows.index(refund)
+                for fixed in ({}, {"unknown": pending}):
+                    # All three debits share the normalized name and exact amount.
+                    # Scan in statement order as the original planner did.
+                    visible = (
+                        set(accounts)
+                        | set(fixed)
+                        | {r["serial"] for r in rows[:position]}
+                    )
+                    first = next(r["serial"] for r in rows if r["serial"] in visible)
+                    result = plan(documents, statement, self.ledger, fixed=fixed)
+                    item = result["items"][position]
+                    if first in accounts:
+                        self.assertEqual(item["rule"], "reversal")
+                        self.assertEqual(
+                            item["postings"][0]["account"], accounts[first]
+                        )
+                    else:
+                        self.assertEqual(item["rule"], "needs_you")
+                        self.assertIsNone(item["postings"])
+
+    def test_card_large_history_and_repeated_reversals_normalize_linearly(self):
+        from statement_rules import normal, plan
+
+        documents, year, entry, statement, _ = self.matching_statement()
+        documents[year].remove(entry)
+        documents[year].extend(
+            dict(
+                entry,
+                id=f"{i:016x}",
+                date="2025-12-01",
+                statement=dict(end="2025-12-28"),
+                description=f"Store {i}",
+                notes=[f"statement merchant: Shop {i}"],
+            )
+            for i in range(10_000)
+        )
+        row, credit = statement["rows"]
+        statement["rows"] = (
+            [dict(row, serial=str(i), description=f"Shop {i}") for i in range(150)]
+            + [dict(credit, serial=f"C{i}", description="Unknown") for i in range(500)]
+            + [
+                dict(
+                    row, serial=f"D{i}", description="Unknown", amount=credit["amount"]
+                )
+                for i in range(500)
+            ]
+        )
+        calls = 0
+
+        def counted(value):
+            nonlocal calls
+            calls += 1
+            if calls > 3 * (len(documents[year]) + len(statement["rows"])):
+                self.fail("Repeatedly normalizing history or statement rows")
+            return normal(value)
+
+        with patch("statement_rules.normal", counted):
+            result = plan(documents, statement, self.ledger)
+        self.assertEqual(
+            result["counts"], {"familiar_merchant": 150, "needs_you": 1000}
+        )
+
     def test_card_match_uses_signed_amount_and_reciprocal_uniqueness(self):
         from statement_rules import plan
 
