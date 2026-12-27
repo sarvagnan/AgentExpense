@@ -3231,6 +3231,8 @@ def create_app(
 
     @app.get("/api/drafts/{identity}/edit-status")
     def edit_status(identity: str):
+        from agentexpense_core import format3_committed_entry
+        from ledger_manifest import SQLITE_DATABASE, activated
         from replacements import entry_hash
 
         info = get(identity).get("correction")
@@ -3238,11 +3240,13 @@ def create_app(
             raise HTTPException(409, "This item is not an entry edit")
         entry_id = info["entry_id"]
 
-        def current_entry():
+        if activated(settings.ledger):
+            current = format3_committed_entry(
+                settings.ledger / SQLITE_DATABASE, entry_id
+            )
+        else:
             documents = committed_inputs(settings.ledger)[1]
-            return next((e for e in entries(documents) if e["id"] == entry_id), None)
-
-        current = current_entry()
+            current = next((e for e in entries(documents) if e["id"] == entry_id), None)
         return dict(
             changed=not current or entry_hash(current) != info["version"],
             entry_id=entry_id,

@@ -54,6 +54,29 @@ class RetentionTests(Fixture):
     def delete(self, entry):
         return self.op("delete", entry_id=entry["id"], version=entry_hash(entry))
 
+    def test_pending_edit_status_follows_deletion_and_restore_by_id(self):
+        from corrections import open_form
+
+        e = self.add(source="Bills/2026-10-29/Willow.txt")
+        draft = open_form(self.settings, self.drafts, e["id"])
+        draft["hand_form"]["entry"]["description"] = "Unsaved change"
+        self.drafts.put(draft)
+        url = f"/api/drafts/{draft['id']}/edit-status"
+        unchanged = dict(entry_id=e["id"], date=e["date"], changed=False)
+        with self.client(worker=False) as client:
+            self.assertEqual(client.get(url).json(), unchanged)
+            deleted = self.delete(e)
+            self.assertEqual(
+                client.get(url).json(), dict(entry_id=e["id"], date=None, changed=True)
+            )
+            with self.assertRaisesRegex(ValueError, "Unknown entry"):
+                open_form(self.settings, self.drafts, e["id"])
+            self.op("restore", item_id=deleted["item_id"])
+            self.assertEqual(client.get(url).json(), unchanged)
+            self.assertEqual(
+                self.drafts.get(draft["id"])["hand_form"], draft["hand_form"]
+            )
+
     def test_delete_restore_exact_files_idempotent_and_commit_format(self):
         e = self.add(source="Bills/2026-10-29/Willow.txt")
         before = deepcopy(e)

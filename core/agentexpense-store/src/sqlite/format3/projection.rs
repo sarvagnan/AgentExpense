@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use agentexpense_core::canonical_text;
-use agentexpense_core::ledger::MANIFEST;
+use agentexpense_core::ledger::{ACCOUNTS, MANIFEST, STATEMENTS};
 use agentexpense_core::save::RawDocuments;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
@@ -34,13 +34,45 @@ pub(super) fn selected(db: &Connection, paths: Option<&[String]>) -> Result<Map<
     Ok(result)
 }
 
+/// Keep only the target for status. The form also needs every assertion in
+/// document order, and the complete account and statement metadata for locks.
+pub(super) fn edit(db: &Connection, id: &str, locks: bool) -> Result<Map<String, Value>> {
+    let mut result = if locks {
+        selected(db, Some(&[ACCOUNTS.into(), STATEMENTS.into()]))?
+    } else {
+        Map::new()
+    };
+    let mut statement = db.prepare_cached(concat!(
+        "WITH entry_rows AS (",
+        include_str!("../format3_entries.sql"),
+        ") SELECT path, json_group_array(json(body) ORDER BY position)
+           FROM entry_rows WHERE id IN (
+               SELECT ?1 UNION SELECT entry_id FROM entry_postings INDEXED BY entry_assertion_account
+               WHERE ?2 AND assertion_amount IS NOT NULL
+           ) GROUP BY path",
+    ))?;
+    let mut rows = statement.query(rusqlite::params![id, locks])?;
+    while let Some(row) = rows.next()? {
+        result.insert(
+            row.get(0)?,
+            serde_json::from_str(row.get_ref(1)?.as_str()?)?,
+        );
+    }
+    Ok(result)
+}
+
 fn visit_documents(
     db: &Connection,
     paths: Option<&[String]>,
     mut visit: impl FnMut(&str, &str) -> Result<()>,
 ) -> Result<()> {
     let paths = paths.map(serde_json::to_string).transpose()?;
-    let mut statement = db.prepare_cached(include_str!("../format3_projection.sql"))?;
+    let mut statement = db.prepare_cached(concat!(
+        "WITH entry_rows AS (",
+        include_str!("../format3_entries.sql"),
+        "), ",
+        include_str!("../format3_projection.sql"),
+    ))?;
     let mut rows = statement.query([paths])?;
     while let Some(row) = rows.next()? {
         visit(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?)?;

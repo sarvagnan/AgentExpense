@@ -229,6 +229,28 @@ class ConfirmedBalanceTests(Fixture):
             self.assertNotIn("refusal", changed)
             self.assertEqual(self.calls(), [])
 
+    def test_form_keeps_same_day_assertions_in_document_order(self):
+        paid, close, _ = self.seed()
+        path = self.ledger / "data/expenses/2026.json"
+        opening = self.load()[path][0]
+        # IDs sort in the opposite order. A non-asserting neighbour is omitted.
+        opening.update(id="f" * 16, date=paid["date"])
+        close.update(id="0" * 15 + "1", date=paid["date"])
+        extra = deepcopy(paid)
+        extra.update(id="e" * 16, description="Another payment")
+        close["postings"][0]["assert"]["amount"] = "800.00"
+        dump(path, [opening, extra, paid, close])
+        self.checkpoint("Two assertions on the payment day")
+        drafts = Drafts(self.ledger)
+        opened = open_form(self.settings, drafts, paid["id"])
+        (lock,) = opened["correction"]["balance_locks"]
+        self.assertEqual(
+            (lock["previous_id"], lock["entry_id"]), (opening["id"], close["id"])
+        )
+        closing = open_form(self.settings, drafts, close["id"])
+        (lock,) = closing["correction"]["balance_locks"]
+        self.assertEqual(lock["entry_id"], close["id"])
+
     def test_correction_locks_range_metadata_and_same_day_boundary(self):
         paid, close, proposal = self.seed()
         drafts = Drafts(self.ledger)
