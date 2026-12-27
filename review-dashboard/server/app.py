@@ -1890,23 +1890,39 @@ def create_app(
 
     @app.get("/api/settings")
     def committed_settings(account: str | None = None):
+        from ledger_manifest import manifest_schema, validate_manifest
 
+        root = settings.ledger
+        paths = ["ledger.json"]
+        if account:
+            paths.append("data/accounts.json")
         try:
-            from currency_settings import account_details
+            revision, documents, *_ = committed_inputs(root, paths)
+            if revision is None:
+                raise ValueError("Expected a SQLite ledger")
+            manifest = documents.get(root / "ledger.json")
+            validate_manifest(manifest, manifest_schema())
+            result = dict(
+                name=manifest["name"],
+                currency=manifest["defaultCurrency"],
+                commit_id=revision,
+            )
+            if account:
+                from store import commodities
+                from store_models import Accounts
 
-            with committed_reader() as reader:
-                manifest = read_manifest(reader.ledger)
-                result = dict(
-                    name=manifest["name"],
-                    currency=manifest["defaultCurrency"],
-                    commit_id=reader.ledger.name,
-                )
-                if account:
-                    result.update(
-                        account=account,
-                        account_currency=account_details(reader, account)["currency"],
+                path = root / "data/accounts.json"
+                declarations = documents.get(path)
+                check_document(path, declarations, root, model=Accounts)
+                currency = declarations["accounts"].get(account, {}).get("currency")
+                if not currency:
+                    raise ValueError("Choose a declared balance-sheet account")
+                if currency not in commodities(declarations):
+                    raise ValueError(
+                        f"{account}: account currency is not a declared commodity"
                     )
-                return result
+                result.update(account=account, account_currency=currency)
+            return result
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 

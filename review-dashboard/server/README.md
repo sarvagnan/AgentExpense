@@ -1045,10 +1045,10 @@ bill and statement Apply responses until their authoritative committed result.
 Answer/form validation errors use practical field instructions; a non-positive
 cost explains how to represent a refund. See [verified saves](../../docs/SAVES.md).
 
-`GET /api/settings` reads committed ledger name, default `currency` and
-`commit_id` under the ledger lock. With `?account=<exact account>` it also
-returns `account` and `account_currency`. An uncommitted working copy returns
-409; the read creates no commit. The browser uses this to confirm a matching
+`GET /api/settings` reads the ledger name, default `currency` and `commit_id`
+from one committed SQLite snapshot. With `?account=<exact account>` it also
+returns `account` and `account_currency` from that snapshot. An unknown account
+or one without a currency returns 409. The browser uses this read to confirm a
 metadata write after a lost response before deciding whether to submit again.
 
 Words-only `/api/add/interpret` reads accounts and manifest independently from
