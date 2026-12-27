@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{Day, Kebab, Line, Number, Whole};
-use crate::decoding::{Unique, choice, closed, object, record, require};
+use crate::decoding::{Unique, choice, closed, fields, record, require};
 use crate::{Decode, Definitions, FieldError};
 
 choice!(PlainType { Decimal => "decimal", Text => "text", WholeNumber => "whole-number", Date => "date", YesNo => "yes-no" });
@@ -33,8 +33,8 @@ pub enum ExtensionField {
 }
 
 impl Decode for ExtensionField {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
-        match ChoiceField::decode(value.clone()) {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
+        match ChoiceField::decode(value) {
             Ok(choice) => Ok(Self::Choice(choice)),
             Err(first) => PlainField::decode(value)
                 .map(Self::Plain)
@@ -51,7 +51,7 @@ impl ExtensionField {
         }
     }
 
-    fn decode_value(&self, value: Value) -> Result<ExtensionValue, FieldError> {
+    fn decode_value(&self, value: &Value) -> Result<ExtensionValue, FieldError> {
         match self {
             Self::Choice(field) => {
                 let text = String::decode(value)?;
@@ -141,12 +141,12 @@ type ExtensionGroup = IndexMap<String, Option<ExtensionValue>>;
 pub struct ExtensionGroups(IndexMap<String, Option<ExtensionGroup>>);
 
 impl Decode for ExtensionGroups {
-    fn decode_with(value: Value, definitions: &Definitions) -> Result<Self, FieldError> {
-        let mut fields = object(value)?;
+    fn decode_with(value: &Value, definitions: &Definitions) -> Result<Self, FieldError> {
+        let mut fields = fields(value)?;
         let mut groups = IndexMap::new();
         for (name, definition) in definitions {
             let value = fields
-                .shift_remove(name)
+                .take(name)
                 .ok_or_else(|| FieldError::new("Field required").at(name))?;
             let group = if value.is_null() {
                 None
@@ -155,20 +155,20 @@ impl Decode for ExtensionGroups {
             };
             groups.insert(name.clone(), group);
         }
-        closed(&fields)?;
+        closed(fields)?;
         Ok(Self(groups))
     }
 }
 
 fn decode_group(
-    value: Value,
+    value: &Value,
     definition: &ExtensionDefinition,
 ) -> Result<ExtensionGroup, FieldError> {
-    let mut fields = object(value)?;
+    let mut fields = fields(value)?;
     let mut group = IndexMap::new();
     for (key, field) in &definition.fields {
         let value = fields
-            .shift_remove(&**key)
+            .take(key)
             .ok_or_else(|| FieldError::new("Field required").at(key))?;
         let value = if value.is_null() {
             None
@@ -177,7 +177,7 @@ fn decode_group(
         };
         group.insert(key.to_string(), value);
     }
-    closed(&fields)?;
+    closed(fields)?;
     require(
         group.values().any(Option::is_some),
         "a group with no values must be null",

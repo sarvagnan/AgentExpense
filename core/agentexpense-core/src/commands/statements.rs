@@ -410,7 +410,7 @@ impl State {
                 "total-due": self.statement["totalDue"], "rows": rows(&self.statement["rows"]).len()});
             summary.extend(card.as_object().unwrap().clone());
         }
-        let summary = Statement::decode(Value::Object(summary))
+        let summary = Statement::decode(&Value::Object(summary))
             .map_err(|error| Refusal::new("statement_summary", error.to_string()))?;
         serde_json::to_value(summary).map_err(|_| missing_facts())
     }

@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- The background dashboard rebuild is faster. The Rust core decodes each document in place instead of copying it.
+
 ## [0.4.3] - 2026-12-27
 
 ### Changed

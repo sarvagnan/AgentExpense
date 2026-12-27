@@ -49,7 +49,7 @@ impl Documents {
         }
         let read = |path: &str| {
             raw.get(path)
-                .map(|value| value.as_ref().clone())
+                .map(|value| value.as_ref())
                 .ok_or_else(|| FieldError::new("Missing document").at(path))
         };
         let mut years = IndexMap::new();
@@ -79,7 +79,7 @@ impl Documents {
                 let entry = match saved {
                     Some(entry) => entry,
                     None => Arc::new(
-                        Entry::decode_with(raw_entry.clone(), extensions)
+                        Entry::decode_with(raw_entry, extensions)
                             .map_err(|e| e.at(row).at(path))?,
                     ),
                 };

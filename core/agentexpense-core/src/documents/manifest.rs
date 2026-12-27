@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::{Number, Value};
 
 use super::scalars::{Day, NonemptyText, code, hex, kebab, whitespace};
-use crate::decoding::{choice, closed, object, optional, read, record, require};
+use crate::decoding::{choice, closed, fields, optional, read, record, require};
 use crate::{Decode, Definitions, FieldError};
 
 const FORMAT: i64 = 2;
@@ -29,8 +29,8 @@ pub struct Manifest {
 }
 
 impl Decode for Manifest {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
-        let mut fields = object(value)?;
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
+        let mut fields = fields(value)?;
         let format = read::<Number>(&mut fields, "format")?;
         let version = format.as_i64();
         if version.is_some_and(|n| (0..FORMAT).contains(&n)) {
@@ -88,7 +88,7 @@ impl Decode for Manifest {
         let review = optional(&mut fields, "review")?.unwrap_or_default();
         let retention = optional(&mut fields, "retention")?;
         let audit_start = optional(&mut fields, "auditStart")?;
-        closed(&fields)?;
+        closed(fields)?;
         Ok(Self {
             format: FORMAT,
             id,
@@ -205,8 +205,8 @@ pub struct Modules {
 }
 
 impl Decode for Modules {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
-        let mut fields = object(value)?;
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
+        let mut fields = fields(value)?;
         let model = Self {
             investments: optional(&mut fields, "investments")?.unwrap_or_default(),
             history: optional(&mut fields, "history")?.unwrap_or_default(),
@@ -214,7 +214,7 @@ impl Decode for Modules {
             weekly_review_day: optional(&mut fields, "weeklyReviewDay")?,
             weekly_review_enabled_on: optional(&mut fields, "weeklyReviewEnabledOn")?,
         };
-        closed(&fields)?;
+        closed(fields)?;
         Ok(model)
     }
 }
@@ -233,7 +233,7 @@ impl Default for Investments {
 }
 
 impl Decode for Investments {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         if value.as_bool() == Some(false) {
             return Ok(Self::Disabled(false));
         }
@@ -251,12 +251,12 @@ macro_rules! nullable_setting {
             pub $field: Option<NonemptyText>,
         }
         impl Decode for $name {
-            fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
-                let mut fields = object(value)?;
+            fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
+                let mut fields = fields(value)?;
                 let model = Self {
                     $field: optional(&mut fields, $key)?.flatten(),
                 };
-                closed(&fields)?;
+                closed(fields)?;
                 Ok(model)
             }
         }
@@ -274,7 +274,7 @@ record!(ExtensionSettings { ask: bool => "ask" });
 pub struct Limit<const HOURS: bool>(Value);
 
 impl<const HOURS: bool> Decode for Limit<HOURS> {
-    fn decode_with(value: Value, _: &Definitions) -> Result<Self, FieldError> {
+    fn decode_with(value: &Value, _: &Definitions) -> Result<Self, FieldError> {
         // validate_manifest uses Python equality for untyped enum members.
         let number = value
             .as_f64()
@@ -288,7 +288,7 @@ impl<const HOURS: bool> Decode for Limit<HOURS> {
             number.is_some_and(|n| options.contains(&n)),
             "Expected a supported time limit",
         )?;
-        Ok(Self(value))
+        Ok(Self(value.clone()))
     }
 }
 
