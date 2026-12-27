@@ -8,7 +8,9 @@ use std::sync::Arc;
 use agentexpense_core::canonical_text;
 use agentexpense_core::ledger::{ACCOUNTS, MANIFEST, STATEMENTS};
 use agentexpense_core::save::RawDocuments;
+use indexmap::IndexMap;
 use rusqlite::Connection;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::super::{BUILTIN, FUEL_LOG, PRICE_BOOK};
@@ -34,13 +36,30 @@ pub(super) fn selected(db: &Connection, paths: Option<&[String]>) -> Result<Map<
     Ok(result)
 }
 
+/// The selected documents as checked JSON text, for a caller that decodes them itself.
+pub(super) fn selected_text(
+    db: &Connection,
+    paths: Option<&[String]>,
+) -> Result<IndexMap<String, Box<RawValue>>> {
+    let mut result = IndexMap::new();
+    visit_documents(db, paths, |path, json| {
+        result.insert(path.into(), RawValue::from_string(json.into())?);
+        Ok(())
+    })?;
+    Ok(result)
+}
+
 /// Keep only the target for status. The form also needs every assertion in
 /// document order, and the complete account and statement metadata for locks.
-pub(super) fn edit(db: &Connection, id: &str, locks: bool) -> Result<Map<String, Value>> {
+pub(super) fn edit(
+    db: &Connection,
+    id: &str,
+    locks: bool,
+) -> Result<IndexMap<String, Box<RawValue>>> {
     let mut result = if locks {
-        selected(db, Some(&[ACCOUNTS.into(), STATEMENTS.into()]))?
+        selected_text(db, Some(&[ACCOUNTS.into(), STATEMENTS.into()]))?
     } else {
-        Map::new()
+        IndexMap::new()
     };
     let mut statement = db.prepare_cached(concat!(
         "WITH entry_rows AS (",
@@ -55,7 +74,7 @@ pub(super) fn edit(db: &Connection, id: &str, locks: bool) -> Result<Map<String,
     while let Some(row) = rows.next()? {
         result.insert(
             row.get(0)?,
-            serde_json::from_str(row.get_ref(1)?.as_str()?)?,
+            RawValue::from_string(row.get_ref(1)?.as_str()?.into())?,
         );
     }
     Ok(result)
