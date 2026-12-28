@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-28
+
 ### Changed
 
 - The background dashboard rebuild is faster. The Rust core decodes each document in place instead of copying it.
@@ -29,7 +31,9 @@ that fails and keep its output.
 
 ### Upgrade notes
 
-1. If your ledger’s `AGENTS.md` tells agents to run `scripts/ledger/reconcile_statement.py`, point it to **Statements** instead.
+1. Install the release in **Settings › Installation & updates**, or run `make update`. No ledger migration or configuration change is required.
+2. Reload open dashboard tabs to use the updated page.
+3. If your ledger’s `AGENTS.md` tells agents to run `scripts/ledger/reconcile_statement.py`, point it to **Statements** instead.
 
 ## [0.4.3] - 2026-12-27
 
