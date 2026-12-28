@@ -3,7 +3,7 @@
 from copy import deepcopy
 from test_ledger import Fixture, CARD
 from store import load
-from reconcile_statement import select_account, reconciliation_path, extract_rows
+from reconcile_statement import select_account, reconciliation_path
 
 
 class SelectionTests(Fixture):
@@ -69,31 +69,6 @@ class SelectionTests(Fixture):
             ),
             first,
         )
-
-    def test_labelled_reconciliation_is_read_without_an_account_argument(self):
-        import json
-
-        documents = load(self.root)
-        path = reconciliation_path(
-            self.root,
-            "2026-01-28",
-            CARD,
-            documents[self.root / "data/accounts.json"]["accounts"][CARD],
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                dict(
-                    account=CARD,
-                    periodStart="2026-01-01",
-                    source="Bills/example.pdf",
-                    rows=[],
-                )
-            )
-        )
-        rows, metadata = extract_rows(self.root, "2026-01-28")
-        self.assertEqual(rows, [])
-        self.assertEqual(metadata["account"], CARD)
 
     def test_overlapping_downloads_in_one_month_have_distinct_paths(self):
         first = reconciliation_path(

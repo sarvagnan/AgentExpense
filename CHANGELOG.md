@@ -18,6 +18,18 @@ that fails and keep its output.
 - **Rules**, **Review**, **Queue** and saves read the ledger’s documents faster: the Rust core passes SQLite’s JSON on as checked text instead of taking it apart and writing it again.
 - CI checks each commit once: on its pull request, and on pushes to `main` and release branches. A branch without a pull request is not checked, and a version tag does not repeat the checks of its commit.
 - Pull requests also run Kani, Miri and both fuzz targets, which ran only daily and by hand.
+- Every audit line is checked against `schema/additions.schema.json` by one checker. The second, hand-written checker and its cache are gone. Saves and `make verify-data` check lines; reading the audit log no longer checks saved lines again, so its first read after a start is faster.
+- `make bench-core` measures loading, one entry and the entry list. The projections it alone used are gone from the Rust core.
+
+### Removed
+
+- **Review** no longer offers to move decisions that a version from before server Review left in this browser. Decisions saved on the server, unsent edits, Export and Import are unchanged.
+- The `scripts/ledger/reconcile_statement.py` command. **Statements** reconciles card statements with the same matching rules.
+- Nine browser scripts that no command ran. The browser suite now checks that the **Apply statement** dialog fits a phone.
+
+### Upgrade notes
+
+1. If your ledger’s `AGENTS.md` tells agents to run `scripts/ledger/reconcile_statement.py`, point it to **Statements** instead.
 
 ## [0.4.3] - 2026-12-27
 

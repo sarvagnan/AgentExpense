@@ -33,21 +33,9 @@ def worker(root, backend, phase, repeats, target):
     else:
         load = PythonProjections
     warm = load(root) if phase == "warm" else None
-    # Scope account-based reads to the same busy account and date on both backends.
-    account, commodity, day, identity = target
     operations = {
-        "entry": ("entry", (identity,)),
+        "entry": ("entry", (target,)),
         "entry list": ("entries", ()),
-        "metadata": ("account_metadata", (account,)),
-        "account aliases": ("list_accounts", ("",)),
-        "account balance": ("account_balance", (account, commodity)),
-        "all balances": ("balances", ()),
-        "commodity balances": ("commodity_balances", ()),
-        "balances on day": ("balances_on", (account, day)),
-        "posting history": ("posting_history", (account,)),
-        "all posting histories": ("histories", ()),
-        "rules with due dates": ("rule_list", ()),
-        "rule matching inputs": ("match_inputs", ()),
     }
     results = {"load": measure(lambda: load(root), repeats)} if phase == "cold" else {}
     for label, (method, args) in operations.items():
@@ -68,6 +56,4 @@ def worker(root, backend, phase, repeats, target):
 
 if __name__ == "__main__":
     root, backend, phase, repeats, target = sys.argv[1:]
-    print(
-        json.dumps(worker(Path(root), backend, phase, int(repeats), json.loads(target)))
-    )
+    print(json.dumps(worker(Path(root), backend, phase, int(repeats), target)))

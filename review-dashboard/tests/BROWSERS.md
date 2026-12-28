@@ -11,8 +11,7 @@ All profiles, downloads, artifacts, application copies and fixture repositories 
 under `/tmp`. Servers and browsers close in cleanup. The capture index is
 `/tmp/agentexpense-4b-shots/index.html`; the manifest records actual routes.
 
-Older standalone browser scripts are retained as historical synthetic helpers and
-are not the maintained runner. Private history, evidence and revision replay suites
+Private history, evidence and revision replay suites
 remain excluded. Node rendering checks use in-process Vite without listening.
 
 The runtime gzip reader streams fetched bytes directly. It must not depend on a document-bound Blob URL: WebKit can retire that origin during navigation after statement Apply. The decoder regression covers both gzip and plain JSON when Blob streams are unavailable; browser console/page-error assertions remain unfiltered.

@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import argparse
 from collections import Counter
 from datetime import date, datetime
 from decimal import Decimal
 from difflib import SequenceMatcher
-import json
 from pathlib import Path
 import re
 import unicodedata
 
-from store import ROOT, empty_entry, entries, load, posting, read_json
+from store import ROOT, entries, read_json
 from statement_readers import signed
 
 READER = "example-card-pdf"
@@ -130,81 +128,6 @@ def validate_rows(rows: list) -> list[dict]:
     return rows
 
 
-def extract_rows(
-    root: Path, end: str, account: str | None = None
-) -> tuple[list[dict], dict]:
-    filed = (
-        root
-        / f"data/statements/{datetime.fromisoformat(end).strftime('%B%Y')}-card-reconciliation.json"
-    )
-    if account is None:
-        documents = load(root)
-        filed_accounts = [
-            s["account"]
-            for s in documents[root / "data/card-statements.json"]
-            if s["end"] == end
-        ]
-        candidates = statement_accounts(documents, root)
-        if len(filed_accounts) == 1:
-            account = filed_accounts[0]
-        elif len(candidates) == 1:
-            account = next(iter(candidates))
-    if account:
-        metadata = read_json(root / "data/accounts.json")["accounts"][account]
-        selected = reconciliation_path(root, end, account, metadata)
-        if selected.exists():
-            filed = selected
-    if filed.exists():
-        data = read_json(filed)
-        return validate_rows(data["rows"]), dict(
-            source=data["source"],
-            start=data["periodStart"],
-            identifier=data.get("card_last4"),
-            account=data.get("account", account),
-        )
-    data = read_json(root / "data/statements/extracted.json")
-    statements = [s for s in data["statements"] if s["periodEnd"][:10] == end]
-    if account and len(statements) > 1:
-        documents = load(root)
-        statements = [
-            s
-            for s in statements
-            if select_account(documents, root, s.get("card_last4")) == account
-        ]
-    if len(statements) != 1:
-        raise ValueError(
-            f"Expected one extracted statement for {end}, found {len(statements)}"
-        )
-    statement = statements[0]
-    account = select_account(load(root), root, statement.get("card_last4"), account)
-    currency = read_json(root / "data/accounts.json")["accounts"][account]["currency"]
-    if statement.get("currency") and statement["currency"] != currency:
-        raise ValueError(
-            f"Statement currency {statement['currency']} differs from account currency {currency}"
-        )
-    # Accept both decimal strings and older numeric extracts without float arithmetic.
-    rows = [
-        dict(
-            date=r["date"][:10],
-            serial=r["serialNumber"],
-            description=r["description"],
-            amount=format(
-                Decimal(str(r["amount"] if "amount" in r else r["amountInr"])), ".2f"
-            ),
-            direction=r["direction"],
-            page=r["pageNumber"],
-        )
-        for r in data["transactions"]
-        if r["statementEnd"][:10] == end and r["sourceFile"] == statement["sourceFile"]
-    ]
-    return validate_rows(rows), dict(
-        source=statement["sourceFile"],
-        start=statement["periodStart"][:10],
-        identifier=statement.get("card_last4"),
-        account=account,
-    )
-
-
 def filed_details(root, documents, summary):
     end = summary["end"]
     month = datetime.fromisoformat(end).strftime("%B%Y")
@@ -217,10 +140,7 @@ def filed_details(root, documents, summary):
     legacy = root / f"data/statements/{month}-card-reconciliation.json"
     if not path.is_file() and legacy.is_file():
         path = legacy
-    if path.is_file():
-        rows = read_json(path)["rows"]
-    else:
-        rows, _ = extract_rows(root, end, summary["account"])
+    rows = read_json(path)["rows"]
     members = {
         (e["statement"] or {}).get("serial"): e
         for e in entries(documents)
@@ -425,15 +345,6 @@ def candidate_usage(groups):
     return Counter(c["entryId"] for candidates in groups for c in candidates)
 
 
-def unique_amount_match(candidates, usage):
-    return (
-        len(candidates) == 1
-        and not candidates[0].get("conversion")
-        and candidates[0]["dayDistance"] <= AUTO_MATCH_DAYS
-        and usage[candidates[0]["entryId"]] == 1
-    )
-
-
 DATE_MARGIN = 3
 GROUP_LIMIT = 6
 
@@ -626,7 +537,6 @@ def reconcile(
     account: str | None = None,
     identifier: str | None = None,
     total_due: str | None = None,
-    source: str | None = None,
     root: Path = ROOT,
     balance_style: bool | None = None,
 ) -> dict:
@@ -695,13 +605,8 @@ def reconcile(
         if s["account"] == account
     ]
     filed = next((s for s in statements if s["end"] == end), None)
-    source = source or (filed["source"] if filed else None)
-    previous_statements = [s for s in statements if s["end"] < end]
-    if previous_statements:
-        previous = Decimal(
-            max(previous_statements, key=lambda s: s["end"])["total-due"]
-        )
-    else:
+    source = filed["source"] if filed else None
+    if not any(s["end"] < end for s in statements):
         openings = [
             e
             for e in actuals
@@ -716,7 +621,6 @@ def reconcile(
             raise ValueError(
                 "No unique previous statement or opening balance for draft"
             )
-        previous = -card_amount(openings[0], account)
     serials = {}
     for entry in actuals:
         serial = (entry["statement"] or {}).get("serial")
@@ -727,7 +631,6 @@ def reconcile(
         for e in actuals
         if not (e["statement"] or {}).get("end") and activity(e, account)
     ]
-    matched_ids = set()
     serial_ids = set()
     result = dict(
         alreadyMembers=[], serialMatches=[], candidateRows=[], newRows=[], warnings=[]
@@ -740,10 +643,9 @@ def reconcile(
             raise ValueError(f"Ambiguous store serial: {row['serial']}")
         fields = {"end": end, "serial": row["serial"], "page": row["page"]}
         if not matches:
-            rest.append((row, row_amount, fields))
+            rest.append((row, fields))
             continue
         entry = matches[0]
-        matched_ids.add(entry["id"])
         serial_ids.add(entry["id"])
         proposal = dict(
             row=row, entryId=entry["id"], fields=fields, statementSource=source
@@ -778,7 +680,7 @@ def reconcile(
         result[bucket].append(proposal)
     # Reserve every serial match before amount/date matching. Never reuse an entry silently.
     available = [entry for entry in unbilled if entry["id"] not in serial_ids]
-    for row, amount, fields in rest:
+    for row, fields in rest:
         candidates = row_candidates(row, available, account, currency)
         if candidates:
             result["candidateRows"].append(
@@ -787,165 +689,8 @@ def reconcile(
                     fields=fields,
                     statementSource=source,
                     candidates=candidates,
-                    uniqueMatch=False,
                 )
             )
         else:
-            expense_amount = format(-amount, "f")
-            amount = format(amount, "f")
-            # Posting amounts require a decimal point; retain all supplied precision.
-            amount += "" if "." in amount else ".00"
-            expense_amount += "" if "." in expense_amount else ".00"
-            proposal = empty_entry(
-                root,
-                date=row["date"],
-                status="pending",
-                description=row["description"],
-                statement={**fields, "source-page": None, "source-row": None},
-                evidence=[source] if source else [],
-                notes=[
-                    "Pending classification from statement row; allocate an id and cite the filed PDF before adding."
-                ],
-                postings=[
-                    posting("Expenses:Uncategorized", expense_amount, currency),
-                    posting(account, amount, currency),
-                ],
-            )
-            result["newRows"].append(dict(row=row, proposedEntry=proposal))
-    by_identity = {entry["id"]: entry for entry in available}
-    usage = candidate_usage(item["candidates"] for item in result["candidateRows"])
-    for item in result["candidateRows"]:
-        if unique_amount_match(item["candidates"], usage) and not match_conflict(
-            item["row"], by_identity[item["candidates"][0]["entryId"]], currency
-        ):
-            item["uniqueMatch"] = True
-            matched_ids.add(item["candidates"][0]["entryId"])
-    result["unmatchedUnbilled"] = [
-        dict(
-            entryId=e["id"],
-            date=e["date"],
-            description=e["description"],
-            amount=str(card_amount(e, account)),
-        )
-        for e in unbilled
-        if e["date"] <= end and e["id"] not in matched_ids
-    ]
-    purchases = sum(
-        (Decimal(r["amount"]) for r in rows if r["direction"] == "Debit"), Decimal(0)
-    )
-    credits = sum(
-        (Decimal(r["amount"]) for r in rows if r["direction"] == "Credit"), Decimal(0)
-    )
-    result["draftStatement"] = dict(
-        account=account,
-        start=start,
-        end=end,
-        source=source,
-        **{
-            "previous-balance": str(previous),
-            "purchases": str(purchases),
-            "credits": str(credits),
-            "total-due": total_due
-            if total_due is not None
-            else str(previous + purchases - credits),
-            "rows": len(rows),
-        },
-    )
-    result["draftNotes"] = ["Allocate a fresh id only when accepting this draft."]
-    if total_due is None:
-        result["draftNotes"].append(
-            "total-due is computed; check it against the statement, including any cash advances."
-        )
-    if source is None:
-        result["draftNotes"].append(
-            "source is missing; supply the filed statement PDF path before accepting."
-        )
+            result["newRows"].append(dict(row=row))
     return result
-
-
-def text_report(report: dict) -> str:
-    if report.get("kind") == "bank":
-        return "\n".join(
-            [
-                *(json.dumps(item, ensure_ascii=False) for item in report["items"]),
-                *report["notes"],
-            ]
-        )
-    labels = [
-        ("alreadyMembers", "Already members"),
-        ("serialMatches", "Serial matches: propose membership fields"),
-        (
-            "candidateRows",
-            "Amount/direction/date candidates (ranked; uniqueMatch is conservative)",
-        ),
-        ("newRows", "No candidate: propose pending entries"),
-        ("unmatchedUnbilled", "Unmatched unbilled entries through statement end"),
-    ]
-    lines = []
-    for key, label in labels:
-        lines.append(f"{label}: {len(report[key])}")
-        lines.extend(
-            "  " + json.dumps(item, ensure_ascii=False) for item in report[key]
-        )
-    lines.extend(
-        [
-            "Draft card-statements.json object:",
-            json.dumps(report["draftStatement"], ensure_ascii=False, indent=2),
-        ]
-    )
-    lines.extend(report["draftNotes"])
-    lines.extend("WARNING: " + warning for warning in report["warnings"])
-    return "\n".join(lines)
-
-
-def main(argv=None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument("--rows", type=Path)
-    inputs.add_argument("--from-extract", metavar="END")
-    parser.add_argument("--end")
-    parser.add_argument("--start")
-    parser.add_argument("--account", help="Declared bank or card account")
-    parser.add_argument("--identifier", help="Printed statement identifier")
-    parser.add_argument("--total-due")
-    parser.add_argument(
-        "--source", help="Filed statement PDF path for a new statement draft"
-    )
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument(
-        "--root", type=Path, default=ROOT, help="Ledger repository root"
-    )
-    args = parser.parse_args(argv)
-    try:
-        metadata = {}
-        if args.from_extract:
-            rows, metadata = extract_rows(args.root, args.from_extract, args.account)
-            if args.end and args.end != args.from_extract:
-                raise ValueError("--end differs from --from-extract")
-        else:
-            rows = read_json(args.rows)
-        end, start = args.end or args.from_extract, args.start or metadata.get("start")
-        if not start or not end:
-            raise ValueError("--start and --end are required for --rows")
-        report = reconcile(
-            load(args.root),
-            rows,
-            end=end,
-            start=start,
-            account=args.account or metadata.get("account"),
-            identifier=args.identifier or metadata.get("identifier"),
-            total_due=args.total_due,
-            source=args.source or metadata.get("source"),
-            root=args.root,
-        )
-    except (ValueError, KeyError, TypeError, OSError) as error:
-        parser.exit(1, f"{error}\n")
-    print(
-        json.dumps(report, ensure_ascii=False, indent=2)
-        if args.json
-        else text_report(report)
-    )
-
-
-if __name__ == "__main__":
-    main()

@@ -42,7 +42,7 @@ significant digits for posting balance and 28 for account balance reads.
 Balance residues use Python's decimal string spelling. Account and running
 balances use fixed decimal strings.
 
-## Snapshot and projections
+## Snapshot
 
 With the application's `scripts/ledger` on the Python import path,
 `agentexpense_core.load_snapshot(root)` returns an immutable snapshot. Its
@@ -51,19 +51,13 @@ composed Python model and file identities. The binding checks the key before
 and after reading, and raises `SnapshotChanged` across a revision change.
 A caller still coordinates with writers when building a committed view.
 `documents()`, `manifest()` and `extension_definitions()` expose plain
-document values. Projection results are fresh Python values on each call.
+document values. `entries()` and `entry(id)` reproduce `store.entries` in stable date
+order and the ID selection in `rules_service.from_entry` and
+`review_lookup.ReviewLookup.entry`. Every call returns fresh Python values.
 
-| Rust snapshot method | Python behavior it reproduces |
-|---|---|
-| `entries()`, `entry(id)` | `store.entries` in stable date order and the ID selection in `rules_service.from_entry` and `review_lookup.ReviewLookup.entry` |
-| `account_metadata(name)`, `list_accounts(…)` | Account declarations selected by `currency_settings.account_details` and the scoped alias list from `lookups.LookupStore.list_accounts` |
-| `account_balance(name, code)`, `balances()`, `commodity_balances()` | The raw posting sum used for `currency_settings.account_details` and `confirmed_balances.failures`, grouped by account and commodity or by commodity alone |
-| `posting_history(name)`, `histories()`, `balances_on(name, day)` | Posting order and running sums from `confirmed_balances.failures` and the account selection in `confirmed_balances.correction_locks`. Date queries return the last balance through that day |
-| `rule_list()`, `match_inputs()` | Forecast order and `next_due` from `rules_service._snapshot`, plus the exact input tuple from `rules_service.match_inputs` |
-
-The server needs the wheel, because every ledger it serves is in SQLite. Account
-details and rule previews share a native snapshot per store revision. Review entry
-lookup over MCP uses the grant's pinned store revision. These endpoints return the JSON bytes produced by Rust.
+The server needs the wheel, because every ledger it serves is in SQLite. Review
+entry lookup over MCP uses the grant's pinned store revision and returns the JSON
+bytes produced by Rust.
 Python handles Add and Review account alias searches, grants, Review audit
 overlays and cursor and receipt rules. The direct adapters retain their
 Python object caches for tool callers. A store revision change during a native
@@ -117,9 +111,7 @@ imports and is measured in separate processes for each language and phase.
 | Local workload | Python p50 / p95 | Rust p50 / p95 |
 |---|---:|---:|
 | Asha, cold load | 7.061 / 45.337 ms | 3.559 / 41.828 ms |
-| Asha, warm account aliases | 0.124 / 0.127 ms | 0.021 / 0.023 ms |
 | Generated, 2,002 entries, cold load | 111.575 / 226.890 ms | 149.375 / 257.267 ms |
-| Generated, 2,002 entries, warm account aliases | 2.148 / 4.427 ms | 0.044 / 1.087 ms |
 | Generated, 2,002 entries, warm full entry list | 0.581 / 0.845 ms | 20.172 / 57.546 ms |
 
 The generated sample used seven repetitions. These timings came from a

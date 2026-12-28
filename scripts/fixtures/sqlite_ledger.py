@@ -17,8 +17,14 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [
     path for path in (str(SCRIPTS), str(SCRIPTS / "ledger")) if path not in sys.path
 ]
-from audit import _older_audit_view, line_bytes, stamp, validate_event
-from format3_store import Compatibility, atomic_write, audit_validator, connect, role
+from audit import (
+    _older_audit_view,
+    audit_validator,
+    line_bytes,
+    stamp,
+    validate_event,
+)
+from format3_store import Compatibility, atomic_write, connect, role
 from ledger_lock import ledger_lock
 from ledger_manifest import ACTIVATION, SQLITE_DATABASE
 

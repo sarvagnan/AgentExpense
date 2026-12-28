@@ -7,11 +7,6 @@ use serde_json::{Value, ser::Formatter};
 
 use crate::value_error;
 
-pub fn bytes<'py>(py: Python<'py>, value: &impl Serialize) -> PyResult<Bound<'py, PyBytes>> {
-    let body = serde_json::to_vec(value).map_err(value_error)?;
-    Ok(PyBytes::new(py, &body))
-}
-
 /// Preserve the Python tool transport's separators and ASCII escape sequences.
 struct ToolJson {
     ascii: bool,

@@ -384,42 +384,6 @@ class Format3ReviewTests(WriterFixture):
             )
             read.assert_called_once_with(self.ledger, paths=[], audit=True)
 
-    def test_entry_history_rejects_bad_audit_before_caching(self):
-        self.add()
-        url = "/api/entries/0000000000000001/review-history"
-        with self.client(worker=False) as client:
-            row = audit.records(self.view)[0]
-            change = audit.event(
-                "change",
-                actor="user",
-                message="Earlier edit",
-                entries=[],
-                rules=[],
-                paths=[],
-                change_id="k" * 32,
-                commit="a" * 40,
-            )
-            other = dict(change, id=secrets.token_hex(16))
-            for rows, error in (
-                ([dict(row, unexpected=True)], "Invalid audit event"),
-                ([row, row], "Duplicate audit ID"),
-                ([change, dict(other, commit=None)], "Duplicate recorded change"),
-                (
-                    [change, dict(other, change_id="m" * 32)],
-                    "Duplicate recorded change",
-                ),
-            ):
-                with (
-                    self.subTest(rows=rows),
-                    patch(
-                        "read_cache.committed_inputs",
-                        return_value=(self.head(), {}, rows, [], []),
-                    ),
-                    self.assertRaisesRegex(ValueError, error),
-                ):
-                    client.get(url)
-            self.assertEqual(client.get(url).json(), dict(items=[], next_offset=None))
-
     def stopped_edit(self, drafts, url, body):
         """Save an Edit as its route does, stopping after the commit and before the draft update."""
         from corrections import apply

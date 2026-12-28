@@ -301,7 +301,7 @@ class BankMembershipTests(Fixture):
         )
 
     def test_read_only_bank_reconciliation_uses_general_matching(self):
-        from reconcile_statement import reconcile, text_report
+        from reconcile_statement import reconcile
 
         documents = self.documents()
         documents[self.root / "data/card-statements.json"] = []
@@ -320,7 +320,6 @@ class BankMembershipTests(Fixture):
         )
         self.assertEqual(report["kind"], "bank")
         self.assertEqual(report["items"][0]["entry_id"], "2" * 16)
-        self.assertIn("Read-only proposals", text_report(report))
 
     def test_different_unicode_merchants_do_not_share_an_empty_precedent_key(self):
         documents = self.documents()

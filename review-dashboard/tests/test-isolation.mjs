@@ -242,19 +242,3 @@ export async function createTestServer(options = {}) {
   const { dash } = await disposableDashboard();
   return createServer({ ...options, root: dash });
 }
-
-export async function stopChildren(children) {
-  for (const child of [...children].reverse()) child.kill("SIGTERM");
-  await Promise.all(
-    children.map(
-      (child) =>
-        new Promise((done) => {
-          if (child.exitCode !== null || child.signalCode !== null) return done();
-          child.once("exit", done);
-          const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-          timer.unref();
-          child.once("exit", () => clearTimeout(timer));
-        }),
-    ),
-  );
-}

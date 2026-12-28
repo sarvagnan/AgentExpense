@@ -561,8 +561,7 @@ returns valid/unknown/changed/already counts and a preview token. Import actions
 include `payload` and `preview_token`; all valid decisions share one audited commit.
 A changed preview requires another preview. Legacy derived IDs require a unique
 match on date, description, amount, source, reference, account and currency when
-present. Browser storage contains only unsent work, failed requests and legacy work
-awaiting migration. Retry and discard are explicit; Export retains version 2.
+present. Browser storage contains only unsent work and failed requests. Retry and discard are explicit; Export retains version 2.
 
 ### Shared pauses and finishing by hand
 
