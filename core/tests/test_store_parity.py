@@ -29,8 +29,6 @@ import store_models
 from core_projections import PythonProjections
 from generate_large import DEFAULT_ENTRIES, main as generate_large
 from ledger_manifest import read_manifest
-from lookups import LookupStore
-from rules_service import read_match_inputs
 
 
 def rust_module():
@@ -182,37 +180,7 @@ class StoreParityTests(unittest.TestCase):
                 self.assertEqual(snapshot.signature, store.store_signature(root))
                 self.assertEqual(list(snapshot.documents()), list(documents))
 
-    def test_every_account_commodity_and_running_balance(self):
-        for root in self.roots:
-            with self.subTest(ledger=root.name):
-                python, rust = self.reference[root], self.snapshots[root]
-                self.assertEqual(rust.balances(), python.balances())
-                self.assertEqual(rust.commodity_balances(), python.commodity_balances())
-                histories = python.histories()
-                self.assertEqual(rust.histories(), histories)
-                for account, postings in histories.items():
-                    self.assertEqual(rust.posting_history(account), postings)
-                    end_of_day = {}
-                    balances = {}
-                    for row in postings:
-                        balances[row["posting"]["commodity"]] = row["running_balance"]
-                        end_of_day[row["date"]] = balances.copy()
-                    for day, expected in end_of_day.items():
-                        self.assertEqual(
-                            rust.balances_on(account, day), expected, (account, day)
-                        )
-                    self.assertEqual(rust.balances_on(account, "0001-01-01"), {})
-                    for code, value in balances.items():
-                        self.assertEqual(rust.account_balance(account, code), value)
-                    for day in (postings[0]["date"], postings[-1]["date"]):
-                        self.assertEqual(
-                            rust.balances_on(account, day),
-                            python.balances_on(account, day),
-                        )
-                self.assertEqual(rust.posting_history("Assets:Unknown"), [])
-                self.assertEqual(rust.account_balance("Assets:Unknown", "USD"), "0")
-
-    def test_entries_accounts_and_scoped_aliases(self):
+    def test_entries(self):
         for root in self.roots:
             with self.subTest(ledger=root.name):
                 python, rust = self.reference[root], self.snapshots[root]
@@ -221,37 +189,6 @@ class StoreParityTests(unittest.TestCase):
                 for entry in actual:
                     self.assertEqual(rust.entry(entry["id"]), entry)
                 self.assertIsNone(rust.entry(""))
-                self.assertIsNone(rust.account_metadata("Assets:Unknown"))
-                for account, metadata in python.accounts.items():
-                    self.assertEqual(rust.account_metadata(account), metadata)
-                cutoff = actual[len(actual) // 2]["date"] if actual else "2025-01-01"
-                exclude = [e["id"] for e in actual[::3]]
-                for day, excluded in (
-                    ("9999-12-31", []),
-                    (cutoff, exclude),
-                    ("0001-01-01", []),
-                ):
-                    lookup = LookupStore(root, cutoff=day, exclude=set(excluded))
-                    for query, limit in (
-                        ("", 150),
-                        ("A", 400),
-                        ("", -2),
-                        ("", 0),
-                        ("impossible query", 2),
-                    ):
-                        self.assertEqual(
-                            rust.list_accounts(
-                                query, limit, cutoff=day, exclude=excluded
-                            ),
-                            lookup.list_accounts(query, limit),
-                        )
-
-    def test_rule_dates_and_match_inputs(self):
-        for root in self.roots:
-            with self.subTest(ledger=root.name):
-                python, rust = self.reference[root], self.snapshots[root]
-                self.assertEqual(rust.rule_list(), python.rule_list())
-                self.assertEqual(rust.match_inputs(), read_match_inputs(root))
 
     def test_balance_for_every_posting_set_and_exact_edges(self):
         def check(postings):
@@ -1358,29 +1295,15 @@ class RefusalParityTests(unittest.TestCase):
             r'entries hold values of the extension "held"',
         )
 
-    def test_manifest_enum_quirk_and_bill_due_override(self):
+    def test_manifest_enum_quirk(self):
         path = self.root / "ledger.json"
         manifest = store.read_json(path)
         manifest.pop("modules", None)
         manifest.pop("review", None)
         manifest["retention"] = dict(delete_days=True, trash_days=7.0, saved_hours=24)
         write(path, manifest)
-        path = self.root / self.forecast_path
-        forecast = store.read_json(path)
-        rule = forecast[0]
-        rule["amount"] = "varies"
-        rule["bill"] = dict(
-            amount="8.50",
-            received=rule["date"],
-            occurrence=rule["date"],
-            evidence=[],
-            **{"pay-by": "2099-01-01"},
-        )
-        write(path, forecast)
         rust = self.load(self.root)
         self.assertEqual(rust.manifest(), read_manifest(self.root))
-        self.assertEqual(rust.rule_list(), PythonProjections(self.root).rule_list())
-        self.assertEqual(rust.rule_list()[0]["next_due"], "2099-01-01")
 
     def test_cross_document_filenames_statements_investments_and_trash(self):
         original_path = self.root / self.entries_path

@@ -457,8 +457,7 @@ The capture manifest maps each named state to its actual route. It includes Add,
 Draft list/question/working/failure/empty, blank/filled conversions and transfers,
 statement checklist, currency mismatch and inline account creation in all engines,
 both themes and both viewports. Full-page companions keep fixed phone controls at
-the document foot for inspection. The historical standalone Add/statement browser
-scripts are superseded by this pinned, isolated matrix.
+the document foot for inspection.
 
 `BROWSER_SHOTS=/tmp/<directory>` selects a separate capture directory. This allows
 independent persona invocations to run concurrently without clobbering manifests;
@@ -471,8 +470,7 @@ important ordering, empty Review and native amounts. Asha exercises separate,
 separation history, merge confirm/cancel, receipt/note movement and agreement
 between two independent browser contexts. Populated personas exercise Follow-up,
 Resolve, recovery after an unreadable successful response, idempotent retry after
-reload, actual version-2 export download/import preview/apply and legacy saved-work
-migration. The fixture host injects 2026-11-01 for review age calculations and resets
+reload, actual version-2 export download/import preview/apply. The fixture host injects 2026-11-01 for review age calculations and resets
 only its disposable ledger between cases. Group-5 captures are review-asha,
 review-jordan, review-empty, review-separate, review-confirm and review-merged.
 

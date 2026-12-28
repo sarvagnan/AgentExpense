@@ -97,13 +97,6 @@ function downloadFile(content: string, type: string, name: string) {
 function saveFile(value: unknown) {
   downloadFile(JSON.stringify(value, null, 2), "application/json", "expense-review-decisions.json");
 }
-const storedDecision = (id: string, decisions: Record<string, Decision>) =>
-  decisions[id] || decisions[id.match(/^([0-9a-f]{16})-[A-Z]{3}$/)?.[1] || ""];
-const decisionEqual = (a: Decision | undefined, b: Decision) =>
-  !!a &&
-  ["status", "account", "label", "notes"].every(
-    (k) => a[k as keyof Decision] === b[k as keyof Decision],
-  );
 const entryMoney = (entry: Entry) =>
   Object.entries(entry.amounts || { [entry.currency]: entry.amount })
     .map(([currency, amount]) => commodityAmount(Number(amount), currency))
@@ -299,7 +292,6 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const [acknowledgedDraft, setAcknowledgedDraft] = useState<{ id: string; value: Draft } | null>(
     null,
   );
-  const [legacy, setLegacy] = useState<Record<string, Decision>>(() => read(keys.decisions, {}));
   const [outbox, setOutbox] = useState<Action | null>(() => read(outboxKey, null));
   const [recoveredRequest] = useState(() => read<Action | null>(outboxKey, null)?.request_id);
   const [storageError, setStorageError] = useState("");
@@ -333,9 +325,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const [preview, setPreview] = useState<{
     payload: Export;
     result: Preview;
-    local: boolean;
   } | null>(null);
-  const [later, setLater] = useState(() => read(keys.decisions + ":later", false));
   const [fuelOpen, setFuelOpen] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const persist = useCallback((key: string, value: unknown) => {
@@ -351,25 +341,15 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       return false;
     }
   }, []);
-  const pendingLegacy = Object.entries(legacy)
-    .filter(([, d]) => d && ["resolved", "followup"].includes(d.status))
-    .filter(([id, d]) => !decisionEqual(storedDecision(id, data?.decisions || {}), d));
   const exportPayload = (view = data): Export => {
     const waiting = new Set(view?.items.flatMap((item) => item.entries.map((e) => e.id)) || []);
     for (const id of Object.keys(view?.decisions || {})) waiting.add(id);
-    for (const id of Object.keys(legacy))
-      waiting.add(id.match(/^([0-9a-f]{16})-[A-Z]{3}$/)?.[1] || id);
     const entries = Object.fromEntries(
       Object.entries(view?.export_entries || view?.entries || {}).filter(([id]) => waiting.has(id)),
     );
-    const transactions = reviewExportRows(entries, view?.decisions || {}, legacy);
-    const known = new Set(transactions.map((row: { id: string }) => row.id));
     return {
       reviewVersion: 2,
-      transactions,
-      unmatched: Object.fromEntries(
-        Object.entries(legacy).filter(([id]) => !known.has(id) && !entryForId(id, view)),
-      ),
+      transactions: reviewExportRows(entries, view?.decisions || {}),
       drafts,
     };
   };
@@ -413,7 +393,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   };
   const exportWork = async () =>
     saveFile({
-      ...exportPayload(await fetchReviewDetails(true).catch(() => data)),
+      ...exportPayload(await fetchReviewDetails().catch(() => data)),
       exportedAt: new Date().toISOString(),
       sourceLedger: "data/expenses/*.json",
       recovery: { request: outbox },
@@ -428,11 +408,11 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [storageError, drafts, outbox]);
-  const stagePreview = async (payload: Export, local = false) => {
+  const stagePreview = async (payload: Export) => {
     setBusy(true);
     try {
       const result = await postReview<Preview>("import-preview", payload);
-      setPreview({ payload, result, local });
+      setPreview({ payload, result });
       setNotice("");
     } catch (e) {
       setNotice((e as Error).message);
@@ -617,18 +597,6 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       }
       if (action.action === "import") {
         adoptDrafts(action.payload as Export);
-        if (preview?.local) {
-          const next = { ...legacy };
-          const decisions = Object.fromEntries(
-            (result.changes || []).flatMap(({ entry_id, decision }) =>
-              decision ? [[entry_id, decision]] : [],
-            ),
-          );
-          for (const [id, decision] of pendingLegacy)
-            if (decisionEqual(storedDecision(id, decisions), decision)) delete next[id];
-          setLegacy(next);
-          persist(keys.decisions, next);
-        }
         setPreview(null);
       }
       if (action.action === "followup" && action.decision?.label === "Repayment details")
@@ -880,7 +848,6 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const fresh =
     waiting.length === 0 &&
     data.history.length === 0 &&
-    pendingLegacy.length === 0 &&
     Object.keys(drafts).length === 0 &&
     !outbox;
   const kept = merge?.entries.find((e) => e.id === merge.kept_id),
@@ -974,35 +941,6 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
               Export recovery copy
             </button>
           </p>
-        )}
-        {pendingLegacy.length > 0 && !later && (
-          <section className="panel review-recovery">
-            <strong>Move {pendingLegacy.length} saved decisions into the ledger?</strong>
-            <p>Your browser’s saved decisions can be previewed before they are applied.</p>
-            <div className="review-action-row">
-              <button
-                className="button primary"
-                disabled={busy}
-                onClick={() => void stagePreview(exportPayload(), true)}
-              >
-                Preview saved decisions
-              </button>
-              <button
-                className="button plain"
-                onClick={() => {
-                  setLater(true);
-                  persist(keys.decisions + ":later", true);
-                }}
-              >
-                Keep for later
-              </button>
-            </div>
-          </section>
-        )}
-        {pendingLegacy.length > 0 && later && (
-          <button className="button plain" onClick={() => void stagePreview(exportPayload(), true)}>
-            Move {pendingLegacy.length} saved decisions…
-          </button>
         )}
         {Object.keys(drafts).length > 0 && (
           <details className="review-recovery panel">

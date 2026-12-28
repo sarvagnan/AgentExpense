@@ -5,7 +5,7 @@ use agentexpense_core::money::{self, BalanceLine, CostPer, Decimal};
 use agentexpense_core::projections;
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyTuple};
+use pyo3::types::PyBytes;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -85,46 +85,6 @@ impl Snapshot {
         to_python(py, &self.inner.entry(id))
     }
 
-    fn contains_id(&self, id: &str) -> bool {
-        self.inner.contains_id(id)
-    }
-
-    fn account_metadata<'py>(&self, py: Python<'py>, account: &str) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.account_metadata(account))
-    }
-
-    fn account_details_json<'py>(
-        &self,
-        py: Python<'py>,
-        account: &str,
-    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
-        let Some(metadata) = self.wire[ACCOUNTS]["accounts"].get(account) else {
-            return Ok(None);
-        };
-        let Some(currency) = metadata["currency"].as_str() else {
-            return Ok(None);
-        };
-        let reason = self.inner.currency_reason(account, currency);
-        let balance = reason
-            .is_none()
-            .then(|| self.inner.account_balance(account, currency));
-        account_json(py, account, metadata, reason, balance).map(Some)
-    }
-
-    fn rule_from_entry_json<'py>(
-        &self,
-        py: Python<'py>,
-        id: &str,
-        new_id: &str,
-        today: &str,
-    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
-        let Some((money, anchor, due)) = self.inner.rule_preview(id) else {
-            return Ok(None);
-        };
-        let raw = self.raw_entry(id).expect("indexed entry");
-        rule_json(py, raw, &money, anchor, &due, id, new_id, today).map(Some)
-    }
-
     fn entry_text(&self, id: &str) -> PyResult<Option<String>> {
         self.raw_entry(id)
             .map(|entry| {
@@ -193,68 +153,6 @@ impl Snapshot {
     ) -> PyResult<Bound<'py, PyBytes>> {
         review_reply(py, id_json, data, next)
     }
-
-    #[pyo3(signature = (contains="", limit=150, *, cutoff="9999-12-31", exclude=None))]
-    fn list_accounts<'py>(
-        &self,
-        py: Python<'py>,
-        contains: &str,
-        limit: i64,
-        cutoff: &str,
-        exclude: Option<Vec<String>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        to_python(
-            py,
-            &self
-                .inner
-                .list_accounts(contains, limit, cutoff, &exclude.unwrap_or_default()),
-        )
-    }
-
-    fn posting_history<'py>(&self, py: Python<'py>, account: &str) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.posting_history(account))
-    }
-
-    fn histories<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.histories())
-    }
-
-    fn balances<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.balances())
-    }
-
-    fn commodity_balances<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.commodity_balances())
-    }
-
-    fn balances_on<'py>(
-        &self,
-        py: Python<'py>,
-        account: &str,
-        day: &str,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.balances_on(account, day))
-    }
-
-    fn account_balance(&self, account: &str, commodity: &str) -> String {
-        self.inner.account_balance(account, commodity)
-    }
-
-    fn rule_list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.rule_list())
-    }
-
-    fn match_inputs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let (rules, accounts, manifest) = self.inner.match_inputs();
-        PyTuple::new(
-            py,
-            [
-                to_python(py, &rules)?,
-                to_python(py, &accounts)?,
-                to_python(py, manifest)?,
-            ],
-        )
-    }
 }
 
 impl Snapshot {
@@ -263,59 +161,6 @@ impl Snapshot {
             .entry_location(id)
             .map(|(path, row)| &self.wire[path][row])
     }
-}
-
-fn account_json<'py>(
-    py: Python<'py>,
-    account: &str,
-    metadata: &Value,
-    reason: Option<String>,
-    balance: Option<String>,
-) -> PyResult<Bound<'py, PyBytes>> {
-    response::exact(metadata)?;
-    let mut body = Map::new();
-    body.insert("account".into(), json!(account));
-    body.extend(metadata.as_object().expect("validated metadata").clone());
-    body.insert("currencyEditable".into(), json!(reason.is_none()));
-    body.insert("reason".into(), json!(reason));
-    body.insert("openingBalance".into(), json!(balance));
-    response::bytes(py, &body)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rule_json<'py>(
-    py: Python<'py>,
-    raw: &Value,
-    money: &[usize],
-    anchor: u32,
-    due: &str,
-    id: &str,
-    new_id: &str,
-    today: &str,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let postings: Vec<_> = money
-        .iter()
-        .map(|&position| {
-            let mut posting = raw["postings"][position].clone();
-            posting["assert"] = Value::Null;
-            posting
-        })
-        .collect();
-    response::bytes(
-        py,
-        &json!({
-            "rule": {
-                "id": new_id, "date": due, "status": raw["status"], "description": raw["description"],
-                "schedule": {"every": "month", "from": due, "interval": 1, "anchor-day": anchor},
-                "amount": "fixed", "lifecycle": "active",
-                "origin": {"kind": "owner", "words": null, "entry-ids": [id], "came-back": false},
-                "created": today, "removal": null, "bill": null, "evidence": [],
-                "references": null, "classification": null, "original-amount": null, "reimbursement": null,
-                "excluded-from-estimate": null, "notes": raw["notes"], "postings": postings,
-            },
-            "entry_id": id
-        }),
-    )
 }
 
 #[pyfunction]

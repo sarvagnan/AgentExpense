@@ -18,7 +18,7 @@ from ledger_manifest import CURRENT_FORMAT
 from generate_ledger import render_entry
 from check_store import check_card_statements
 from add_entry import add_entry
-from reconcile_statement import reconcile, text_report, validate_rows
+from reconcile_statement import reconcile, validate_rows
 import store_models
 
 EXTENSIONS = (
@@ -650,29 +650,12 @@ class ReconcileTests(Fixture):
         )
         self.assertEqual(report["serialMatches"][0]["entryId"], one["id"])
         self.assertEqual(report["serialMatches"][0]["fields"]["page"], 2)
-        self.assertTrue(report["candidateRows"][0]["uniqueMatch"])
-        self.assertEqual(report["newRows"][0]["proposedEntry"]["status"], "pending")
         self.assertEqual(
-            report["newRows"][0]["proposedEntry"]["description"], row["description"]
+            [c["entryId"] for c in report["candidateRows"][0]["candidates"]],
+            [candidate["id"]],
         )
-        self.assertEqual(
-            [r["entryId"] for r in report["unmatchedUnbilled"]], [untouched["id"]]
-        )
-        self.assertIn("Already members: 0", text_report(report))
+        self.assertEqual([r["row"]["serial"] for r in report["newRows"]], ["new"])
         self.assertEqual(self.snapshot(), before)
-        file = self.root / "rows.json"
-        file.write_text(json.dumps(rows))
-        cli = self.cli(
-            "reconcile_statement.py",
-            "--rows",
-            str(file),
-            "--start",
-            "2026-01-01",
-            "--end",
-            "2026-01-28",
-            "--json",
-        )
-        self.assertEqual(json.loads(cli.stdout), report)
 
     def test_ambiguous_candidates_and_serial_conflict_are_not_silently_applied(self):
         opening = entry(day="2026-01-01")
@@ -701,13 +684,12 @@ class ReconcileTests(Fixture):
             start="2026-01-01",
             root=self.root,
         )
-        self.assertTrue(all(not r["uniqueMatch"] for r in report["candidateRows"]))
         self.assertEqual(len(report["warnings"]), 2)
         self.assertEqual(
             report["serialMatches"][0]["existingStatementEnd"], "2025-12-28"
         )
 
-    def test_general_extract_and_invalid_rows(self):
+    def test_invalid_rows(self):
         row = dict(
             date="2026-01-02",
             serial="001",

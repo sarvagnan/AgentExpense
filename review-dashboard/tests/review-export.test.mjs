@@ -53,9 +53,4 @@ test("version 2 exports retain native amounts, signs, store IDs and decisions pe
   assert.equal(single[0].id, entry.id);
   assert.equal(single[0].storeId, undefined);
   assert.equal(single[0].decision.status, "unreviewed");
-  const legacy = { ...decision, notes: "Legacy per-currency work" };
-  assert.equal(
-    reviewExportRows({ [entry.id]: entry }, {}, { [entry.id + "-EUR"]: legacy })[1].decision.notes,
-    legacy.notes,
-  );
 });

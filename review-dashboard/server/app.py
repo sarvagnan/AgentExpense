@@ -1530,13 +1530,7 @@ def create_app(
 
     @app.get("/api/rules/from-entry/{identity}")
     def rule_from_entry(identity: str):
-        from rules_service import from_entry, new_id
-
-        def allocate(view):
-            allocated = new_id(set())
-            while view.contains_id(allocated):
-                allocated = new_id(set())
-            return allocated
+        from rules_service import from_entry
 
         try:
             with committed_reader() as reader:
@@ -2108,7 +2102,7 @@ def create_app(
         worker.wake.set()
         return dict(sessions=queued)
 
-    def review_snapshot(request, fields=None, extra_ids=()):
+    def review_snapshot(request, fields=None):
         from review import timed_snapshot
 
         at = review_clock() if review_clock else datetime.now(timezone.utc)
@@ -2155,25 +2149,6 @@ def create_app(
         )
         if fields is not None:
             return conditional_json(request, {field: result[field] for field in fields})
-        if extra_ids and any(
-            identity not in result["entries"] for identity in extra_ids
-        ):
-            committed_rev, documents, rows, *_ = committed_inputs(
-                settings.ledger, audit=True
-            )
-            scoped, start, end = timed_snapshot(
-                settings.ledger,
-                at,
-                base=settings.base_path,
-                pending=drafts.pending_purchase,
-                documents=documents,
-                lines=rows,
-                extra_ids=extra_ids,
-            )
-            base_rev = sha256(
-                repr((sqlite_key, committed_rev, start, end)).encode()
-            ).hexdigest()[:16]
-            return conditional_json(request, {**scoped, "snapshot_revision": base_rev})
         raw, encoded, tag = details()
         headers = {}
         if encoded:
@@ -2194,10 +2169,8 @@ def create_app(
         return review_snapshot(request, fields)
 
     @app.get("/api/review/details")
-    def review_details(request: Request, ids: str | None = None):
-        from review import parse_extra_ids
-
-        return review_snapshot(request, extra_ids=parse_extra_ids(ids))
+    def review_details(request: Request):
+        return review_snapshot(request)
 
     @app.get("/api/review/weekly")
     def weekly_status(
@@ -2318,33 +2291,8 @@ def create_app(
             raise HTTPException(409, str(exc)) from exc
 
     def build_entry_history(_revision, _documents, rows, *_):
-        from audit import validate_event
-        from format3_store import audit_validator
-        from jsonschema import ValidationError
         from review_decisions import entry_issues
 
-        # committed_inputs decodes the same raw lines as audit.records. The
-        # store derives the year from time on append, and conversion checked
-        # each imported year file before inserting its immutable rows.
-        validator = audit_validator()
-        seen, changes, commits = set(), set(), set()
-        for number, row in enumerate(rows, 1):
-            try:
-                validate_event(validator, row)
-            except ValidationError as exc:
-                # A schema error can include the entire private record.
-                raise ValueError(
-                    f"Invalid audit event {number} at {exc.json_path}"
-                ) from None
-            if row["id"] in seen:
-                raise ValueError("Duplicate audit ID " + row["id"])
-            seen.add(row["id"])
-            if row["kind"] == "change" and "change_id" in row:
-                if row["change_id"] in changes or row["commit"] in commits:
-                    raise ValueError("Duplicate recorded change")
-                changes.add(row["change_id"])
-                if row["commit"]:
-                    commits.add(row["commit"])
         return rows, entry_issues(rows)
 
     @app.get("/api/entries/{entry_id}/review-history")

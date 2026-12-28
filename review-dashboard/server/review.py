@@ -37,24 +37,6 @@ PLACEHOLDER_CATEGORIES = {
     "suspense",
 }
 ENTRY_ID_RE = re.compile(r"^([0-9a-f]{16})(?:-[A-Z]{3})?$")
-MAX_EXTRA_IDS = 500
-
-
-def parse_extra_ids(raw):
-    if not raw:
-        return ()
-    seen = set()
-    for part in str(raw).split(","):
-        token = part.strip()
-        if not token:
-            continue
-        match = ENTRY_ID_RE.match(token)
-        if not match:
-            continue
-        seen.add(match.group(1))
-        if len(seen) >= MAX_EXTRA_IDS:
-            break
-    return tuple(sorted(seen))
 
 
 def digest(value):
@@ -380,9 +362,7 @@ def saved_doubts(line):
     return proposal.get("doubts") or []
 
 
-def timed_snapshot(
-    root, at, *, base=None, documents=None, lines=None, extra_ids=None, pending=None
-):
+def timed_snapshot(root, at, *, base=None, documents=None, lines=None, pending=None):
     lines = records(root) if lines is None else lines
     times = (
         datetime.fromisoformat(line["time"])
@@ -410,7 +390,6 @@ def timed_snapshot(
             lines=lines,
             base=base,
             full_entries=False,
-            extra_ids=extra_ids,
             waiting_purchase=pending,
         ),
         start,
@@ -426,7 +405,6 @@ def snapshot(
     lines=None,
     base=None,
     full_entries=True,
-    extra_ids=None,
     waiting_purchase=None,
 ):
     documents = load(root) if documents is None else documents
@@ -617,10 +595,6 @@ def snapshot(
         for item in weekly_history:
             if value := item.get("entry_id"):
                 referenced.add(value)
-        if extra_ids:
-            for value in extra_ids:
-                if match := ENTRY_ID_RE.match(str(value)):
-                    referenced.add(match.group(1))
         scoped_entries = {
             identity: entry_summary(identity)
             for identity in by_id

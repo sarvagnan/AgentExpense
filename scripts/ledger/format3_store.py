@@ -2,7 +2,6 @@
 
 from collections import OrderedDict
 from contextlib import ExitStack, contextmanager, suppress
-from functools import lru_cache
 import fcntl
 from hashlib import file_digest
 import json
@@ -322,7 +321,7 @@ class Compatibility:
 
     @staticmethod
     def audit_line(row):
-        from audit import line_bytes, validate_event
+        from audit import audit_validator, line_bytes, validate_event
 
         validate_event(audit_validator(), row)
         return line_bytes(row)
@@ -338,14 +337,6 @@ class Compatibility:
         from store import load_parsed
 
         return render(load_parsed(projection)[0], projection).encode()
-
-
-@lru_cache(maxsize=1)
-def audit_validator():
-    from audit import Draft202012Validator, FORMATS, SCHEMA
-    from store import read_json
-
-    return Draft202012Validator(read_json(SCHEMA), format_checker=FORMATS)
 
 
 def connect(root, *, maintenance=False, callbacks=None):

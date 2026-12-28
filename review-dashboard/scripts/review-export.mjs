@@ -1,5 +1,5 @@
 /** Preserve version-2 native-currency rows while the server reviews whole entries. */
-export function reviewExportRows(entries, decisions = {}, legacy = {}) {
+export function reviewExportRows(entries, decisions = {}) {
   return Object.values(entries).flatMap((entry) => {
     const amounts = entry.amounts || { [entry.currency]: entry.amount };
     const codes = Object.keys(amounts);
@@ -15,15 +15,13 @@ export function reviewExportRows(entries, decisions = {}, legacy = {}) {
         amount,
         signedAmount: Number(signedAmount),
         currency,
-        decision: legacy[id] ||
-          legacy[entry.id] ||
-          decisions[entry.id] || {
-            status: "unreviewed",
-            account: "",
-            label: "",
-            notes: "",
-            updatedAt: "",
-          },
+        decision: decisions[entry.id] || {
+          status: "unreviewed",
+          account: "",
+          label: "",
+          notes: "",
+          updatedAt: "",
+        },
       };
     });
   });

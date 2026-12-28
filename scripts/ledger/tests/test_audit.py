@@ -270,7 +270,11 @@ class AuditTests(unittest.TestCase):
         self.assertIn("WARNING: audit", out.getvalue())
         self.assertIn("b" * 16, out.getvalue())
         path = next((self.root / "data/additions").glob("*.jsonl"))
-        path.write_text('{"version":2}\n')
+        # Only the schema refuses this line; an ordinary read takes it.
+        path.write_text(
+            path.read_text().replace('"outcome":"added"', '"outcome":"bad"')
+        )
+        self.assertEqual(records(self.root)[0]["outcome"], "bad")
         with self.assertRaisesRegex(ValueError, "data/additions"):
             check(self.root)
 

@@ -106,6 +106,7 @@ export async function runWorkflows({
   engine,
   theme,
   width,
+  height,
   stage,
   expect,
   control,
@@ -405,10 +406,23 @@ export async function runWorkflows({
   }
   await expect(page.getByRole("button", { name: "Review apply", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Review apply", exact: true }).click();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "Apply statement", exact: true })
-    .click();
+  const confirmation = page.getByRole("dialog");
+  await expect(confirmation).toBeVisible();
+  if (width < 760) {
+    for (const narrow of [320, width]) {
+      await page.setViewportSize({ width: narrow, height });
+      await expect(async () => {
+        const box = await confirmation.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= narrow + 1, JSON.stringify({ narrow, box }));
+        for (const button of await confirmation.getByRole("button").all()) {
+          const target = await button.boundingBox();
+          assert.ok(target.width >= 44 && target.height >= 44, JSON.stringify({ narrow, target }));
+        }
+      }).toPass({ timeout: 5000 });
+    }
+    record("Apply statement dialog fits 320px and phone widths with 44px buttons");
+  }
+  await confirmation.getByRole("button", { name: "Apply statement", exact: true }).click();
   await expect
     .poll(async () => (await get("statements/" + session.id)).state, { timeout: 180000 })
     .toBe("applied");

@@ -25,8 +25,7 @@ export async function runReview({
   quiesce,
 }) {
   const get = async () => {
-    // Without fresh, format 2 may answer a busy ledger with the view from before the save.
-    const r = await fetch(base + "api/review/details?fresh=true");
+    const r = await fetch(base + "api/review/details");
     assert.ok(r.ok, await r.clone().text());
     return r.json();
   };
@@ -337,46 +336,6 @@ export async function runReview({
   assert.equal(state.decisions[entry.id].status, "resolved");
   assert.deepEqual(state.entries[entry.id].notes, [...entry.notes, "Checked invented receipt"]);
   record("5 version 2 Export/Import previews and applies valid decisions in a server commit");
-  await reset();
-  state = await get();
-  const ordinary = state.items.find((i) => i.kind === "pending").entries[0];
-  const key =
-    (await stage.json("ledger.json")).review?.storageKey ||
-    `agentexpense-review-v2:${(await stage.json("ledger.json")).id}`;
-  await page.evaluate(
-    ({ key, id }) =>
-      localStorage.setItem(
-        key,
-        JSON.stringify({
-          [id]: {
-            status: "followup",
-            account: "",
-            label: "",
-            notes: "Move my saved work",
-            updatedAt: "2026-11-01T12:00:00Z",
-          },
-        }),
-      ),
-    { key, id: ordinary.id },
-  );
-  await go("review/");
-  await expect(
-    page.getByText("Move 1 saved decisions into the ledger?", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Preview saved decisions", exact: true }).click();
-  dialog = page.getByRole("dialog", { name: "Move saved decisions", exact: true });
-  await expect(dialog).toContainText("1 decisions apply");
-  await dialog.getByRole("button", { name: "Apply valid decisions", exact: true }).click();
-  await expect(dialog).toHaveCount(0, { timeout: 180000 });
-  await expect(
-    page.getByText("Move 1 saved decisions into the ledger?", { exact: true }),
-  ).toHaveCount(0);
-  assert.equal((await get()).decisions[ordinary.id].notes, "Move my saved work");
-  await page.evaluate((key) => {
-    localStorage.removeItem(key);
-    localStorage.removeItem(key + ":later");
-  }, key);
-  record("5 legacy per-ledger browser decisions prompt, preview and audited migration");
   await reset();
   await overflow("Review after restoration");
 }

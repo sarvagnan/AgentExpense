@@ -338,7 +338,7 @@ def _check(
         manifest_path, read_json(manifest_path, raw=manifest_raw)
     ).encode("utf-8"):
         raise ValueError("ledger.json is not canonical; run make format")
-    audit_records = records(root)
+    audit_records = records(root, check=True)
     print(f"Verified {len(audit_records)} audit lines")
     entry_ids = {
         entry["id"]

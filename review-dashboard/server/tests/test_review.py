@@ -1534,7 +1534,7 @@ class ReviewTests(Fixture):
             ):
                 self.assertTrue(apply(self.settings, body)["audit_id"])
 
-    def test_review_details_scopes_entries_and_accepts_extra_ids(self):
+    def test_review_details_scopes_entries(self):
         rows = self.seed()
         unrelated = store_entry(
             "9999999999999999",
@@ -1554,27 +1554,6 @@ class ReviewTests(Fixture):
             self.assertEqual(set(body["entries"]), expected_ids)
             self.assertEqual(set(body["export_entries"]), expected_ids)
             self.assertNotIn(unrelated["id"], body["entries"])
-
-            extra = client.get(
-                f"/api/review/details?ids={unrelated['id']}-INR,not-valid,deadbeefdeadbeef"
-            )
-            self.assertEqual(extra.status_code, 200)
-            extra_body = extra.json()
-            self.assertEqual(
-                set(extra_body["entries"]), expected_ids | {unrelated["id"]}
-            )
-            self.assertEqual(
-                set(extra_body["export_entries"]), expected_ids | {unrelated["id"]}
-            )
-            self.assertEqual(
-                extra_body["entries"][unrelated["id"]]["description"],
-                unrelated["description"],
-            )
-
-            # Querying with extra IDs must not pollute the cached default response.
-            cached = client.get("/api/review/details")
-            self.assertEqual(cached.status_code, 200)
-            self.assertEqual(set(cached.json()["entries"]), expected_ids)
 
             identity = rows[0]["id"]
             saved = client.post(
