@@ -81,12 +81,7 @@ def command_failure(exc):
     )
     last = output.strip().splitlines()[-1] if output and output.strip() else "no output"
     command = exc.cmd if isinstance(exc.cmd, (list, tuple)) else [str(exc.cmd)]
-    name = " ".join(
-        str(part)
-        for part in command
-        if str(part) not in ("--config", "snapshot.max-new-file-size=0")
-    )
-    return f"{name} exited {exc.returncode}: {last}"
+    return f"{' '.join(map(str, command))} exited {exc.returncode}: {last}"
 
 
 def reject_invisible(
