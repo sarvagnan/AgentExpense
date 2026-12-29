@@ -39,7 +39,6 @@ CUSTOMISATIONS = (
     "Customisations belong in your ledger (its AGENTS.md, rules and settings) or in the "
     "application's ignored local.json, not in application files."
 )
-JJ = ("jj", "--config", "snapshot.max-new-file-size=0")
 
 
 class UpdateError(Exception):
@@ -92,26 +91,19 @@ class Status:
 
 
 class Checkout:
-    """The application clone: plain git, or jj colocated with git."""
+    """The application Git checkout."""
 
     def __init__(self, root):
         self.root = Path(root)
         if not (self.root / ".git").exists():
             raise Refusal(
-                "make update needs a git clone or a jj clone colocated with git; "
-                f"{self.root} has no .git."
+                f"make update needs a git clone or a jj clone colocated with git; {self.root} has no .git."
             )
-        self.jj = (self.root / ".jj").is_dir()
 
     def git(self, *args, check=True):
         return output(("git", *args), self.root, check=check)
 
-    def jj_run(self, *args):
-        return output((*JJ, *args), self.root)
-
     def local_changes(self):
-        if self.jj:
-            return self.jj_run("diff", "-r", "@", "--name-only").splitlines()
         return [
             line[3:]
             for line in self.git(
@@ -120,30 +112,14 @@ class Checkout:
         ]
 
     def current(self):
-        if self.jj:
-            parents = self.jj_run(
-                "log", "-r", "@-", "--no-graph", "-T", 'commit_id ++ "\\n"'
-            ).split()
-            if len(parents) != 1:
-                raise Refusal(
-                    "The working-copy commit has more than one parent; make update needs a single checkout."
-                )
-            return parents[0]
         return self.git("rev-parse", "HEAD")
 
     def state(self):
         """Where to return to: the commit, and the git branch when one is checked out."""
-        branch = (
-            None
-            if self.jj
-            else (
-                self.git(
-                    "symbolic-ref", "-q", "--short", "HEAD", check=False
-                ).stdout.strip()
-                or None
-            )
-        )
-        return {"commit": self.current(), "branch": branch}
+        branch = self.git(
+            "symbolic-ref", "-q", "--short", "HEAD", check=False
+        ).stdout.strip()
+        return {"commit": self.current(), "branch": branch or None}
 
     def fetch(self, remote):
         if self.git("remote", "get-url", remote, check=False).returncode:
@@ -173,38 +149,25 @@ class Checkout:
         )
 
     def checkout(self, commit):
-        if self.jj:
-            self.jj_run("new", commit)
-        else:
-            self.git(
-                "-c",
-                "advice.detachedHead=false",
-                "switch",
-                "--quiet",
-                "--discard-changes",
-                "--detach",
-                commit,
-            )
+        self.git(
+            "-c",
+            "advice.detachedHead=false",
+            "switch",
+            "--quiet",
+            "--discard-changes",
+            "--detach",
+            commit,
+        )
 
     def restore(self, state):
-        if self.jj:
-            self.jj_run("new", state["commit"])
-        elif state["branch"]:
+        if state["branch"]:
             self.git("switch", "--quiet", "--discard-changes", state["branch"])
             if self.git("rev-parse", "HEAD") != state["commit"]:
                 raise UpdateError(
                     f"branch {state['branch']} no longer points at {state['commit'][:12]}"
                 )
         else:
-            self.git(
-                "-c",
-                "advice.detachedHead=false",
-                "switch",
-                "--quiet",
-                "--discard-changes",
-                "--detach",
-                state["commit"],
-            )
+            self.checkout(state["commit"])
 
 
 class Ledger:

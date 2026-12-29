@@ -74,9 +74,8 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    picks the newest release above `VERSION` and shows the changelog sections in between;
 4. asks for confirmation unless `--yes`; refuses when the ledger is not a SQLite ledger;
 5. records where the checkout is, stops the server, seals a checkpoint of the ledger, then checks out the release
-   **detached at its tag**: `jj new <tag>` in a jj clone colocated with git,
-   `git switch --detach <tag>` in a git clone. Detached checkouts work the same in both
-   and never move a branch you keep;
+   **detached at its tag** with `git switch --detach <tag>`. This also works in a jj
+   clone colocated with Git and never moves a branch you keep;
 6. runs `make install` to bring the installed dependencies and the server Python
    interpreter in line with the release's lockfiles and interpreter pin, and to
    install the release's verified Rust wheel and [page](#the-dashboard-page). It
