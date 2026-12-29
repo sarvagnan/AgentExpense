@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- CI and browser test containers now use Python 3.15.3 and uv 0.14.0. Every CI job reads the uv version from one place, so the weekly upgrade moves them together.
+
 ### Fixed
 
 - The weekly Python and uv upgrade check builds the Rust core before its suites, which need it since every test ledger is SQLite.
@@ -19,6 +23,7 @@ that fails and keep its output.
 ### Upgrade notes
 
 1. No application or ledger changes are required.
+2. To reproduce the CI checks locally, use Python 3.15.3 and uv 0.14.0.
 
 ## [0.4.4] - 2026-12-28
 

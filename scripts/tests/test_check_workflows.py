@@ -38,6 +38,16 @@ class WorkflowCheckTests(unittest.TestCase):
     def test_this_repository_passes(self):
         self.assertEqual(check_workflows.check(APPLICATION), [])
 
+    def test_a_uv_version_outside_the_shared_pin_is_reported(self):
+        # The weekly upgrade cannot change workflow files, so a copy there falls behind.
+        assert check_workflows
+        self.edit("workflows/ci.yml", "${{ steps.pins.outputs.uv }}", "0.13.10")
+        problems = check_workflows.check(self.root)
+        self.assertTrue(
+            any("read the uv version from the shared pin" in p for p in problems),
+            problems,
+        )
+
     def test_a_missing_split_workflow_is_reported(self):
         (self.root / ".github/workflows/browsers.yml").unlink()
         self.assertIn(

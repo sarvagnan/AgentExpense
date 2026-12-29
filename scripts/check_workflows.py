@@ -9,7 +9,8 @@ actionlint would catch most often, without downloading anything:
 - every `${{ }}` expression is closed, and every `run` script passes `bash -n`;
 - names that inline Python imports from a module in `scripts/` exist there;
 - the project's rules: the personal-data scan uses an empty list made in the job,
-  Playwright is pinned to the harness version, and nothing runs `npm audit`;
+  Playwright is pinned to the harness version, no job writes its own uv version,
+  and nothing runs `npm audit`;
 - the trigger split (owner, 2026-11-07): `ci.yml` runs the scans and the offline suites
   on every pull request, and nothing slower; `browsers.yml` runs the browser
   matrix in Light and `make test-update` only on `v*` tags, by hand and weekly;
@@ -100,6 +101,9 @@ def check_steps(steps, where, problems, root, matrix=None):
                     problems.append(f"{label}: local action {uses} has no action.yml")
             elif not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", uses):
                 problems.append(f"{label}: action {uses} is not pinned to a commit SHA")
+            version = str((step.get("with") or {}).get("version", ""))
+            if uses.startswith("astral-sh/setup-uv@") and "${{" not in version:
+                problems.append(f"{label}: read the uv version from the shared pin")
         else:
             check_script(step["run"], label, problems)
             check_imports(step["run"], label, problems, root)

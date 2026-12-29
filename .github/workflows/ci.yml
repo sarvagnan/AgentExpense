@@ -81,9 +81,13 @@ jobs:
         runner: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The weekly upgrade moves this pin; a workflow token cannot change this file.
+      - name: Read the uv pin
+        id: pins
+        run: echo "uv=$(python3 scripts/python_upgrade.py pins | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.10"
+          version: ${{ steps.pins.outputs.uv }}
       - name: Provision toolchains and locked dependencies
         run: |
           pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
