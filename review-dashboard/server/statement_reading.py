@@ -12,6 +12,7 @@ import re
 
 from jsonschema import validate
 import pypdfium2 as pdfium
+from pdf_text import printed_textpage
 from statement_readers import check_statement, money_text
 from tabular import amount
 
@@ -152,7 +153,7 @@ def extract(
                 check()
                 page = pdf[number]
                 try:
-                    text = page.get_textpage()
+                    text = printed_textpage(page)
                     try:
                         for line, value in enumerate(
                             text.get_text_range().splitlines(), 1

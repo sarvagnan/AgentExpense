@@ -14,6 +14,7 @@ from bookkeeping_policy import add_policy, personal_rules
 import settings as _settings  # noqa: F401 - sets the import path of the ledger code
 from ledger_manifest import old_ledger_path
 from lookups import read as guarded_json
+from pdf_text import printed_textpage
 
 from jsonschema import validate
 import pypdfium2 as pdfium
@@ -227,7 +228,7 @@ def prepare(src: Path, work: Path, index: int, *, check=lambda: None):
                 finally:
                     bitmap.close()
                 images.append(path)
-                textpage = page.get_textpage()
+                textpage = printed_textpage(page)
                 try:
                     text.append(
                         f"--- page {index + 1} ---\n" + textpage.get_text_range()

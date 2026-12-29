@@ -9,6 +9,8 @@ from decimal import Decimal
 import re
 import pypdfium2 as pdfium
 
+from pdf_text import printed_textpage
+
 
 TITLE = "Example Card Statement"
 ROW_HEADER = (
@@ -170,7 +172,7 @@ def extract_text(path):
     pages = []
     with pdfium.PdfDocument(path) as pdf:
         for page in pdf:
-            textpage = page.get_textpage()
+            textpage = printed_textpage(page)
             try:
                 lines = []
                 for index in range(textpage.count_chars()):

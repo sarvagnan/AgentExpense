@@ -12,6 +12,14 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- Text that a PDF stores but never shows is no longer read as part of a receipt or statement. One bank stores wrong amounts this way under the printed ones. The invisible words that scanners put over a scanned page are still read.
+
+### Upgrade notes
+
+No application or ledger changes are required.
+
 ## [0.4.5] - 2026-12-29
 
 ### Changed

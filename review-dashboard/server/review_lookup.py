@@ -1255,6 +1255,7 @@ class ReviewLookup:
     def evidence_pages(self, identity):
         """Pages requiring a lookup, or None for a source that could not be read."""
         import pypdfium2 as pdfium
+        from pdf_text import printed_textpage
 
         source = self.grant.evidence[identity]
         visuals = {v["page"] for v in self.visuals.get(identity, [])}
@@ -1287,7 +1288,7 @@ class ReviewLookup:
                             return None
                         with (
                             closing(pdf[index - 1]) as item,
-                            closing(item.get_textpage()) as text,
+                            closing(printed_textpage(item)) as text,
                         ):
                             if not text.get_text_bounded().strip():
                                 return None
@@ -1318,6 +1319,7 @@ class ReviewLookup:
         if evidence_id not in self.grant.evidence:
             return {"status": "outside_grant"}
         import pypdfium2 as pdfium
+        from pdf_text import printed_textpage
         from PIL import Image, UnidentifiedImageError
 
         source = self.grant.evidence[evidence_id]
@@ -1366,7 +1368,7 @@ class ReviewLookup:
                         return {"status": "invalid_page"}
                     with (
                         closing(pdf[page - 1]) as item,
-                        closing(item.get_textpage()) as text,
+                        closing(printed_textpage(item)) as text,
                     ):
                         result.update(
                             page=page, pages=len(pdf), text=text.get_text_bounded()
@@ -1419,6 +1421,7 @@ class ReviewLookup:
 
     def images(self, work):
         import pypdfium2 as pdfium
+        from pdf_text import printed_textpage
         from PIL import Image, ImageOps
 
         images, total, prepared = [], 0, {}
@@ -1480,7 +1483,7 @@ class ReviewLookup:
                             if 1 <= i <= len(pdf):
                                 with (
                                     closing(pdf[i - 1]) as item,
-                                    closing(item.get_textpage()) as text,
+                                    closing(printed_textpage(item)) as text,
                                 ):
                                     scan = not text.get_text_bounded().strip()
                                 render_page = scan or i == 1 or explicit is not None
