@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-29
+
 ### Changed
 
 - CI and browser test containers now use Python 3.15.3 and uv 0.14.0. Every CI job reads the uv version from one place, so the weekly upgrade moves them together.
@@ -25,7 +27,7 @@ that fails and keep its output.
 - The built page no longer holds copies of the ledger's data and workbooks. It reads them from the running server.
 - `make check`, which did the same as `make verify-data`, and the old `EXPENSES_HLEDGER_CHECK=background` setting.
 - The unused `POST /api/statements/{id}/keep` route. A discarded statement stays in Trash for the shared time limit.
-- About 5,200 lines of code, styles, tests and saved prompts that nothing used.
+- About 15,000 lines of code, styles, tests and saved prompts that nothing used or that repeated each other.
 - The pending Review data file, which no page reads. The next dashboard refresh deletes older copies. The Add suggestions file no longer repeats the ledger’s history.
 
 ### Fixed
