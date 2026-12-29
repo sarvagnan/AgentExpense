@@ -185,24 +185,32 @@ type WordsEdit = {
   text: string;
   write: () => ReturnType<typeof api.edit>;
   pending: Promise<Error | null>;
-  settled: boolean;
+  savedAt?: string;
 };
 /** The words last typed for each Queue item, kept while its detail is closed. */
 const wordsEdits = new Map<string, WordsEdit>();
 
 function queueWordsEdit(id: string, text: string, write: WordsEdit["write"]) {
-  const pending = Promise.resolve(wordsEdits.get(id)?.pending).then(async () => {
-    try {
-      await write();
-      return null;
-    } catch (e) {
-      return e as Error;
-    }
-  });
-  const edit = { text, write, pending, settled: false };
-  void pending.then(() => (edit.settled = true));
+  const before = wordsEdits.get(id)?.pending;
+  const edit: WordsEdit = {
+    text,
+    write,
+    pending: Promise.resolve(before).then(async () => {
+      try {
+        edit.savedAt = (await write())?.updated_at;
+        return null;
+      } catch (e) {
+        return e as Error;
+      }
+    }),
+  };
   wordsEdits.set(id, edit);
-  return edit;
+}
+
+/** The kept words, unless the server's copy already includes them or something newer. */
+function latestWords({ id, text, updated_at = "" }: Draft) {
+  const edit = wordsEdits.get(id);
+  return edit && !(edit.savedAt && updated_at >= edit.savedAt) ? edit.text : text;
 }
 
 function lastWordsEdit(
@@ -235,7 +243,7 @@ export function DraftDetail({
   const answer = useAnswer(d),
     openedAs = useRef(d.state).current,
     [hand, setHand] = useState(initialEditing),
-    [text, setText] = useState(() => wordsEdits.get(d.id)?.text ?? d.text),
+    [text, setText] = useState(() => latestWords(d)),
     [busy, setBusy] = useState(false),
     [preparingDiscard, setPreparingDiscard] = useState(false),
     [error, setError] = useCommittedError(
@@ -1138,11 +1146,7 @@ export function DraftDetail({
 export const isCorrectionId = (id: string) => /^[a-f0-9]{16}$/.test(id);
 export default function Drafts({ live }: { live: LiveDrafts }) {
   useEffect(() => {
-    for (const draft of live.drafts) {
-      const edit = wordsEdits.get(draft.id);
-      if (draft.state !== "editing" || (edit?.settled && edit.text === draft.text))
-        wordsEdits.delete(draft.id);
-    }
+    for (const draft of live.drafts) if (draft.state !== "editing") wordsEdits.delete(draft.id);
   }, [live.drafts]);
 
   const [reviewId, setReviewId] = useQueryState("review_issue_id", ""),

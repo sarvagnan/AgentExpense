@@ -7,6 +7,7 @@ import json
 import secrets
 import threading
 from unittest.mock import patch
+from persona_guard import persona_sensitive
 from pypdf import PdfWriter
 from support import (
     Fixture,
@@ -1506,6 +1507,7 @@ class StatementTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()["state"], "reading")
 
+    @persona_sensitive
     def test_filed_statement_without_stored_rows_returns_a_clear_404(self):
         from dataclasses import replace
         import shutil

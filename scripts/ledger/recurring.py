@@ -640,6 +640,10 @@ def calendar_words():
     )
 
 
+# Codes that are also words, as in scripts/formatting.mjs.
+WORD_CODES = frozenset("all bob cop cup gel mad mop pen ron sos top try".split())
+
+
 @lru_cache(maxsize=1)
 def currency_codes():
     return set(
@@ -774,7 +778,11 @@ def match_text(rules, text, accounts, today, currency=None, locale=None, *, inde
     explicit = {
         token.upper()
         for token in re.findall(r"(?a:\b[A-Za-z]{3}\b)", text)
-        if token.upper() in ledger_codes or (token.isupper() and token in commodities)
+        if token.upper() in ledger_codes
+        or (
+            token.upper() in commodities
+            and (token.isupper() or token.lower() not in WORD_CODES)
+        )
     }
     ranked, weak = [], []
     for i in sorted({i for word in tokens for i in by_word.get(word, ())}):

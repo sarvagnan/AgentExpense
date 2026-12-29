@@ -40,11 +40,11 @@ function savedDraftHarness(api, onAction = async () => {}) {
   });
   delete deps["./write-completion"];
   const h = hookHarness(file, deps);
-  const open = (id = "a".repeat(32), state = "editing") => {
+  const open = (id = "a".repeat(32), server = {}) => {
     h.close();
     h.render(({ DraftDetail }) =>
       DraftDetail({
-        draft: { id, state, text: "petrol", files: [], questions: [] },
+        draft: { id, state: "editing", text: "petrol", files: [], questions: [], ...server },
         onAction,
       }),
     );
@@ -118,6 +118,23 @@ for (const [button, expected] of [
     }
   });
 }
+
+test("A reopened Queue item shows newer words from the server over its own saved ones", async () => {
+  const { h, open, find } = savedDraftHarness({
+    edit: async () => ({ updated_at: "2026-12-29T10:00:05" }),
+  });
+  const words = () => find((node) => node.type === "textarea").props;
+  try {
+    words().onChange({ target: { value: "petrol 25" } });
+    await h.settle();
+    open("a".repeat(32), { updated_at: "2026-12-29T10:00:00" });
+    assert.equal(words().value, "petrol 25");
+    open("a".repeat(32), { text: "petrol 30", updated_at: "2026-12-29T10:00:09" });
+    assert.equal(words().value, "petrol 30");
+  } finally {
+    h.close();
+  }
+});
 
 test("Reopened Queue items keep their latest words and separate autosave chains", async () => {
   const first = "a".repeat(32),

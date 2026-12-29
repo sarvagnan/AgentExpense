@@ -8,9 +8,7 @@ import {
 import {
   amountSeparators,
   explicitCurrencies,
-  normalizeTextAmount,
   stripAmountDates,
-  textAmounts,
 } from "../../scripts/recurring-ui.mjs";
 import type { Accounts } from "../account-metadata";
 import { formatCalendarDate, localDate } from "../../scripts/date-time.mjs";
@@ -147,8 +145,8 @@ const amountMatchers = new Map<
   { code: string; symbol: string; hint: string; matcher?: RegExp }
 >();
 let amountLocale: string | undefined;
-let amountNumber: string | undefined;
-function amountMatcher(code: string, low: string, number: string) {
+const amountNumber = "\\d(?:[\\d.,]*\\d)?";
+function amountMatcher(code: string, low: string) {
   let amount = amountMatchers.get(code);
   if (!amount) {
     const symbol = currencySymbol(code);
@@ -161,27 +159,59 @@ function amountMatcher(code: string, low: string, number: string) {
   if (amount.matcher) return amount.matcher;
   const marker = `(?:(?<![a-z])${escape(code)}(?![a-z])${amount.symbol && amount.symbol !== code ? `|${escape(amount.symbol)}` : ""})`;
   return (amount.matcher = new RegExp(
-    `(?=((${marker})\\s*(${number})(?![.,]?\\d)|\\b(?<!\\d[.,])(${number})(?![.,]?\\d)\\s*(${marker})(?![a-z])))`,
+    `(?=((${marker})\\s*(${amountNumber})(?![.,]?\\d)|\\b(?<!\\d[.,])(${amountNumber})(?![.,]?\\d)\\s*(${marker})(?![a-z])))`,
     "gi",
   ));
 }
 const namedMonth =
   "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
-const namedDay = `\\b(?:(\\d{1,2})\\s+(${namedMonth})|(${namedMonth})\\s+(\\d{1,2}))(?:(?:\\s*,\\s*|\\s+)((?:19|20)\\d{2}))?\\b`;
+// Month first needs "on" or a year: "paid June 20" and "gave Jan 50" are amounts.
+const yearAfter = "(?:\\s*,\\s*|\\s+)\\d{4}(?![.,]?\\d)";
+const namedDay = `\\b(?:(\\d{1,2})\\s+(${namedMonth})|(?:on\\s+(${namedMonth})|(${namedMonth})(?=\\s+\\d{1,2}${yearAfter}))\\s+(\\d{1,2}))(${yearAfter})?\\b`;
 
+/** The day named in the words, and the words that name it. */
+function readNamedDay(text: string, today: string) {
+  const m = text.match(new RegExp(namedDay, "i"));
+  if (!m) return undefined;
+  const dayOfMonth = m[1] || m[5];
+  const month = (m[2] || m[3] || m[4]).slice(0, 3).toLowerCase();
+  const n = "janfebmaraprmayjunjulaugsepoctnovdec".indexOf(month) / 3 + 1;
+  const suffix = `-${String(n).padStart(2, "0")}-${dayOfMonth.padStart(2, "0")}`;
+  const year = Number(today.slice(0, 4));
+  // A number after the day is its year, unless it can only be the amount: "petrol 28 Dec 2000".
+  const after = Number(m[6]?.match(/\d+/)?.[0]);
+  const typedYear =
+    Math.abs(after - year) <= 10 ||
+    (after >= 1900 && after < 2100 && /\d/.test(text.replace(m[0], "")));
+  const early = Date.UTC(year, n - 1, Number(dayOfMonth)) - Date.parse(today) > 31 * 86400000;
+  const day = `${typedYear ? after : early ? year - 1 : year}${suffix}`;
+  const named = m[6] && !typedYear ? m[0].slice(0, -m[6].length) : m[0];
+  if (validDay(day)) return { day, named };
+  return m[1] ? { day: "", named } : undefined;
+}
+
+/** How the ledger's locale writes amounts. An unclear one reads as "", so that it is asked for. */
 function amountReading(locale = moneySettings().locale) {
-  const separators = amountSeparators(locale);
-  const { decimal, group } = separators;
-  const groupSpace = decimal === "," && group && /\s/.test(group) ? group : "";
-  const number = `\\d(?:[\\d.,${groupSpace}]*\\d)?`;
-  const grouping = group ? `|\\d{1,3}(?:${escape(group)}\\d{3})+` : "";
-  const valid =
-    decimal === ","
-      ? new RegExp(`^(?:\\d+${grouping})(?:,\\d+)?$`)
-      : /^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?$/;
+  const comma = amountSeparators(locale).decimal === ",";
   return {
-    number,
-    normalize: (value: string) => (valid.test(value) ? normalizeTextAmount(value, separators) : ""),
+    joinGroups: (text: string) =>
+      comma
+        ? text.replace(
+            /(?<![\p{L}\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?![\p{L}\d])/gu,
+            (number) => number.replace(/\s/g, ""),
+          )
+        : text,
+    normalize: (value: string) => {
+      if (!comma)
+        return /^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?$/.test(value)
+          ? value.replaceAll(",", "")
+          : "";
+      // Phones often type a dot for the decimals; before three digits it is a group.
+      if (/^\d+\.(?:\d{1,2}|\d{4,})$/.test(value)) return value;
+      return /^(?:\d+(?:,(?:\d{1,2}|\d{4,}))?|\d{1,3}(?:\.\d{3})+(?:,\d+)?)$/.test(value)
+        ? value.replaceAll(".", "").replace(",", ".")
+        : "";
+    },
   };
 }
 
@@ -192,15 +222,14 @@ function* currencyAmounts(
   reading: ReturnType<typeof amountReading>,
 ) {
   const { locale } = moneySettings();
-  if (locale !== amountLocale || reading.number !== amountNumber) {
+  if (locale !== amountLocale) {
     amountMatchers.clear();
     amountLocale = locale;
-    amountNumber = reading.number;
   }
   const low = text.toLowerCase();
   for (const code of codes) {
     if (!code || !/^[A-Z]{3}$/.test(code)) continue;
-    const matcher = amountMatcher(code, low, reading.number);
+    const matcher = amountMatcher(code, low);
     if (!matcher) continue;
     for (const match of text.matchAll(matcher)) {
       const marker = match[2] || match[5];
@@ -219,9 +248,11 @@ export function typedRuleAmount(
   locale: string,
   accounts: Accounts,
 ) {
-  const withoutDates = stripAmountDates(text.replace(new RegExp(namedDay, "gi"), " "), locale);
   const ledgerCodes = new Set(Object.values(accounts).map((meta) => meta.currency));
   const reading = amountReading(locale);
+  const withoutDates = reading.joinGroups(
+    stripAmountDates(text.replace(new RegExp(namedDay, "gi"), " "), locale),
+  );
   const matches = [
     ...currencyAmounts(
       withoutDates,
@@ -252,7 +283,14 @@ export function typedRuleAmount(
     }
     return values.size === 1 ? [...values][0] : undefined;
   }
-  return code === currency ? textAmounts(withoutDates, locale)[0] : undefined;
+  const bare =
+    code === currency &&
+    withoutDates.match(
+      new RegExp(`(?<![\\p{L}\\p{N}_./,-])${amountNumber}(?![\\p{L}\\p{N}_/-])`, "u"),
+    );
+  if (!bare) return undefined;
+  const value = reading.normalize(bare[0]);
+  return value ? Number(value) : undefined;
 }
 
 /** A ride's service as typed: "Cedar Taxi" rather than the matched key "taxi"; the key alone keeps its typed case. */
@@ -325,6 +363,12 @@ export function buildSentence(
     rest = rest.replace(m[0], " ");
     return true;
   };
+  const takeNamedDay = () => {
+    const found = readNamedDay(rest, today);
+    if (!found) return;
+    typed.date = found.day;
+    rest = rest.replace(found.named, " ");
+  };
   take(/\b\d{4}-\d{2}-\d{2}\b/, "date", (m) => (validDay(m[0]) ? m[0] : "")) ||
     take(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/, "date", (m) => {
       const day = `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
@@ -334,33 +378,7 @@ export function buildSentence(
       new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10),
     ) ||
     take(/\btoday\b/i, "date", () => today) ||
-    take(new RegExp(namedDay, "i"), "date", (m) => {
-      const n =
-        [
-          "jan",
-          "feb",
-          "mar",
-          "apr",
-          "may",
-          "jun",
-          "jul",
-          "aug",
-          "sep",
-          "oct",
-          "nov",
-          "dec",
-        ].indexOf((m[2] || m[3]).slice(0, 3).toLowerCase()) + 1;
-      const dayOfMonth = m[1] || m[4];
-      const suffix = `-${String(n).padStart(2, "0")}-${dayOfMonth.padStart(2, "0")}`;
-      const year = today.slice(0, 4);
-      let day = `${m[5] || year}${suffix}`;
-      if (
-        !m[5] &&
-        Date.UTC(Number(year), n - 1, Number(dayOfMonth)) - Date.parse(today) > 31 * 86400000
-      )
-        day = `${String(Number(year) - 1).padStart(4, "0")}${suffix}`;
-      return validDay(day) ? day : "";
-    });
+    takeNamedDay();
   if (hasExtension(data, "fuel")) {
     take(/\b(\d+(?:\.\d+)?)\s*(?:litres?|liters?|ltr|l)\b/i, "litres");
     take(/\b(\d+(?:\.\d+)?)\s*km\b/i, "km");
@@ -371,15 +389,16 @@ export function buildSentence(
   const ledgerCodes = new Set(Object.values(data.payments || {}).map((meta) => meta.currency));
   const codes = new Set([defaultCurrency, ...ledgerCodes, ...currencies]);
   const reading = amountReading();
+  rest = reading.joinGroups(rest);
   const match = currencyAmounts(rest, codes, ledgerCodes, reading).next().value;
+  if (match) typed.currency = match.code;
   if (match?.value) {
     typed.amount = match.value;
-    typed.currency = match.code;
     rest = rest.replace(match.fragment, " ");
   }
   rest = rest.toLowerCase();
   if (!match && !points)
-    take(new RegExp(`(?<!\\d[.,])(?<!\\d)(${reading.number})(?![.,]?\\d)`), "amount", (m) =>
+    take(new RegExp(`(?<!\\d[.,])(?<!\\d)(${amountNumber})(?![.,]?\\d)`), "amount", (m) =>
       reading.normalize(m[1]),
     );
   const generic = new Set(["card", "bank", "cash", "wallet", "loan", "person"]);

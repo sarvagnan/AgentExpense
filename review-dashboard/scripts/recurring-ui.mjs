@@ -185,25 +185,19 @@ export function amountSeparators(
     group: calendar?.group ?? parts.find((part) => part.type === "group")?.value,
   };
 }
-export function normalizeTextAmount(value, { decimal, group }) {
-  const separator = decimal === "," ? group : ",";
-  const ungrouped = separator ? value.replaceAll(separator, "") : value;
-  return decimal === "," ? ungrouped.replace(",", ".") : ungrouped;
-}
 export function textAmounts(text, locale = "en", calendar) {
   calendar ||= calendars[locale.split("-")[0]] || calendars.en;
   text = stripAmountDates(text, locale, calendar);
-  const separators = amountSeparators(locale, calendar);
-  const { decimal, group } = separators;
+  const { decimal, group } = amountSeparators(locale, calendar);
   if (decimal === ",") {
     if (group) text = text.replaceAll(group, "");
     return (text.match(/(?<![\p{L}\p{N}_./-])\d+(?:,\d+)?(?![\p{L}\p{N}_./-])/gu) || []).map((n) =>
-      Number(normalizeTextAmount(n, separators)),
+      Number(n.replace(",", ".")),
     );
   }
   return (
     text.match(/(?<![\p{L}\p{N}_./-])\d+(?:,\d{2,3})*(?:\.\d+)?(?![\p{L}\p{N}_./-])/gu) || []
-  ).map((n) => Number(normalizeTextAmount(n, separators)));
+  ).map((n) => Number(n.replaceAll(",", "")));
 }
 /** The words that name a rule: its description and its category's own (last) name. */
 const ruleNames = (rule, accounts) =>

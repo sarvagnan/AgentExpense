@@ -812,6 +812,7 @@ test("Add keeps ordinary words beside amounts and recognises typed currency code
   for (const [text, currency] of [
     ["hair gel 45 USD", "USD"],
     ["hair gel 45 GEL", "GEL"],
+    ["hair gel 45 usd", "USD"],
     ["hair gel 45 inr", "INR"],
     ["hair gel InR 45", "INR"],
   ]) {
@@ -831,7 +832,11 @@ test("Add reads complete, locale-formatted amounts without taking any fragment o
       ["de-DE", "1234", "1234"],
       ["de-DE", "12.34,50", ""],
       ["de-DE", "1.234,50.6", ""],
-      ["fr-FR", "1 234,50", "1234.50"],
+      ["de-DE", "19.99", "19.99"],
+      ["de-DE", "1,234", ""],
+      ["it-IT", "1.234", "1234"],
+      ["fr-FR", "1\u202f234,50", "1234.50"],
+      ["fr-FR", "1 234,50", "1234.50"],
       ["en-IN", "1,23,456.50", "123456.50"],
       ["en-US", "123,456.50", "123456.50"],
       ["en-US", "45.50", "45.50"],
@@ -840,6 +845,7 @@ test("Add reads complete, locale-formatted amounts without taking any fragment o
       setMoneySettings({ locale, defaultCurrency: "INR" });
       for (const text of [`dinner ${number} INR`, `dinner ${number}`])
         assert.equal(build(text).fields.amount.value, expected, locale + ": " + text);
+      assert.equal(build(`dinner ${number} EUR`).fields.currency.value, "EUR", number);
     }
   } finally {
     setMoneySettings(previous);
@@ -858,14 +864,18 @@ test("Add reads both named month orders and a comma before a typed year", () => 
     assert.equal(fields.date.value, date, text);
     assert.equal(fields.amount.value, "700", text);
   }
-  const { date, amount } = buildSentence(
-    "dinner Dec 28 1500",
-    data,
-    {},
-    false,
-    "2028-01-03",
-  ).fields;
-  assert.deepEqual([date.value, amount.value], ["2027-12-28", "1500"]);
+  for (const [text, date, amount] of [
+    ["dinner Dec 28 1500", "2027-12-28", "1500"],
+    ["petrol 28 dec, 2000", "2027-12-28", "2000"],
+    ["dinner on Dec 28", "2027-12-28", ""],
+    ["paid June 20 for lunch", "2028-01-03", "20"],
+    ["dinner 1200 may 3 of us", "2028-01-03", "1200"],
+    ["gave jan 50 for dinner", "2028-01-03", "50"],
+    ["paid on may 50", "2028-01-03", "50"],
+  ]) {
+    const { fields } = buildSentence(text, data, {}, false, "2028-01-03");
+    assert.deepEqual([fields.date.value, fields.amount.value], [date, amount], text);
+  }
 });
 
 test("Add infers a leap year even when Date.parse rejects an impossible day", () => {

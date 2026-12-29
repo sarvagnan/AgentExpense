@@ -68,8 +68,12 @@ export function setMoneySettings(settings = {}, minorUnitOverrides = currencyMin
 export const moneySettings = () => ({ locale, defaultCurrency });
 const currencies = new Set(currencyCodes);
 export const isCurrency = (currency) => currencies.has(currency);
+// Codes that are also words: "hair gel 45" and "coffee cup 120" name no currency.
+const wordCodes = new Set("all bob cop cup gel mad mop pen ron sos top try".split(" "));
 export const isTypedCurrencyCode = (token, ledgerCodes) =>
-  token === token.toUpperCase() || ledgerCodes.has(token.toUpperCase());
+  token === token.toUpperCase() ||
+  !wordCodes.has(token.toLowerCase()) ||
+  ledgerCodes.has(token.toUpperCase());
 const minus = (text) => text.replace(/^-/, "−");
 const getCountFormat = () => {
   if (countFormat === undefined) countFormat = new Intl.NumberFormat(locale);

@@ -982,6 +982,7 @@ class RefusalParityTests(unittest.TestCase):
                     r"ledger format",
                 ),
                 ("old format", "format", set_field(["format"], 1), r"0\.3\.17"),
+                ("SQLite format", "format", set_field(["format"], 3), r"in SQLite"),
                 (
                     "new format",
                     "format",

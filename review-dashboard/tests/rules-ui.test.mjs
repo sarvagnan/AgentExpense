@@ -421,6 +421,7 @@ test("guess card renders payment choices, duplicate entry link, missing payer an
       "Willow Energy 45 USD and INR 700",
       "Willow $700",
       "Willow $45",
+      "Willow 450 usd",
       "Willow INR 720 and INR 730",
       "Willow on 28 Dec, 2026 paid INR 700",
       "Willow on Dec 28, 2026 paid INR 700",
