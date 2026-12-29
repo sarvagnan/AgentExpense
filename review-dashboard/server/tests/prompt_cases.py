@@ -169,12 +169,6 @@ def cases(work, settings=None):
             },
         ),
         "receipt": dict(text="", receipt_task={"sources": ["Bills/prompt-case.pdf"]}),
-        "statement": dict(
-            text="",
-            statement_task=True,
-            statement_accounts={"Mosaic Card": card},
-            files=[{"name": "upload.pdf", "original_name": "Statement.pdf"}],
-        ),
     }
     (ledger / "file.csv").write_text(
         "Period start,2026-11-01\nPeriod end,2026-11-30\nCurrency,INR\n"

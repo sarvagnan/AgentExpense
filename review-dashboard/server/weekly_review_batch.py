@@ -4,7 +4,6 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 import hashlib
-import os
 from pathlib import Path
 import re
 import secrets
@@ -12,11 +11,12 @@ import shutil
 from tempfile import TemporaryDirectory
 import time
 
-from adapters.base import AdapterError, review_json
+from adapters.base import AdapterError, object_schema, review_json
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
 import audit
+from format3_store import atomic_write
 from format3_review import unattributed
 from ledger_writer import revision as committed_revision
 from review_lookup import (
@@ -26,12 +26,15 @@ from review_lookup import (
     committed_snapshot,
     encode,
     evidence_paths,
+    evidence_text,
     issue_grant,
     line_entry_ids,
     lookup_calls,
     recorded_revision,
+    receipt_tiles,
     review_schema_limit,
     review_task,
+    statement_matches,
 )
 from review_decisions import (
     CHOICE_LENGTH,
@@ -49,6 +52,7 @@ from review_decisions import (
     review_writer,
     rule_form_schema,
     suggestions_current,
+    open_issues,
 )
 from review_references import owner_references
 from rules_service import digest
@@ -64,17 +68,11 @@ from weekly_review_report import (
 
 
 def save(path, value):
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w") as output:
-        output.write(encode(safe_review_diagnostics(value)))
-        output.flush()
-        os.fsync(output.fileno())
-    temporary.replace(path)
-    directory = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    atomic_write(path, encode(safe_review_diagnostics(value)).encode())
+
+
+def receipt_lines(path):
+    return set(path.read_text().splitlines()) if path.exists() else set()
 
 
 def related_lines(lines):
@@ -230,8 +228,6 @@ def remaining(batch, records, rules, plan):
         rules={r: s for r, s in sources.items() if s},
     )
     if batch.get("carry"):
-        from review_decisions import open_issues
-
         active_issues = open_issues(records)
         selected["carry"] = [
             item for item in batch["carry"] if item["id"] in active_issues
@@ -283,8 +279,6 @@ def scope(root, work, revision, snapshot, batch, *, documents=None, history=None
                 ):
                     need.append(("entry", [key]))
         if item["kind"] == "statement":
-            from review_lookup import statement_matches
-
             statements = review.documents[snapshot / "data/card-statements.json"]
             need.append(
                 (
@@ -347,19 +341,8 @@ def scope(root, work, revision, snapshot, batch, *, documents=None, history=None
     return review, required, versions
 
 
-def object_schema(**properties):
-    return dict(
-        type="object",
-        properties=properties,
-        required=list(properties),
-        additionalProperties=False,
-    )
-
-
-def prose(length, *, check_ids=False):
+def prose(length):
     pattern = r"[Bb][Ii][Ll][Ll][Ss]/|[Dd][Aa][Tt][Aa]/"
-    if check_ids:
-        pattern += r"|\b(?:[A-Fa-f0-9]{16}|[A-Fa-f0-9]{32})\b"
     return {
         "type": "string",
         "minLength": 1,
@@ -671,9 +654,7 @@ def validate(
                     "A covered line must point to an issue for the same expense in this batch"
                 )
             sources[identity].add(item["line"])
-    seen = (
-        set(receipt_path.read_text().splitlines()) if receipt_path.exists() else set()
-    )
+    seen = receipt_lines(receipt_path)
     uncovered = {
         line: [call for call in calls if encode(call) not in seen]
         for line, calls in needed.items()
@@ -797,8 +778,7 @@ def validate(
     return {**answer, "carry": carry}
 
 
-# A pass gets its own normal deadline and at most six source pages. Plans made
-# before this feature are deliberately detected here, not only in freeze_run().
+# A pass gets its own normal deadline and at most six source pages.
 EVIDENCE_PASS_PAGES = 6
 TEXT_PAGE_CHARS = 8 * 1024
 EVIDENCE_NOTE_LIMIT = 240
@@ -841,10 +821,6 @@ def evidence_passes(review):
     import io
     import pypdfium2 as pdfium
     from PIL import Image
-    from review_lookup import (
-        evidence_text,
-        receipt_tiles,
-    )
 
     pages = []
     for handle, source in review.grant.evidence.items():
@@ -1008,17 +984,8 @@ def evidence_turn(
                 raise EvidencePassError(
                     "Give exactly one finding for each assigned evidence page"
                 )
-            seen = (
-                set(receipt_path.read_text().splitlines())
-                if receipt_path.exists()
-                else set()
-            )
-            outcome_path = receipt_path.with_suffix(".outcomes.jsonl")
-            unavailable = (
-                set(outcome_path.read_text().splitlines())
-                if outcome_path.exists()
-                else set()
-            )
+            seen = receipt_lines(receipt_path)
+            unavailable = receipt_lines(receipt_path.with_suffix(".outcomes.jsonl"))
             for finding in findings:
                 handle, page = finding["evidence"], finding["page"]
                 feedback = "Finding notes must be concise and omit ledger paths and record IDs."

@@ -17,7 +17,7 @@ import secrets
 
 from fastapi import HTTPException, Response
 
-from bookkeeping_policy import entry_rules
+from bookkeeping_policy import ENTRY_RULES_HEADING, ENTRY_RULES_SECTION, entry_rules
 from currency_settings import update_settings
 from format3_store import ACCOUNTS, FUEL, PRICE_OPTIONS, PRICES, SETTINGS
 from ledger_manifest import manifest_schema, validate_manifest
@@ -479,8 +479,6 @@ def check_profiles(settings, body, reader):
 
 
 def preferences(settings, b):
-    from bookkeeping_policy import ENTRY_RULES_HEADING, ENTRY_RULES_SECTION
-
     root = settings.ledger
     with ledger_lock(root):
         if b["action"] == "instructions":
@@ -693,10 +691,7 @@ def install(app, settings, reader, write):
                 "fuel-setup",
                 "refresh",
             ):
-                with (
-                    nullcontext(),
-                    reader() as current,
-                ):
+                with reader() as current:
                     root = current.ledger
                     if action == "view":
                         return overview(settings, root)

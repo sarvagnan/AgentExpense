@@ -1,8 +1,4 @@
-"""Read-only ledger lookups for the trial agent, as a dependency-free MCP stdio server.
-
-Production sees all history. Tests may select a historical view: entries dated before
---cutoff, plus same-day entries other than --exclude.
-"""
+"""Read-only ledger lookup tools over MCP stdio."""
 
 import argparse
 import json
@@ -12,8 +8,6 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("--ledger", type=Path, required=True)
 parser.add_argument("--old-ledger", type=Path)
-parser.add_argument("--cutoff", default="9999-12-31")
-parser.add_argument("--exclude", action="append", default=[])
 parser.add_argument("--records", action="store_true")
 parser.add_argument("--review-grant", type=Path)
 parser.add_argument("--review-probe", action="store_true")
@@ -40,10 +34,7 @@ if args.review_grant or args.review_probe:
 store = LookupStore(
     args.ledger,
     args.old_ledger,
-    args.cutoff,
-    args.exclude,
     review=review,
-    resolve_history=False,
     records=args.records,
 )
 

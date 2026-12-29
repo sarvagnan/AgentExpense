@@ -121,6 +121,18 @@ class WorkerWakeTests(Fixture):
                 self.assertEqual(fired, [expected])
                 self.assertEqual(drafts.get(identity)["state"], "added")
 
+    def test_editing_proposal_is_ignored_while_an_agent_holds_the_barrier(self):
+        drafts = Drafts(self.ledger)
+        draft = drafts.create("Editing a fictional purchase")
+        draft["proposal"] = ready(new=False)
+        drafts.put(draft)
+        worker = Worker(self.settings, drafts)
+        worker.clock = lambda: 100
+        worker.agent_thread = threading.Thread()
+        worker.barrier = ("", "")
+
+        self.assertEqual(worker.idle_delay(130), 30)
+
     def test_finished_pause_recheck_wakes_the_worker(self):
         wall = [datetime.now(timezone.utc)]
         worker = self.app_worker(Drafts(self.ledger))

@@ -526,7 +526,12 @@ class ReviewTests(Fixture):
         rows = self.seed(pair=True)
         one, two, third = [r["id"] for r in rows]
         # Both were imported in the same baseline; lower ID is only the tie break.
-        self.assertEqual(merge_order(rows[0], rows[1], [], self.view)[0]["id"], one)
+        self.assertEqual(
+            merge_order(rows[0], rows[1], [], self.view, documents=load(self.view))[0][
+                "id"
+            ],
+            one,
+        )
         lines = [
             dict(
                 kind="draft", outcome="added", entry_id=one, time="2026-10-30T00:00:00Z"
@@ -535,7 +540,12 @@ class ReviewTests(Fixture):
                 kind="draft", outcome="added", entry_id=two, time="2026-10-29T00:00:00Z"
             ),
         ]
-        self.assertEqual(merge_order(rows[0], rows[1], lines)[0]["id"], two)
+        self.assertEqual(
+            merge_order(rows[0], rows[1], lines, self.view, documents=load(self.view))[
+                0
+            ]["id"],
+            two,
+        )
         link_pair({e["id"]: e for e in rows}, two, third, "several-candidates")
         dump(self.ledger / "data/expenses/2026.json", rows)
         self.checkpoint("Another uncertain pair")

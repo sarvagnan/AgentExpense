@@ -2,11 +2,14 @@
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import secrets
 import re
 import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import threading
+import unicodedata
 
 import agent
 from corrections import apply, wire_entry
@@ -35,8 +38,6 @@ def printed_payment_time(raw):
 
 def validate_reading(answer, client_zone=None):
     """Normalize uncertain printed facts independently; one bad fact never loses a receipt."""
-    from decimal import InvalidOperation
-
     # Only notes are free text. Check names and printed identifiers before normalizing facts.
     reject_invisible(answer, text_fields=("answer.notes",), strict_lines=True)
     notes = answer.get("notes") or []
@@ -44,8 +45,6 @@ def validate_reading(answer, client_zone=None):
     def unknown(field, label):
         raw = answer.get(field)
         if raw is not None:
-            import unicodedata
-
             readable = "".join(
                 f"\\u{ord(c):04x}" if unicodedata.category(c) in ("Cc", "Cf") else c
                 for c in str(raw)
@@ -195,19 +194,7 @@ def read(worker, draft):
                 return
             reading.update(
                 state="reading",
-                run=dict(
-                    start=agent.now(),
-                    end=None,
-                    model=settings.model,
-                    effort=settings.effort,
-                    outcome=None,
-                    question=None,
-                    doubts=[],
-                    error=None,
-                    duration=None,
-                    usage={},
-                    lookups=[],
-                ),
+                run=agent.started_run(settings),
             )
             worker.drafts.put(draft)
     if ready:
@@ -215,8 +202,6 @@ def read(worker, draft):
         return
     for source in reading["sources"]:
         safe_evidence(settings.ledger, source)
-    import threading
-
     cancel = threading.Event()
     worker.receipt_cancellations[reading["entry_id"]] = cancel
     task = {**draft, "receipt_task": reading}

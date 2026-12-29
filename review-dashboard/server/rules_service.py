@@ -3,7 +3,7 @@
 from copy import deepcopy
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
-from hashlib import sha256
+from proposal_consent import proposal_hash as digest
 import json
 import re
 from typing import Any
@@ -40,18 +40,6 @@ from recurring import (
 from audit import older_bill, records
 from ledger_writer import LedgerWriter
 from store_models import balance
-
-
-def digest(value):
-    return sha256(
-        json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode()
-    ).hexdigest()
 
 
 class AmountCheck(ValueError):
@@ -533,11 +521,9 @@ def addition_effects(
     )
 
 
-def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
+def wire_proposal(rule, day, filenames, root, body, *, accounts):
     """Full balanced rule postings -> the existing agent-neutral checked wire shape."""
     postings = deepcopy(rule["postings"])
-    if accounts is None:
-        accounts = load(root)[root / "data/accounts.json"]["accounts"]
     payer = paying(rule, accounts)
     payer_index = next((i for i, p in enumerate(rule["postings"]) if p is payer), None)
     if "account" in body or not payer:
@@ -1129,50 +1115,22 @@ def _snapshot(root, day, documents, lines):
         day,
     )
     combined = combined_payments(lines)
-    by_rule_id = {}
-    by_identity = {}
-    by_main_accounts = {}
-    for idx, entry in enumerate(actual):
-        pair = (idx, entry)
+    payments = StatementPayments(actual, (), accounts)
+    for entry in actual:
+        extra = combined.get(entry["id"])
         link = entry["rule"]
-        if link:
-            by_rule_id.setdefault(link["id"], []).append(pair)
-            extra = combined.get(entry["id"])
-            if extra and extra[0] == link:
-                by_rule_id.setdefault(extra[1]["id"], []).append(
-                    (idx, dict(entry, rule=extra[1]))
-                )
-        ident = identity(entry, accounts)
-        if ident is not None:
-            by_identity.setdefault(ident, []).append(pair)
-            by_main_accounts.setdefault(ident[0], []).append(pair)
+        if link and extra and extra[0] == link:
+            payments.by_rule.setdefault(extra[1]["id"], {})[entry["id"]] = dict(
+                entry, rule=extra[1]
+            )
     public = []
     for rule in rules:
         rule_id = rule["id"]
-        rule_ident = identity(rule, accounts)
-        if rule_ident is not None:
-            same_candidates = by_identity.get(rule_ident, ())
-        else:
-            rule_main = main_postings(rule, accounts)
-            same_candidates = (
-                by_main_accounts.get(
-                    tuple(sorted({p["account"] for p in rule_main})), ()
-                )
-                if rule_main
-                else ()
-            )
-        if rule["amount"] == "varies":
-            paid = payment_history(rule, actual, accounts)
-        else:
-            linked = by_rule_id.get(rule_id, ())
-            if not linked:
-                paid = [entry for _, entry in same_candidates]
-            elif not same_candidates:
-                paid = [entry for _, entry in linked]
-            else:
-                merged = dict(same_candidates)
-                merged.update(linked)
-                paid = [merged[idx] for idx in sorted(merged)]
+        paid = (
+            payment_history(rule, actual, accounts)
+            if rule["amount"] == "varies"
+            else payments.history(rule, accounts)
+        )
         last = max(paid, key=lambda e: e["date"]) if paid else None
         life = rule["lifecycle"]
         status = (
@@ -1269,8 +1227,7 @@ def compact_snapshot(state):
     }
 
 
-def read_match_inputs(root, *, raw=(None, None, None)):
-
+def read_match_inputs(root):
     forecast, accounts, manifest = (root / path for path in TYPING_PATHS)
     from read_cache import committed_inputs
 
@@ -1295,18 +1252,13 @@ def match(text, day=None, currency=None, *, inputs, index=None):
     )
 
 
-def from_entry(settings, identity, *, documents=None, by_id=None, used=None):
+def from_entry(settings, identity, *, documents=None):
     if documents is None:
         documents = load_readonly(settings.ledger)
-    entry = (
-        by_id.get(identity)
-        if by_id is not None
-        else next((e for e in entries(documents) if e["id"] == identity), None)
-    )
+    entry = next((e for e in entries(documents) if e["id"] == identity), None)
     if not entry:
         raise ValueError("Unknown entry")
-    if used is None:
-        used = {e["id"] for v in documents.values() if isinstance(v, list) for e in v}
+    used = {e["id"] for v in documents.values() if isinstance(v, list) for e in v}
     rule = new_rule(
         **{
             k: deepcopy(entry[k])
@@ -1413,9 +1365,9 @@ def prepare_bill(
     actual,
     body,
     *,
-    facts=None,
-    pin_payment_uploads=lambda *_: None,
-    session=None,
+    facts,
+    pin_payment_uploads,
+    session,
 ):
     bill = deepcopy(body.get("bill"))
     if not isinstance(bill, dict):
@@ -1424,10 +1376,7 @@ def prepare_bill(
     # Validate the candidate before arithmetic or filing.
     rule["bill"] = bill
     try:
-        if session:
-            session.validate_documents(documents)
-        else:
-            validate(documents, root)
+        session.validate_documents(documents)
     finally:
         rule["bill"] = None
     check = checked_amount(root, documents, rule, bill["amount"], actual, facts=facts)
@@ -1483,15 +1432,19 @@ def bulk_candidates(action, documents, root, actual, rules, accounts, day):
             rule["origin"]["kind"] = "history-pass"
             yield None, rule
     elif action == "catch-up":
-        for old, last in stale_rules(actual, rules, accounts):
-            occurrence = (
-                last["rule"]["occurrence"]
-                if (last["rule"] or {}).get("id") == old["id"]
-                else last["date"]
-            )
-            yield old, advance(old, occurrence)
+        yield from catch_up_candidates(actual, rules, accounts)
     else:
         raise ValueError("Select a rule operation.")
+
+
+def catch_up_candidates(actual, rules, accounts):
+    for old, last in stale_rules(actual, rules, accounts):
+        occurrence = (
+            last["rule"]["occurrence"]
+            if (last["rule"] or {}).get("id") == old["id"]
+            else last["date"]
+        )
+        yield old, advance(old, occurrence)
 
 
 def bulk_key(old, new):

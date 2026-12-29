@@ -182,8 +182,6 @@ def refusal(exc, kind):
     as SaveFailed with a one-line reason."""
     if isinstance(exc, REFUSALS):
         return exc
-    import logging
-
     logging.getLogger(__name__).error("%s failed and was not saved", kind, exc_info=exc)
     if isinstance(exc, subprocess.CalledProcessError):
         reason = command_failure(exc)
@@ -407,8 +405,6 @@ class Worker:
     def sweep_retention(self):
         if not getattr(self, "retention", None):
             return
-        import logging
-
         try:
             with save_timing.operation("retention-sweep"):
                 self.retention.sweep()
@@ -417,8 +413,6 @@ class Worker:
 
     def idle_delay(self, next_maintenance):
         """Sleep until the earliest condition that has no queue producer event."""
-        from datetime import datetime
-
         delays = [max(0, next_maintenance - self.clock())]
         if pause := self.pause.status():
             remaining = (
@@ -448,13 +442,7 @@ class Worker:
                             and (draft["queued_at"], draft["id"]) > self.barrier
                         )
                     )
-                    and not draft.get("discard_requested")
-                    and (
-                        draft.get("bill_request")
-                        or draft.get("finished_by")
-                        or draft.get("proposal")
-                        or not self.pause.blocked()
-                    )
+                    and self.runnable(draft)
                 ):
                     # all() can expire a claim between work inspection and this
                     # deadline calculation. Rescan that now-ready item at once.
@@ -515,34 +503,25 @@ class Worker:
                 data = data_job(self.settings.ledger)
                 if data:
                     self.daily_refresh.tick()
-                if data:
                     try:
                         data.tick()
                     except Exception:
-                        import logging
-
                         logging.exception("Dashboard data refresh deferred")
                 try:
                     from format3_server import sync_snapshot
 
                     sync_snapshot(self.settings)
                 except Exception:
-                    import logging
-
                     logging.exception("Sync snapshot deferred")
             if getattr(self, "ledger_check", None):
                 try:
                     self.ledger_check.tick()
                 except Exception:
-                    import logging
-
                     logging.exception("Ledger check deferred")
             if getattr(self, "update_notice", None):
                 try:
                     self.update_notice.tick()
                 except Exception:
-                    import logging
-
                     logging.exception("Update check deferred")
             self.drafts.purge()
             # The line thread must not overwrite the agent lane's in-flight model.
@@ -1059,19 +1038,7 @@ class Worker:
                 from_agent = True
                 for attempt in range(2):
                     selected = self.pause.select()
-                    pending = dict(
-                        start=now(),
-                        end=None,
-                        model=selected.model,
-                        effort=selected.effort,
-                        outcome=None,
-                        question=None,
-                        doubts=[],
-                        error=None,
-                        duration=None,
-                        usage={},
-                        lookups=[],
-                    )
+                    pending = agent.started_run(selected)
                     draft["runs"].append(pending)
                     self.drafts.put(draft)
                     try:

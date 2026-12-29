@@ -4,14 +4,13 @@ import json
 import os
 import secrets
 import re
-import sys
-from settings import APPLICATION
+from settings import APPLICATION  # noqa: F401 - sets the ledger import path
 
-sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
 # The shared module uses a distinct name to avoid importing this API module again.
 from account_currency import can_change_currency, currency_changes
 from store import commodities, commodity_directive, is_expense_year
 from setup_writes import change_context, documents_at, plan_setup
+from save_timing import operation
 
 SETUP_REQUEST_CHANGED = (
     "This setup request changed. Check the saved accounts before starting again."
@@ -157,11 +156,10 @@ def account_details_index(settings, documents):
     }
 
 
-def account_details(settings, account, *, documents=None):
+def account_details(settings, account, *, documents):
     from decimal import Decimal
-    from store import entries, load_readonly
+    from store import entries
 
-    documents = load_readonly(settings.ledger) if documents is None else documents
     metadata = documents[settings.ledger / "data/accounts.json"]["accounts"].get(
         account
     )
@@ -190,6 +188,7 @@ def account_details(settings, account, *, documents=None):
     )
 
 
+@operation("settings")
 def update_settings(
     settings,
     get_changes,
@@ -197,17 +196,6 @@ def update_settings(
     description,
     operation_id=None,
     request_hash=None,
-):
-    from save_timing import operation
-
-    with operation("settings"):
-        return _update_settings(
-            settings, get_changes, result, description, operation_id, request_hash
-        )
-
-
-def _update_settings(
-    settings, get_changes, result, description, operation_id, request_hash
 ):
     from audit import stamp
     from format3_server import after_commit

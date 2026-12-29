@@ -286,7 +286,6 @@ def invoke(
                 break
             except subprocess.TimeoutExpired:
                 data = None  # communicate retains unsent input across bounded waits.
-                continue
         if stop is not None and stop.is_set():
             raise CheckCancelled()
     except BaseException:

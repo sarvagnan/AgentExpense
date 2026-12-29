@@ -27,8 +27,6 @@ def start_thread(target):
 
 
 class UpdateNotice:
-    interval = DAY
-
     def __init__(
         self, settings, *, clock=time.time, runner=subprocess.run, start=start_thread
     ):
@@ -63,7 +61,7 @@ class UpdateNotice:
             return True
         elapsed = self.clock() - record["checked_at"]
         # A clock set back past the last check counts as due rather than stalling for days.
-        return elapsed >= self.interval or elapsed < 0
+        return elapsed >= DAY or elapsed < 0
 
     def tick(self):
         if not self.due():

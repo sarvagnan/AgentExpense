@@ -631,7 +631,7 @@ class PersonaSetup(SetupCase):
         self.assertEqual(opening["postings"][0]["assert"], owed)
 
     def test_first_run_closes_once_the_ledger_has_entries(self):
-        fresh = is_fresh(self.ledger)
+        fresh = is_fresh(self.ledger, self.load())
         observed = self.write(save_first_about, refusals=None if fresh else True)
         if fresh:
             self.assertEqual(observed["result"]["name"], "Cedar Ledger")

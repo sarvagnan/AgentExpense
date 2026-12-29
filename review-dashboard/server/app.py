@@ -2,7 +2,7 @@
 
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -77,6 +77,14 @@ from statements import Statements
 
 def error_detail(exc):
     return getattr(exc, "refusal", None) or str(exc)
+
+
+@contextmanager
+def value_error_response(status):
+    try:
+        yield
+    except ValueError as exc:
+        raise HTTPException(status, str(exc)) from exc
 
 
 def etag_matches(header: str | None, etag: str) -> bool:
@@ -439,10 +447,8 @@ def static_file_response(
     request: Request,
     target: Path,
     *,
-    cache_control: str | None = None,
-    media_type: str | None = None,
+    cache_control: str,
     precompressed: bool = False,
-    vary_encoding: bool = False,
 ) -> Response:
     try:
         st = target.stat()
@@ -494,9 +500,8 @@ def static_file_response(
         "ETag": etag,
         "Last-Modified": formatdate(st.st_mtime, usegmt=True),
     }
-    if cache_control:
-        headers["Cache-Control"] = cache_control
-    if precompressed or vary_encoding:
+    headers["Cache-Control"] = cache_control
+    if precompressed:
         headers["Vary"] = "Accept-Encoding"
 
     if_none_match = request.headers.get("if-none-match")
@@ -509,13 +514,10 @@ def static_file_response(
     if encoding is not None:
         headers["Content-Encoding"] = encoding
 
-    resolved_media_type = (
-        media_type or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-    )
     return FileResponse(
         served_path,
         headers=headers,
-        media_type=resolved_media_type,
+        media_type=mimetypes.guess_type(target.name)[0] or "application/octet-stream",
         stat_result=served_stat,
     )
 
@@ -684,25 +686,6 @@ class ZstdResponder(IdentityResponder):
 
 
 class DashboardGZipMiddleware(GZipMiddleware):
-    def __init__(
-        self,
-        app,
-        minimum_size: int = 500,
-        compresslevel: int = 6,
-        zstd_level: int = 6,
-        thread_minimum_size: int = 128 * 1024,
-        *,
-        exclude_content_types: tuple[str, ...] = DEFAULT_EXCLUDED_CONTENT_TYPES,
-    ) -> None:
-        super().__init__(
-            app,
-            minimum_size=minimum_size,
-            compresslevel=compresslevel,
-            thread_minimum_size=thread_minimum_size,
-            exclude_content_types=exclude_content_types,
-        )
-        self.zstd_level = zstd_level
-
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["path"].endswith((".gz", ".br")):
             await self.app(scope, receive, send)
@@ -712,7 +695,6 @@ class DashboardGZipMiddleware(GZipMiddleware):
             responder = ZstdResponder(
                 self.app,
                 self.minimum_size,
-                level=self.zstd_level,
                 thread_minimum_size=self.thread_minimum_size,
                 exclude_content_types=self.exclude_content_types,
             )
@@ -989,10 +971,8 @@ def create_app(
 
     @app.post("/api/data-refresh")
     def retry_data():
-        try:
+        with value_error_response(409):
             return data_refresh.retry()
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/data/{generation}/{name}")
     def data_generation(generation: str, name: str, request: Request):
@@ -1011,33 +991,8 @@ def create_app(
             if name == "dashboard.json.gz"
             else "Accept-Encoding"
         )
-        canonical_v1 = (
-            generation_root / "app/data/dashboard.json"
-            if name == "dashboard.json.gz"
-            and request.headers.get("x-dashboard-wire", "").strip() != "2"
-            else None
-        )
-        if canonical_v1 is not None and gz_path.is_file() and canonical_v1.is_file():
-            etag = f'"{generation}-{name}-v1"'
-            headers = {
-                "Cache-Control": "private, max-age=31536000, immutable",
-                "ETag": etag,
-                "Vary": vary,
-            }
-            if etag_matches(request.headers.get("if-none-match"), etag):
-                return Response(status_code=304, headers=headers)
-            try:
-                raw = canonical_v1.read_bytes()
-            except FileNotFoundError:
-                raise HTTPException(404) from None
-            return Response(
-                compress(raw, compresslevel=6),
-                media_type="application/gzip",
-                headers=headers,
-            )
         use_br = (
-            name.endswith(".json.gz")
-            and negotiate_encoding(request.headers, ("br",), wildcard=()) == "br"
+            negotiate_encoding(request.headers, ("br",), wildcard=()) == "br"
             and br_path.is_file()
         )
         if not use_br and not gz_path.is_file():
@@ -1354,7 +1309,7 @@ def create_app(
         # The unprocessed pair is a worker checkpoint, never a displayed entry.
         if "first" in ((result.get("proposal") or {}).get("entry") or {}):
             result.pop("proposal", None)
-        for key in ("cancel_snapshot", "intake_receipts", "payment_attachments"):
+        for key in ("intake_receipts", "payment_attachments"):
             result.pop(key, None)
         if draft["state"] == "failed" and not draft.get("finished_by"):
             result["receipt_passwords_needed"] = [
@@ -1473,7 +1428,6 @@ def create_app(
             return revision, documents
 
         def project(inputs):
-            stamp = None
             stamp = typing_stamp(root, documents=inputs)
             forecast, accounts, manifest = (
                 inputs[root / path] for path in TYPING_PATHS
@@ -1528,12 +1482,7 @@ def create_app(
 
         try:
             with committed_reader() as reader:
-                result = from_entry(reader, identity)
-            return (
-                Response(result, media_type="application/json")
-                if isinstance(result, bytes)
-                else result
-            )
+                return from_entry(reader, identity)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
 
@@ -1798,10 +1747,8 @@ def create_app(
 
     @app.post("/api/update", status_code=202)
     def update_request(body: dict):
-        try:
+        with value_error_response(409):
             return {**update_notice.status(), **maintenance.request(body)}
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/full-check")
     def full_check_status(request: Request):
@@ -1814,12 +1761,10 @@ def create_app(
     @app.post("/api/agent-sign-in")
     def agent_sign_in(body: dict):
         # Also the reading of its link and code: only those who may save can see them.
-        try:
+        with value_error_response(409):
             return JSONResponse(
                 sign_in.request(body), headers={"Cache-Control": "no-store"}
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/ledger-check")
     def ledger_check_status(request: Request):
@@ -1890,7 +1835,7 @@ def create_app(
         paths = ["ledger.json"]
         if account:
             paths.append("data/accounts.json")
-        try:
+        with value_error_response(409):
             revision, documents, *_ = committed_inputs(root, paths)
             if revision is None:
                 raise ValueError("Expected a SQLite ledger")
@@ -1917,17 +1862,13 @@ def create_app(
                     )
                 result.update(account=account, account_currency=currency)
             return result
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/settings/name")
     def ledger_name(body: NameChange):
         from currency_settings import update_name
 
-        try:
+        with value_error_response(409):
             return settings_write(update_name, body.name)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/settings/weekly-review")
     def weekly_schedule(body: WeeklySchedule):
@@ -1940,10 +1881,8 @@ def create_app(
             worker.weekly.reschedule(invalidate=True)
             return result
 
-        try:
+        with value_error_response(409):
             return worker.call(apply, kind="weekly-review-schedule")
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/accounts/details")
     def account_details_read(request: Request, account: str):
@@ -1966,42 +1905,34 @@ def create_app(
                     return revision, bodies
             raise LedgerLockTimeout
 
-        try:
+        with value_error_response(409):
             _, _, bodies = account_details_cache.snapshot(MappingProxyType, pin=pin)
             if account not in bodies:
                 raise ValueError(BALANCE_ACCOUNT_REQUIRED)
             return conditional_json(
                 request, Response(bodies[account], media_type="application/json")
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/settings/default-currency")
     def default_currency(body: CurrencyChange):
         from currency_settings import update_currency
 
-        try:
+        with value_error_response(409):
             return settings_write(update_currency, body.currency)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/accounts/currency")
     def account_currency_change(body: AccountCurrencyChange):
         from currency_settings import update_currency
 
-        try:
+        with value_error_response(409):
             return settings_write(update_currency, body.currency, body.account)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/accounts", status_code=201)
     def account_create(body: AccountCreate):
         from currency_settings import create_account
 
-        try:
+        with value_error_response(409):
             return settings_write(create_account, body.kind, body.name, body.currency)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/setup")
     def first_run_status():
@@ -2013,35 +1944,29 @@ def create_app(
     def first_run_about(body: dict = Body(...)):
         from first_run import save_about
 
-        try:
+        with value_error_response(409):
             return settings_write(save_about, body.get("name"), body.get("currency"))
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/setup/accounts", status_code=201)
     def first_run_account(body: dict = Body(...)):
         from first_run import add_account
 
-        try:
+        with value_error_response(409):
             return settings_write(
                 add_account, body.get("kind"), body.get("label"), body.get("currency")
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/setup/opening")
     def first_run_opening(body: dict = Body(...)):
         from first_run import save_opening
 
-        try:
+        with value_error_response(409):
             return settings_write(
                 save_opening,
                 body.get("start"),
                 body.get("accounts"),
                 operation_id=body.get("operation_id"),
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/setup/operations/{identity}")
     def first_run_operation(identity: str):
@@ -2060,11 +1985,9 @@ def create_app(
         from first_run import require_fresh
 
         statement_get(identity)
-        try:
+        with value_error_response(409):
             require_fresh(settings.ledger, statements.documents())
             session = statements.assign(identity, body.account, first_run=True)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
         worker.wake.set()
         return session
 
@@ -2083,11 +2006,9 @@ def create_app(
             for session in sessions
         ):
             return dict(sessions=sessions)
-        try:
+        with value_error_response(409):
             require_fresh(settings.ledger, statements.documents())
             queued = statements.first_run_import(identities)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
         worker.wake.set()
         return dict(sessions=queued)
 
@@ -2121,12 +2042,7 @@ def create_app(
 
             @cache
             def details():
-                raw = JSONResponse({**result, "snapshot_revision": base_rev}).body
-                encoded = {}
-                if len(raw) >= GZIP_MINIMUM_SIZE:
-                    encoded["zstd"] = zstd.compress(raw, level=6)
-                    encoded["gzip"] = compress(raw, compresslevel=6)
-                return raw, encoded, sha256(raw).hexdigest()
+                return JSONResponse({**result, "snapshot_revision": base_rev}).body
 
             return (result, details), start, end
 
@@ -2138,19 +2054,7 @@ def create_app(
         )
         if fields is not None:
             return conditional_json(request, {field: result[field] for field in fields})
-        raw, encoded, tag = details()
-        headers = {}
-        if encoded:
-            headers["Vary"] = "Accept-Encoding"
-            encoding = negotiate_encoding(request.headers, ("zstd", "gzip"))
-            if encoding:
-                raw = encoded[encoding]
-                headers["Content-Encoding"] = encoding
-        return conditional_json(
-            request,
-            Response(raw, media_type="application/json", headers=headers or None),
-            revision=tag,
-        )
+        return snapshot_response(request, details())
 
     @app.get("/api/review")
     def review_queue(request: Request, summary: bool = False):
@@ -2167,21 +2071,17 @@ def create_app(
         offset: int = Query(0, ge=0),
         limit: int = Query(20, ge=1, le=100),
     ):
-        try:
+        with value_error_response(409):
             return conditional_json(request, worker.weekly.status(offset, limit))
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/review/issues/{issue_id}/suggestion/{suggestion_id}")
     def review_suggestion(issue_id: str, suggestion_id: str):
         from review_decisions import open_suggestion
 
         link = dict(review_issue_id=issue_id, review_suggestion_id=suggestion_id)
-        try:
+        with value_error_response(409):
             with read_settings(settings) as reader:
                 return open_suggestion(reader, link, choice_root=settings.ledger)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.get("/api/review/sources/{identity}")
     def review_source(identity: str):
@@ -2202,7 +2102,7 @@ def create_app(
             "confirm",
         } or not isinstance(note, str):
             raise HTTPException(422, "Supply an optional note")
-        try:
+        with value_error_response(409):
             return worker.call(
                 lambda: keep(
                     settings,
@@ -2215,8 +2115,6 @@ def create_app(
                 ),
                 kind="review-keep",
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/review/unattributed/{commit}")
     def attribute_review_commit(commit: str, body: dict):
@@ -2224,13 +2122,11 @@ def create_app(
 
         if set(body) != {"actor"} or body["actor"] not in ("user", "agent"):
             raise HTTPException(422, "Choose You or An agent")
-        try:
+        with value_error_response(409):
             return worker.call(
                 lambda: attribute(settings, commit, body["actor"]),
                 kind="review-attribute",
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/review/issues/{issue_id}/{action}/{operation_id}")
     def review_message(
@@ -2303,13 +2199,11 @@ def create_app(
 
     @app.post("/api/review/weekly")
     def weekly_action(body: WeeklyAction):
-        try:
+        with value_error_response(409):
             return worker.call(
                 lambda: worker.weekly.action(body.action, body.request_id, body.run_id),
                 kind="weekly-review",
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/api/review/import-preview")
     def review_import_preview(body: dict):
@@ -2336,12 +2230,10 @@ def create_app(
     @app.post("/api/drafts", status_code=201)
     def create(body: Edit | None = None):
         body = body or Edit()
-        try:
+        with value_error_response(422):
             draft = drafts.create(
                 body.text, body.pieces, body.client_time, body.client_zone
             )
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
         draft["client_updated_at"] = body.client_updated_at
         draft["declined_rules"] = body.declined_rules
         drafts.put(draft)
@@ -2432,10 +2324,8 @@ def create_app(
             require(draft, "editing")
             values = body.model_dump(exclude_unset=True)
             if "client_time" in values or "client_zone" in values:
-                try:
+                with value_error_response(422):
                     values.update(client_context(body.client_time, body.client_zone))
-                except ValueError as exc:
-                    raise HTTPException(422, str(exc))
             if "declined_rules" in values:
                 values["declined_rules"] = sorted(
                     set(draft.get("declined_rules", [])) | set(values["declined_rules"])
@@ -2460,10 +2350,8 @@ def create_app(
         with drafts.mutex:
             draft = get(identity)
             if claim_token:
-                try:
+                with value_error_response(409):
                     drafts.require_claim(draft, claim_token)
-                except ValueError as exc:
-                    raise HTTPException(409, str(exc))
                 draft.pop("account_consent", None)
                 draft.pop("hand_checks", None)
             else:
@@ -2559,10 +2447,8 @@ def create_app(
         with drafts.mutex:
             draft = get(identity)
             if claim_token:
-                try:
+                with value_error_response(409):
                     drafts.require_claim(draft, claim_token)
-                except ValueError as exc:
-                    raise HTTPException(409, str(exc))
                 draft.pop("account_consent", None)
                 draft.pop("hand_checks", None)
             else:
@@ -2577,9 +2463,7 @@ def create_app(
             # A fix's opening attachments survive Cancel even when removed in the form.
             if not any(
                 f["name"] == file["name"]
-                for f in (
-                    draft.get("agent_proposal") or draft.get("cancel_snapshot") or {}
-                ).get("files", [])
+                for f in (draft.get("agent_proposal") or {}).get("files", [])
             ):
                 (drafts.folder(identity) / "files" / file["name"]).unlink(
                     missing_ok=True
@@ -2628,13 +2512,10 @@ def create_app(
     def interpret_words(body: dict):
         from add_intake import word_statement
 
-        # These independently replaced documents are enough for a hint.
-        # Saves validate the linked store under the ledger lock.
         try:
             (_, accounts, manifest), _, _ = typing_projection()
         except (OSError, ValueError, KeyError, TypeError):
-            # Rollback may briefly restore an empty document. A typing hint can
-            # be blank; the locked save still validates the complete store.
+            # A hint can be blank. The save checks the ledger again.
             return dict(kind="expense", account=None)
         return word_statement(
             str(body.get("text", ""))[:100000], accounts, manifest.get("locale", "en")
@@ -2732,9 +2613,7 @@ def create_app(
                 if latest.get("intake_result"):
                     return latest
                 require(latest, "editing")
-                if latest.get("discard_requested") or any(
-                    latest.get(key) != value for key, value in original.items()
-                ):
+                if any(latest.get(key) != value for key, value in original.items()):
                     raise ValueError(
                         "This draft changed while preparing its accounts. Review it and Continue again."
                     )
@@ -2793,7 +2672,7 @@ def create_app(
                     if preview.get("new_account"):
                         account = draft["intake_accounts"][file["id"]]
                     with statements.mutex:
-                        existing = next(
+                        session = next(
                             (
                                 s
                                 for s in statements.all()
@@ -2802,9 +2681,7 @@ def create_app(
                             ),
                             None,
                         )
-                        if existing:
-                            session = existing
-                        else:
+                        if session is None:
                             session = statements.create(
                                 (
                                     drafts.folder(identity) / "files" / file["name"]
@@ -2859,7 +2736,6 @@ def create_app(
                         draft_out = [queue(draft)]
                 else:
                     draft["intake_complete"] = True
-                    drafts.put(draft)
                 result = dict(
                     blocked=False, statements=statements_out, drafts=draft_out
                 )
@@ -2914,10 +2790,8 @@ def create_app(
             ):
                 raise HTTPException(409, "Use Continue to read statement files")
             body = body or SaveTime()
-            try:
+            with value_error_response(422):
                 drafts.save_time(draft, body.client_time, body.client_zone)
-            except ValueError as exc:
-                raise HTTPException(422, str(exc))
             return queue(draft)
 
     @app.post("/api/drafts/{identity}/answer")
@@ -2948,10 +2822,8 @@ def create_app(
                         409, "The options changed. Check this item again."
                     )
                 proposal = choice["proposal"]
-                try:
+                with value_error_response(409):
                     files = drafts.payment_files(draft)
-                except ValueError as exc:
-                    raise HTTPException(409, str(exc)) from exc
                 if (
                     proposal_hash([identity, draft["questions"], files, proposal])
                     != body.prepared_choice
@@ -3060,12 +2932,10 @@ def create_app(
                     409,
                     "Save is in progress; check its result before editing or discarding this item",
                 )
-            try:
+            with value_error_response(409):
                 token = drafts.claim(
                     draft, body.get("claim_token"), body.get("previous_token")
                 )
-            except ValueError as exc:
-                raise HTTPException(409, str(exc))
             draft.setdefault(
                 "hand_reason",
                 (worker.pause.status() or {}).get("reason")
@@ -3094,10 +2964,8 @@ def create_app(
 
         with drafts.mutex:
             draft = get(identity)
-            try:
+            with value_error_response(409):
                 drafts.require_claim(draft, body.get("claim_token", ""))
-            except ValueError as exc:
-                raise HTTPException(409, str(exc))
             if not isinstance(body.get("proposal"), dict):
                 raise HTTPException(422, "A proposal is required")
             if draft.get("correction"):
@@ -3169,7 +3037,7 @@ def create_app(
     @app.get("/api/drafts/{identity}/edit-status")
     def edit_status(identity: str):
         from agentexpense_core import format3_committed_entry
-        from ledger_manifest import SQLITE_DATABASE, activated
+        from ledger_manifest import SQLITE_DATABASE
         from replacements import entry_hash
 
         info = get(identity).get("correction")
@@ -3177,13 +3045,7 @@ def create_app(
             raise HTTPException(409, "This item is not an entry edit")
         entry_id = info["entry_id"]
 
-        if activated(settings.ledger):
-            current = format3_committed_entry(
-                settings.ledger / SQLITE_DATABASE, entry_id
-            )
-        else:
-            documents = committed_inputs(settings.ledger)[1]
-            current = next((e for e in entries(documents) if e["id"] == entry_id), None)
+        current = format3_committed_entry(settings.ledger / SQLITE_DATABASE, entry_id)
         return dict(
             changed=not current or entry_hash(current) != info["version"],
             entry_id=entry_id,
@@ -3207,7 +3069,7 @@ def create_app(
                 )
             if not draft.get("correction") or draft["state"] == "added":
                 raise HTTPException(409, "This item is not an unsaved entry edit")
-            try:
+            with value_error_response(409):
                 if draft.get("claim"):
                     if draft["claim"]["token"] != body.get("claim_token"):
                         raise ValueError(
@@ -3217,8 +3079,6 @@ def create_app(
                 else:
                     # Expiry releases ownership, not the obligation to discard.
                     drafts.claim(draft, body.get("claim_token"))
-            except ValueError as exc:
-                raise HTTPException(409, str(exc))
             if draft.get("ledger_fix"):
                 from hand_finish import restore_baseline
 
@@ -3239,10 +3099,8 @@ def create_app(
                 return dict(released=True)
             if draft.get("trashed_at") or not draft.get("claim"):
                 return public(draft)
-            try:
+            with value_error_response(409):
                 drafts.require_claim(draft, body.get("claim_token", ""))
-            except ValueError as exc:
-                raise HTTPException(409, str(exc))
             if isinstance(body.get("proposal"), dict):
                 draft["hand_form"] = body["proposal"]
             drafts.release_claim(draft)
@@ -3401,9 +3259,8 @@ def create_app(
 
     @app.get("/api/entries/{entry_id}/retention")
     def entry_retention(entry_id: str):
-        try:
+        with value_error_response(409):
             from format3_store import pinned_export
-            from store import entries
 
             for attempt in range(2):
                 revision, inputs = committed_retention()
@@ -3426,8 +3283,6 @@ def create_app(
                 except ValueError as exc:
                     if attempt or str(exc) != "revision_unavailable":
                         raise
-        except ValueError as exc:
-            raise HTTPException(409, str(exc))
 
     def committed_trash():
         from retention_service import limits
@@ -3472,11 +3327,9 @@ def create_app(
 
     @app.post("/api/settings/retention-preview")
     def retention_preview(body: dict = Body(...)):
-        try:
+        with value_error_response(422):
             _, inputs = committed_retention()
             return retention.preview(body, **inputs)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
 
     def prepare_discard(identity, claim_token=None, operation=True):
         with drafts.mutex:
@@ -3636,7 +3489,7 @@ def create_app(
     @app.post("/api/drafts/{identity}/restore")
     def restore(identity: str, request: Request):
         operation = queue_operation_id(request)
-        try:
+        with value_error_response(409):
             result = worker.call(
                 lambda: retention.operate(
                     operation,
@@ -3648,9 +3501,6 @@ def create_app(
                 return public(drafts.get(identity, include_discarded=True))
             except FileNotFoundError:
                 return result
-            return public(get(identity))
-        except ValueError as exc:
-            raise HTTPException(409, str(exc))
 
     def statement_get(identity, *, replan=False, **kwargs):
         try:
@@ -3727,6 +3577,8 @@ def create_app(
             paths=["data/accounts.json", "data/card-statements.json"],
         )
         sessions = statements.all()
+        from statement_readers import Registry
+
         return conditional_json(
             request,
             dict(
@@ -3735,13 +3587,9 @@ def create_app(
                 recoverable=[
                     s
                     for s in sessions
-                    if s.get("discarded_until")
-                    and not s.get("trashed_at")
-                    and not s.get("handover_undone")
+                    if s.get("discarded_until") and not s.get("trashed_at")
                 ],
-                readers=__import__("statement_readers")
-                .Registry(settings.ledger)
-                .describe(),
+                readers=Registry(settings.ledger).describe(),
             ),
         )
 
@@ -3776,10 +3624,8 @@ def create_app(
         client_time: str | None = Form(None),
         client_zone: str | None = Form(None),
     ):
-        try:
+        with value_error_response(422):
             context = client_context(client_time, client_zone)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
         data = file.file.read(UPLOAD_FILE_BYTES + 1)
         if len(data) > UPLOAD_FILE_BYTES:
             raise HTTPException(413, "At most 25 MB per statement")
@@ -3888,37 +3734,29 @@ def create_app(
     @app.patch("/api/statements/{identity}/rows/{serial}")
     def decide_statement(identity: str, serial: str, body: dict):
         statement_get(identity, replan=True)
-        try:
+        with value_error_response(409):
             return statements.decide(identity, serial, body)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc))
 
     @app.post("/api/statements/{identity}/apply", status_code=202)
     def apply_statement(identity: str, body: dict | None = None):
         statement_get(identity, replan=True)
-        try:
+        with value_error_response(409):
             session = statements.queue_apply(
                 identity, revision=(body or {}).get("checklist_revision") or ""
             )
-        except ValueError as exc:
-            raise HTTPException(409, str(exc))
         worker.wake.set()
         return session
 
     @app.delete("/api/statements/uploads/{token}", status_code=204)
     def cancel_statement_upload(token: str):
-        try:
+        with value_error_response(409):
             statements.cancel_upload(token)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc))
 
     @app.post("/api/statements/{identity}/cancel")
     def cancel_statement_apply(identity: str):
         statement_get(identity)
-        try:
+        with value_error_response(409):
             return statements.cancel_apply(identity)
-        except ValueError as exc:
-            raise HTTPException(409, str(exc))
 
     @app.delete("/api/statements/{identity}", status_code=204)
     def discard_statement(identity: str, request: Request):
@@ -4071,20 +3909,6 @@ def create_app(
             headers = {"Cache-Control": "no-store"}
             if path == "data/dashboard.json.gz":
                 headers["Vary"] = "Accept-Encoding, X-Dashboard-Wire"
-                canonical_v1 = settings.dashboard_data / "app/data/dashboard.json"
-                if (
-                    request.headers.get("x-dashboard-wire", "").strip() != "2"
-                    and canonical_v1.is_file()
-                ):
-                    try:
-                        raw = canonical_v1.read_bytes()
-                    except FileNotFoundError:
-                        raise HTTPException(404) from None
-                    return Response(
-                        compress(raw, compresslevel=6),
-                        media_type="application/gzip",
-                        headers=headers,
-                    )
             try:
                 content = target.read_bytes()
             except FileNotFoundError:
@@ -4142,7 +3966,6 @@ def create_app(
                 request,
                 target,
                 cache_control="private, no-cache",
-                precompressed=False,
             )
         rel = target.resolve().relative_to(base.resolve())
         is_hashed_asset = len(rel.parts) >= 2 and rel.parts[0] == "assets"

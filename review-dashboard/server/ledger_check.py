@@ -34,8 +34,7 @@ import time
 from agent import now
 from settings import APPLICATION
 
-sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
-import second_check
+import second_check  # noqa: E402
 from format3_store import revision  # noqa: E402
 
 LOG = logging.getLogger(__name__)
@@ -620,7 +619,6 @@ def propose(worker, draft):
                             (latest.get("agent_proposal") or {}).get("files", [])
                         ),
                     )
-                    latest.pop("cancel_snapshot", None)
             drafts.put(latest)
             return resolved
 
@@ -641,21 +639,7 @@ def propose(worker, draft):
                 state="working",
                 form=wire_entry(settings, draft["correction"]["before"]),
             )
-            draft["runs"].append(
-                dict(
-                    start=now(),
-                    end=None,
-                    model=settings.model,
-                    effort=settings.effort,
-                    outcome=None,
-                    question=None,
-                    doubts=[],
-                    error=None,
-                    duration=None,
-                    usage={},
-                    lookups=[],
-                )
-            )
+            draft["runs"].append(agent.started_run(settings))
             drafts.put(draft)
         try:
             answer, run = agent.run(

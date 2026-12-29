@@ -284,7 +284,7 @@ class CommittedReadTests(Fixture):
                     "/api/review/details": review,
                     weekly_route: weekly.status(0, 20),
                     **{
-                        route: account_details(reader, account)
+                        route: account_details(reader, account, documents=documents)
                         for route, account in zip(
                             account_routes, (cash, bank), strict=True
                         )
@@ -309,7 +309,15 @@ class CommittedReadTests(Fixture):
                     ),
                     "/api/drafts?include_review=true": dict(
                         drafts=[public_draft],
-                        review=queue(weekly, committed, None, 0, 20, rows=rows),
+                        review=queue(
+                            weekly,
+                            committed,
+                            None,
+                            0,
+                            20,
+                            rows=rows,
+                            state=weekly.state(),
+                        ),
                     ),
                 }
                 before = limits(manifest)
@@ -1369,16 +1377,14 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertEqual(bill_broken.status_code, 200)
             self.assertEqual(bill_broken.content, b"not-a-real-jpeg-image")
 
-    def test_dashboard_wire_version_negotiation_for_pre_upgrade_tabs(self):
+    def test_dashboard_wire_v2_encoding_and_cache_validators(self):
         from gzip import compress as gzip_compress
 
         generation = "b" * 32
-        v1_payload = {
-            "meta": {"wire": 1},
-            "months": [{"month": "2026-10", "total": 100}],
-        }
-        v2_payload = {"wire": 2, "meta": {"wire": 2}}
-        v1_bytes = json.dumps(v1_payload).encode()
+        canonical = json.dumps(
+            {"months": [{"month": "2026-10", "total": 100}]}
+        ).encode()
+        v2_payload = {"v": 2, "transactions": []}
         v2_gz_bytes = gzip_compress(json.dumps(v2_payload).encode(), compresslevel=6)
         v2_br_bytes = b"FAKE_BROTLI_V2_DASHBOARD"
 
@@ -1388,12 +1394,11 @@ class HttpCachingAndCompressionTests(Fixture):
             gen_root = client.app.state.data_refresh.folder / generation
             (gen_root / "app/data").mkdir(parents=True)
             (gen_root / "public/data").mkdir(parents=True)
-            (gen_root / "app/data/dashboard.json").write_bytes(v1_bytes)
+            (gen_root / "app/data/dashboard.json").write_bytes(canonical)
             (gen_root / "public/data/dashboard.json.gz").write_bytes(v2_gz_bytes)
             (gen_root / "public/data/dashboard.json.br").write_bytes(v2_br_bytes)
             url = f"/api/data/{generation}/dashboard.json.gz"
 
-            # (a) Upgraded client with X-Dashboard-Wire: 2 gets precompressed v2 .br / .gz.
             with client.stream(
                 "GET",
                 url,
@@ -1419,45 +1424,33 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertEqual(json.loads(decompress(v2_gz_resp.content)), v2_payload)
             v2_gz_etag = v2_gz_resp.headers["etag"]
 
-            # (b) Pre-upgrade client without X-Dashboard-Wire: 2 gets canonical v1 JSON (with months).
-            for ae in ("gzip, deflate, br, zstd", "gzip"):
-                with self.subTest(accept_encoding=ae):
-                    v1_resp = client.get(url, headers={"Accept-Encoding": ae})
-                    self.assertEqual(v1_resp.status_code, 200)
+            self.assertNotEqual(v2_gz_etag, v2_br_etag)
+            for headers in (
+                {"Accept-Encoding": "gzip", "X-Dashboard-Wire": "2"},
+                {"Accept-Encoding": "gzip"},
+            ):
+                with self.subTest(headers=headers):
+                    response = client.get(url, headers=headers)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers["etag"], v2_gz_etag)
                     self.assertEqual(
-                        v1_resp.headers["content-type"], "application/gzip"
+                        json.loads(decompress(response.content)), v2_payload
                     )
-                    self.assertNotIn("content-encoding", v1_resp.headers)
-                    self.assertEqual(
-                        v1_resp.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
+                    cached = client.get(
+                        url, headers={**headers, "If-None-Match": v2_gz_etag}
                     )
-                    self.assertEqual(
-                        json.loads(decompress(v1_resp.content)), v1_payload
-                    )
-                    v1_etag = v1_resp.headers["etag"]
-                    self.assertNotIn(v1_etag, (v2_br_etag, v2_gz_etag))
-                    v1_304 = client.get(
-                        url, headers={"Accept-Encoding": ae, "If-None-Match": v1_etag}
-                    )
-                    self.assertEqual(v1_304.status_code, 304)
-                    self.assertEqual(
-                        v1_304.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
-                    )
+                    self.assertEqual(cached.status_code, 304)
 
-            # Static /data/dashboard.json.gz also negotiates wire version when canonical v1 exists.
             static_root = self.settings.dashboard_data
             assert static_root is not None
             (static_root / "app/data").mkdir(parents=True, exist_ok=True)
             (static_root / "public/data").mkdir(parents=True, exist_ok=True)
-            (static_root / "app/data/dashboard.json").write_bytes(v1_bytes)
+            (static_root / "app/data/dashboard.json").write_bytes(canonical)
             (static_root / "public/data/dashboard.json.gz").write_bytes(v2_gz_bytes)
 
-            static_v1 = client.get("/data/dashboard.json.gz")
-            self.assertEqual(static_v1.status_code, 200)
-            self.assertEqual(
-                static_v1.headers["vary"], "Accept-Encoding, X-Dashboard-Wire"
-            )
-            self.assertEqual(json.loads(decompress(static_v1.content)), v1_payload)
+            response = client.get("/data/dashboard.json.gz")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(json.loads(decompress(response.content)), v2_payload)
 
             static_v2 = client.get(
                 "/data/dashboard.json.gz", headers={"X-Dashboard-Wire": "2"}

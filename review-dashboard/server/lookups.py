@@ -5,7 +5,7 @@ import re
 from datetime import date, timedelta
 from functools import cached_property
 from pathlib import Path
-from ledger_manifest import read_manifest, old_ledger_path, require_live
+from ledger_manifest import read_manifest, require_live
 
 TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 
@@ -21,11 +21,8 @@ class LookupStore:
         self,
         ledger,
         old=None,
-        cutoff="9999-12-31",
-        exclude=(),
         *,
         review=None,
-        resolve_history=True,
         records=False,
     ):
         self.review = review
@@ -34,11 +31,8 @@ class LookupStore:
         self.ledger = review.ledger if review else ledger
         self.manifest = read_manifest(self.ledger)
         # A path given here is already resolved; an export can't resolve one relative to the ledger.
-        self.old_path = (
-            old if review or old or not resolve_history else old_ledger_path(ledger)
-        )
-        self.cutoff, self.excluded = cutoff, tuple(exclude)
-        _ = self.ACCOUNTS  # Capture the scope at construction.
+        self.old_path = old
+        self.ACCOUNTS = list(self.DECLARED)
         self.AGENT_FIELDS = self.agent_fields()
         try:
             self.OLD = self.old_path.read_text().splitlines() if self.old_path else []
@@ -89,35 +83,8 @@ class LookupStore:
         ]
 
     @cached_property
-    def VISIBLE(self):
-        if self.cutoff == "9999-12-31" and not self.excluded:
-            return self.ALL
-        excluded = set(self.excluded)
-        cutoff = self.cutoff
-        return [e for e in self.ALL if e["date"] <= cutoff and e["id"] not in excluded]
-
-    @cached_property
     def DECLARED(self):
         return read(self.ledger / "data/accounts.json")["accounts"]
-
-    @cached_property
-    def ACCOUNTS(self):
-        if self.cutoff == "9999-12-31" and not self.excluded:
-            return list(self.DECLARED)
-        used = set()
-        visible = set()
-        excluded = set(self.excluded)
-        cutoff = self.cutoff
-        for e in self.ALL:
-            is_vis = e["date"] <= cutoff and e["id"] not in excluded
-            for p in e["postings"]:
-                acc = p["account"]
-                used.add(acc)
-                if is_vis:
-                    visible.add(acc)
-        for rule in read(self.ledger / "data/forecast.json"):
-            visible.update(p["account"] for p in rule.get("postings", []))
-        return [a for a in self.DECLARED if a in visible or a not in used]
 
     def agent_fields(self):
         """The agent's fields of each extension ledger.json asks for (lookups show only those)."""
@@ -198,7 +165,7 @@ class LookupStore:
     @cached_property
     def _search_index(self):
         index = {}
-        for idx, entry in enumerate(self.VISIBLE):
+        for idx, entry in enumerate(self.ALL):
             for tok in self.haystack(entry):
                 bucket = index.get(tok)
                 if bucket is None:
@@ -217,23 +184,22 @@ class LookupStore:
             for tok in wanted:
                 for idx in index.get(tok, ()):
                     counts[idx] = counts.get(idx, 0) + 1
-            visible = self.VISIBLE
+            actual = self.ALL
             hits = sorted(
                 counts.items(),
-                key=lambda pair: (pair[1], visible[pair[0]]["date"], -pair[0]),
+                key=lambda pair: (pair[1], actual[pair[0]]["date"], -pair[0]),
                 reverse=True,
             )
-            if limit is not None:
-                hits = hits[: min(int(limit), self.most)]
-            return [self.compact(visible[idx]) for idx, _ in hits]
+            return [
+                self.compact(actual[idx])
+                for idx, _ in hits[: min(int(limit), self.most)]
+            ]
         scored = [(len(wanted & self.haystack(e)), e["date"], e) for e in candidates]
         hits = sorted(
             scored,
             key=lambda s: (s[0], s[1]),
             reverse=True,
         )
-        if limit is not None:
-            hits = hits[: min(int(limit), self.most)]
         return [self.compact(e) for _, _, e in hits]
 
     def entries_near(self, day, amount=None, days=3):
@@ -242,7 +208,7 @@ class LookupStore:
             (centre - timedelta(days=int(days))).isoformat(),
             (centre + timedelta(days=int(days))).isoformat(),
         )
-        hits = [e for e in self.VISIBLE if lo <= e["date"] <= hi]
+        hits = [e for e in self.ALL if lo <= e["date"] <= hi]
         if amount:
             want = abs(float(amount))
             hits = [

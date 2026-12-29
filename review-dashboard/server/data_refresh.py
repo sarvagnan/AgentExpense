@@ -211,13 +211,11 @@ class DataRefresh:
         if _active.get(self.root) is self:
             _active.pop(self.root, None)
 
-    def snapshot(self, *, force=False, day=None):
+    def snapshot(self, *, day=None):
         """A candidate from committed inputs, pinned to one store revision."""
         check_source(self.settings.dashboard_data, self.root)
         provenance = self.provenance_on(day or self.today())
         with self.condition:
-            if force:
-                self.force_version += 1
             force_version = self.force_version
         identity = secrets.token_hex(16)
         work = self.folder / identity
@@ -228,7 +226,6 @@ class DataRefresh:
 
         work.mkdir(parents=True)
         source.mkdir(parents=True, mode=0o700)
-        revision = None
         try:
             revision = connect(self.root).dashboard_inputs(source)
         except Exception:
@@ -384,9 +381,6 @@ class DataRefresh:
             self.discard(candidate)
 
     def result(self, result):
-        # Read routes may ask about an older result while another save is still
-        # recording its receipt. Only that save's completed transaction may
-        # activate its pending candidate.
         status = self.status()
         result = {
             key: value
@@ -452,8 +446,7 @@ class DataRefresh:
             with self.condition:
                 self.running = False
                 self.condition.notify_all()
-                # An activation racing the previous thread's exit must not be
-                # lost. An unreceipted pending candidate remains paused.
+                # A candidate queued while this thread was exiting must not be lost.
                 self.start_builder()
 
     def build_loop(self):

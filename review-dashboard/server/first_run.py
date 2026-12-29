@@ -8,27 +8,23 @@ Every write is one save under the ledger lock
 
 from datetime import date, timedelta
 import json
-import sys
 
 from settings import APPLICATION
-from store import entries, load
+from store import entries
 from currency_settings import update_settings
 from transactions import reject_invisible
-
-sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
-import setup_ledger  # noqa: E402
+import setup_ledger
 
 FIRST_RUN_KINDS = tuple(kind for kind in setup_ledger.KINDS if kind != "points")
 STATEMENT_KINDS = ("bank", "card")
 
 
-def is_fresh(root, documents=None):
+def is_fresh(root, documents):
     """Setup is open until the ledger holds an entry or a filed statement."""
-    documents = load(root) if documents is None else documents
     return not entries(documents) and not documents[root / "data/card-statements.json"]
 
 
-def require_fresh(root, documents=None):
+def require_fresh(root, documents):
     if not is_fresh(root, documents):
         raise ValueError(
             "This ledger already has entries, so setup is finished. Change settings in Settings."

@@ -122,7 +122,7 @@ class AgentInputTests(Fixture):
 
 
 class LookupTests(Fixture):
-    def exchange(self, *extra):
+    def exchange(self):
         messages = [
             dict(
                 jsonrpc="2.0",
@@ -176,7 +176,6 @@ class LookupTests(Fixture):
                 str(self.ledger),
                 "--old-ledger",
                 str(self.old),
-                *extra,
             ],
             input="\n".join(json.dumps(x) for x in messages) + "\n",
             text=True,
@@ -188,7 +187,7 @@ class LookupTests(Fixture):
             r["id"]: r["result"] for r in map(json.loads, process.stdout.splitlines())
         }
 
-    def test_mcp_exchange_all_history_and_cutoff_exclude(self):
+    def test_mcp_exchange_all_history(self):
         from store import dump
 
         entries = [
@@ -215,7 +214,3 @@ class LookupTests(Fixture):
             dict(account="Assets:Cash", kind="cash", currency="INR"), decoded(result[6])
         )
         self.assertTrue(result[7]["isError"])
-        result = self.exchange(
-            "--cutoff", "2026-10-29", "--exclude", "0000000000000002"
-        )
-        self.assertEqual([e["date"] for e in decoded(result[3])], ["2026-10-28"])

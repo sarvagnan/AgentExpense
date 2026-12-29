@@ -278,12 +278,6 @@ class DraftTimeTests(Fixture):
             handover = client.post(f"/api/drafts/{identity}/statements")
             self.assertEqual(handover.status_code, 201, handover.text)
             self.assertEqual({k: handover.json()[k] for k in context}, context)
-            fallback = dict(
-                session, statement_task=True, saved_at=session["created_at"], files=[]
-            )
-            prompt, _ = prompt_for(self.settings, fallback, self.base, self.base)
-            self.assertNotIn("Saved:", prompt)
-            self.assertIn("Keep each movement’s date", prompt)
 
 
 class AliasRequests(Fixture):

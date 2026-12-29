@@ -17,9 +17,8 @@ def kill(process):
         process.kill()
 
 
-def communicate(process, task, *, data=None, legacy=None):
-    # The watchdog makes even a blocked communicate interruptible. It never changes
-    # the established runner's injectable timeout boundary.
+def communicate(process, task, *, data=None):
+    # The watchdog makes even a blocked communicate interruptible.
     done = threading.Event()
 
     def watch():
@@ -48,10 +47,7 @@ def communicate(process, task, *, data=None, legacy=None):
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
     try:
-        if legacy:
-            output = legacy(process, task.remaining(), data)
-        else:
-            output = process.communicate(input=data, timeout=task.remaining())
+        output = process.communicate(input=data, timeout=task.remaining())
         if reader:
             reader.join(timeout=task.remaining())
             if errors:

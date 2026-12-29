@@ -54,7 +54,7 @@ class IdleStatements(unittest.TestCase):
             self.worker.clock = lambda: 10
             self.assertEqual(self.worker.idle_delay(40), 30)
             self.assertFalse(self.worker.line_ahead(dict(id="later", queued_at="z")))
-        with patch.object(self.sessions, "cached_fingerprint", return_value="changed"):
+        with patch("statements.fingerprint", return_value="changed"):
             self.assertTrue(self.sessions.needs_replan(self.sessions.all()[0]))
         with patch.object(self.sessions, "replan_pending") as replan:
             self.sessions.recover_work()

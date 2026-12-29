@@ -20,6 +20,17 @@ NUMBER_LOCALES = json.loads(
 )
 
 
+SUMMARY_FIELDS = (
+    "periodStart",
+    "periodEnd",
+    "currency",
+    "openingBalance",
+    "closingBalance",
+    "debits",
+    "credits",
+)
+
+
 def obj(properties):
     return dict(
         type="object",
@@ -94,6 +105,17 @@ def column_name(index):
 
 def cell_address(sheet, row, column):
     return f"{sheet}!{column_name(column)}{row}"
+
+
+CELL_POSITION = re.compile(r"([A-Z]+)([1-9]\d*)")
+PDF_ADDRESS = re.compile(r"p(\d+):l(\d+)")
+
+
+def cell_position(address):
+    sheet, delimiter, position = address.rpartition("!")
+    if delimiter and (match := CELL_POSITION.fullmatch(position)):
+        return sheet, match[1], int(match[2])
+    return None
 
 
 def extract(
@@ -198,8 +220,6 @@ def extract(
             raise ValueError(
                 "Statement sheet names must not contain control characters"
             )
-        if len(table) > 20000:
-            raise ValueError("Statement exceeds the 20000-row reading limit")
         for row, cells in enumerate(table, 1):
             for column, value in enumerate(cells, 1):
                 if value is not None and str(value).strip():
@@ -243,17 +263,12 @@ def prompt(source, account, locale):
         "Copy each description and reference from its cited cell or complete printed phrase. "
         "Include any printed running balance, which is required for bank movements."
     )
-    evidence = (
-        json.dumps(source["units"], ensure_ascii=False)
-        if source["units"]
-        else "No addressable text was extracted."
-    )
     return (
         instructions
         + "\n\n# Reading context\n"
         + json.dumps(context, ensure_ascii=False)
         + "\n\n# Addressed source\n"
-        + evidence
+        + json.dumps(source["units"], ensure_ascii=False)
     )
 
 
@@ -359,18 +374,13 @@ def verify(answer, source, account, locale="en", *, currency_check=True):
     units, options, used = source["units"], number_options(account, locale), set()
     column_cells, column_contexts = {}, {}
     for address, raw in units.items():
-        if "!" in address:
-            sheet, pos = address.rsplit("!", 1)
-            match = re.fullmatch(r"([A-Z]+)([1-9]\d*)", pos)
-            if match:
-                column_cells.setdefault((sheet, match[1]), []).append(
-                    (int(match[2]), raw, address)
-                )
+        if position := cell_position(address):
+            sheet, column, row = position
+            column_cells.setdefault((sheet, column), []).append((row, raw, address))
 
-    def direction_context(address):
-        sheet, pos = address.rsplit("!", 1)
-        match = re.fullmatch(r"([A-Z]+)([1-9]\d*)", pos)
-        key = (sheet, match[1])
+    def direction_context(position):
+        sheet, column, address_row = position
+        key = (sheet, column)
         if key not in column_contexts:
             contexts = []
             for row, raw, source_address in sorted(column_cells.get(key, [])):
@@ -390,7 +400,7 @@ def verify(answer, source, account, locale="en", *, currency_check=True):
                     )
             column_contexts[key] = ([r for r, _, _ in contexts], contexts)
         positions, contexts = column_contexts[key]
-        index = bisect_left(positions, int(match[2])) - 1
+        index = bisect_left(positions, address_row) - 1
         return (contexts[index][1], contexts[index][2]) if index >= 0 else (None, None)
 
     if not options.get("date_format"):
@@ -411,15 +421,7 @@ def verify(answer, source, account, locale="en", *, currency_check=True):
         for fact in row.values()
         if fact is not None
     }
-    for name in (
-        "periodStart",
-        "periodEnd",
-        "currency",
-        "openingBalance",
-        "closingBalance",
-        "debits",
-        "credits",
-    ):
+    for name in SUMMARY_FIELDS:
         if answer[name] and answer[name]["source"] in row_sources:
             raise ValueError(
                 "Printed summary citation for "
@@ -447,7 +449,7 @@ def verify(answer, source, account, locale="en", *, currency_check=True):
         raw = units[address]
         if isinstance(raw, str) and raw.startswith("="):
             raise ValueError("Formula source cannot supply " + name + " at " + address)
-        pdf = bool(re.fullmatch(r"p\d+:l\d+", address))
+        pdf = bool(PDF_ADDRESS.fullmatch(address))
         valid = False
         if kind == "number":
             if re.fullmatch(r"-?(0|[1-9]\d*)(\.\d+)?", value):
@@ -488,15 +490,7 @@ def verify(answer, source, account, locale="en", *, currency_check=True):
         declaredChecks=["printed_totals"],
         valueSources={},
     )
-    for name in (
-        "periodStart",
-        "periodEnd",
-        "currency",
-        "openingBalance",
-        "closingBalance",
-        "debits",
-        "credits",
-    ):
+    for name in SUMMARY_FIELDS:
         statement[name] = field(
             answer,
             name,
@@ -534,68 +528,49 @@ def verify(answer, source, account, locale="en", *, currency_check=True):
         raw = units.get(address)
         direction_text = normalize(raw).casefold()
         value = direction["value"]
+        pdf = bool(PDF_ADDRESS.fullmatch(address))
         literal = value in ("Debit", "Credit") and (
             direction_text in (value.casefold(), value.casefold() + "s")
-            or bool(re.fullmatch(r"p\d+:l\d+", address))
+            or pdf
             and re.search(r"\b" + value.casefold() + r"\b", direction_text)
         )
         signed_numbers = (
-            [
-                n
-                for n in numbers(
-                    raw, options, bool(re.fullmatch(r"p\d+:l\d+", address))
-                )
-                if abs(n) == Decimal(row["amount"])
-            ]
+            [n for n in numbers(raw, options, pdf) if abs(n) == Decimal(row["amount"])]
             if address == item["amount"]["source"]
             else []
         )
         if len(set(signed_numbers)) > 1:
             signed_numbers = []
         header_direction, header_address = None, None
-        if signed_numbers and "!" in address:
-            header_direction, header_address = direction_context(address)
+        direction_cell = cell_position(address)
+        if signed_numbers and direction_cell:
+            header_direction, header_address = direction_context(direction_cell)
             if header_direction and signed_numbers[0] < 0:
                 raise ValueError(
                     "Negative amount in an unsigned direction column at " + address
                 )
+        debit_negative = options.get("sign", "debit-negative") == "debit-negative"
         signed_direction = (
-            (
-                "Debit"
-                if options.get("sign", "debit-negative") == "debit-negative"
-                else "Credit"
-            )
-            if signed_numbers and signed_numbers[0] < 0
-            else (
-                "Credit"
-                if options.get("sign", "debit-negative") == "debit-negative"
-                else "Debit"
-            )
+            "Debit"
+            if (bool(signed_numbers) and signed_numbers[0] < 0) == debit_negative
+            else "Credit"
         )
         if not literal and not (
             signed_numbers and value == (header_direction or signed_direction)
         ):
             raise ValueError("Source value mismatch for direction at " + address[:120])
         amount_address = item["amount"]["source"]
-        # A direction cell belongs to this movement's row; a debit/credit header
-        # instead belongs to the amount's column above the movement.
-        if literal and "!" in address:
-            sheet, pos = address.rsplit("!", 1)
-            amount_sheet, amount_pos = (
-                amount_address.rsplit("!", 1) if "!" in amount_address else ("", "")
-            )
-            same_row = (
-                re.search(r"\d+$", pos)[0] == re.search(r"\d+$", amount_pos)[0]
-                if amount_pos
-                else False
-            )
-            header = (
-                bool(amount_pos)
-                and re.sub(r"\d+$", "", pos) == re.sub(r"\d+$", "", amount_pos)
-                and int(re.search(r"\d+$", pos)[0])
-                < int(re.search(r"\d+$", amount_pos)[0])
-            )
-            if sheet != amount_sheet or not (same_row or header):
+        amount_cell = cell_position(amount_address)
+        # Direction cites the movement row or the heading above its amount.
+        if literal and direction_cell:
+            sheet, column, address_row = direction_cell
+            compatible = False
+            if amount_cell:
+                amount_sheet, amount_column, amount_row = amount_cell
+                same_row = address_row == amount_row
+                header = column == amount_column and address_row < amount_row
+                compatible = sheet == amount_sheet and (same_row or header)
+            if not compatible:
                 raise ValueError(
                     "Direction column differs from amount at " + amount_address
                 )
@@ -609,23 +584,19 @@ def verify(answer, source, account, locale="en", *, currency_check=True):
         )
         if header_direction:
             row["directionContext"] = header_address
-        if "!" in amount_address:
-            sheet, pos = amount_address.rsplit("!", 1)
-            row["citation"] = dict(
-                sheet=sheet, row=int(re.search(r"\d+$", pos).group())
-            )
+        if amount_cell:
+            sheet, _, address_row = amount_cell
+            row["citation"] = dict(sheet=sheet, row=address_row)
             # Values in one source row cannot be spliced into another movement.
             for name in ("date", "description", "balance", "reference"):
-                if item[name] and (
-                    item[name]["source"].rsplit("!", 1)[0] != sheet
-                    or re.search(r"\d+$", item[name]["source"]).group()
-                    != str(row["citation"]["row"])
-                ):
-                    raise ValueError(
-                        "Row values cite different source rows at " + amount_address
-                    )
+                if item[name]:
+                    cited = cell_position(item[name]["source"])
+                    if not cited or (cited[0], cited[2]) != (sheet, address_row):
+                        raise ValueError(
+                            "Row values cite different source rows at " + amount_address
+                        )
         else:
-            match = re.fullmatch(r"p(\d+):l(\d+)", amount_address)
+            match = PDF_ADDRESS.fullmatch(amount_address)
             row["page"] = int(match[1])
             row["citation"] = dict(page=int(match[1]), line=int(match[2]))
         if account["kind"] == "bank" and row["balance"] is None:
@@ -676,13 +647,13 @@ def learn_mapping(answer, source, statement, account, locale):
     rows = statement["rows"]
 
     def position(address):
-        if not address.startswith(sheet + "!"):
+        cell = cell_position(address)
+        if not cell or cell[0] != sheet:
             raise ValueError()
-        match = re.fullmatch(r"([A-Z]+)([1-9]\d*)", address[len(sheet) + 1 :])
         column = 0
-        for char in match[1]:
+        for char in cell[1]:
             column = column * 26 + ord(char) - 64
-        return int(match[2]), column
+        return cell[2], column
 
     try:
         source_rows = [r["citation"]["row"] for r in rows]
@@ -694,16 +665,7 @@ def learn_mapping(answer, source, statement, account, locale):
         if source_rows != list(range(first, len(table) + 1)):
             return None
         if any(
-            position(answer[name]["source"])[0] >= first - 1
-            for name in (
-                "periodStart",
-                "periodEnd",
-                "currency",
-                "openingBalance",
-                "closingBalance",
-                "debits",
-                "credits",
-            )
+            position(answer[name]["source"])[0] >= first - 1 for name in SUMMARY_FIELDS
         ):
             return None
         columns = {}
@@ -752,18 +714,7 @@ def learn_mapping(answer, source, statement, account, locale):
             {k: r.get(k) for k in keys} for r in rows
         ]:
             return None
-        if any(
-            replay[k] != statement[k]
-            for k in (
-                "periodStart",
-                "periodEnd",
-                "currency",
-                "openingBalance",
-                "closingBalance",
-                "debits",
-                "credits",
-            )
-        ):
+        if any(replay[k] != statement[k] for k in SUMMARY_FIELDS):
             return None
         mapping = dict(
             reader="generic-csv" if source["format"] == ".csv" else "generic-sheet",

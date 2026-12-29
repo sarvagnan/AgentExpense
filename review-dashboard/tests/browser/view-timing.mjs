@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { unpackDashboard } from "../../scripts/dashboard-wire.mjs";
 import { hold as holdShared } from "./held.mjs";
 
 function holdData(page, change = () => {}, previous) {
   return holdShared(page, previous ? "**/api/data/*/dashboard.json.gz" : "**/dashboard.json.gz", {
-    fetchHeaders: { "x-dashboard-wire": "1" },
     accept: (_body, response) =>
       !previous || !response.url().includes("/api/data/" + previous + "/"),
     transform: (body) => {
-      const data = JSON.parse(gunzipSync(body));
+      const data = unpackDashboard(JSON.parse(gunzipSync(body)));
       change(data);
       return gzipSync(JSON.stringify(data));
     },

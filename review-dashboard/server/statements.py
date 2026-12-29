@@ -391,10 +391,7 @@ class Statements:
             return sessions
 
     def needs_replan(self, session):
-        """A pending checklist made under an older matching rule or over an older ledger.
-
-        The ledger comparison uses a cached fingerprint keyed by file metadata; it only
-        decides whether to rebuild. Rebuilding and Apply compare the real fingerprint."""
+        """Whether the pending checklist predates the matching rules or ledger inputs."""
         if not (
             session["state"] in ("found", "review", "failed")
             and not session.get("discarded_until")
@@ -408,15 +405,12 @@ class Statements:
         if session["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
             return True
         try:
-            current = self.cached_fingerprint()
+            current = fingerprint(self.settings.ledger)
         except OSError:
             return False
         return current != session.get("fingerprint") and current != session.get(
             "replan_kept"
         )
-
-    def cached_fingerprint(self):
-        return fingerprint(self.settings.ledger)
 
     def replan_pending(self, session, *, blocking=True):
         """Rebuild a pending checklist from its stored rows against the current ledger.
@@ -902,13 +896,12 @@ class Statements:
             start_date=start_date,
             opening=opening,
         )
-        if statement.get("kind") == "bank":
-            statement.update(
-                previousBalance=statement["openingBalance"],
-                totalDue=statement["closingBalance"],
-                purchasesCharges=statement["debits"],
-                paymentsCredits=statement["credits"],
-            )
+        statement.update(
+            previousBalance=statement["openingBalance"],
+            totalDue=statement["closingBalance"],
+            purchasesCharges=statement["debits"],
+            paymentsCredits=statement["credits"],
+        )
         opening_entry = statement_opening(documents, self.ledger, statement)
         checklist = plan(documents, statement, self.ledger)
         session.update(
@@ -1005,19 +998,7 @@ class Statements:
                 return
             pause = getattr(self, "agent_pause", None)
             selected = (pause.select() or self.settings) if pause else self.settings
-            session["reading_run"] = dict(
-                start=now(),
-                end=None,
-                model=selected.model,
-                effort=selected.effort,
-                outcome=None,
-                question=None,
-                doubts=[],
-                error=None,
-                duration=None,
-                usage={},
-                lookups=[],
-            )
+            session["reading_run"] = agent.started_run(selected)
             self.put(session)
             try:
                 answer, record = agent.run(
@@ -1118,7 +1099,6 @@ class Statements:
                 accountAssigned=True,
             )
             session.update(
-                agent_requested=True,
                 agent_verified=True,
                 agent_answer=answer,
                 source_hash=sha256(path.read_bytes()).hexdigest(),
@@ -1155,11 +1135,7 @@ class Statements:
             text, extraction_error = None, str(exc)
         if not self.current_generation(session):
             return
-        if (
-            text is not None
-            and not recognised(text)
-            and not session.get("agent_requested")
-        ):
+        if text is not None and not recognised(text):
             return self.read_agent(session, cancel=cancel)
         documents = load(self.ledger)
         statements = documents[self.ledger / "data/card-statements.json"]
@@ -1232,8 +1208,6 @@ class Statements:
                 account=metadata,
                 previous=dict(balance=previous) if previous is not None else None,
             )
-            if not all(c["ok"] for c in tested):
-                raise ValueError("; ".join(c["text"] for c in tested if not c["ok"]))
         except ValueError as exc:
             if parsed:
                 problem = (
@@ -1256,13 +1230,6 @@ class Statements:
             )
             self.put(session)
             return
-        if "reader" not in statement:
-            statement.update(
-                reader="example-card-pdf",
-                readerName="Example card PDF",
-                readerPersonal=False,
-                declaredChecks=["printed_totals"],
-            )
         filed = next(
             (
                 s
@@ -1514,57 +1481,54 @@ class Statements:
         s = _ReplanSession(deepcopy(s))
         account = s["statement"]["account"]
         s["no_agent"] = True
-        try:
-            if s.get("agent_verified"):
-                import tempfile
-                from statement_reading import safe_source, extract, verify
+        if s.get("agent_verified"):
+            import tempfile
+            from statement_reading import safe_source, extract, verify
 
-                path = safe_source(
-                    self.settings.ledger,
-                    self.folder(s["id"]) / ("read" + s.get("file_suffix", ".pdf")),
+            path = safe_source(
+                self.settings.ledger,
+                self.folder(s["id"]) / ("read" + s.get("file_suffix", ".pdf")),
+            )
+
+            def current():
+                documents = load(self.ledger)
+                meta = documents[self.ledger / "data/accounts.json"]["accounts"][
+                    account
+                ]
+                locale = meta.get("locale") or read_manifest(self.ledger).get(
+                    "locale", "en"
                 )
+                return documents, meta, locale
 
-                def current():
-                    documents = load(self.ledger)
-                    meta = documents[self.ledger / "data/accounts.json"]["accounts"][
-                        account
-                    ]
-                    locale = meta.get("locale") or read_manifest(self.ledger).get(
-                        "locale", "en"
-                    )
-                    return documents, meta, locale
-
-                with (
-                    self.committed(),
-                    tempfile.TemporaryDirectory(
-                        dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-                        prefix="expense-statement-replan-",
-                    ) as temporary,
-                ):
-                    _, meta, locale = current()
-                    source = extract(
-                        path,
-                        Path(temporary),
-                        (meta.get("statement") or {}).get("options"),
-                        render_images=False,
-                    )
-                    statement = verify(s["agent_answer"], source, meta, locale)
-                statement.update(
-                    account=account,
-                    accountLabel=meta.get("label") or account.split(":")[-1],
-                    accountAssigned=True,
+            with (
+                self.committed(),
+                tempfile.TemporaryDirectory(
+                    dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
+                    prefix="expense-statement-replan-",
+                ) as temporary,
+            ):
+                _, meta, locale = current()
+                source = extract(
+                    path,
+                    Path(temporary),
+                    (meta.get("statement") or {}).get("options"),
+                    render_images=False,
                 )
-                with ledger_lock(self.settings.ledger), self.committed(fresh=True):
-                    documents, *latest = current()
-                    if latest != [meta, locale]:
-                        raise ValueError(
-                            "The statement account or locale changed during the reading. Read this file again before continuing."
-                        )
-                    self.finish_read(s, statement, account, documents, meta)
-            else:
-                self.read(s)
-        finally:
-            s.pop("no_agent", None)
+                statement = verify(s["agent_answer"], source, meta, locale)
+            statement.update(
+                account=account,
+                accountLabel=meta.get("label") or account.split(":")[-1],
+                accountAssigned=True,
+            )
+            with ledger_lock(self.settings.ledger), self.committed(fresh=True):
+                documents, *latest = current()
+                if latest != [meta, locale]:
+                    raise ValueError(
+                        "The statement account or locale changed during the reading. Read this file again before continuing."
+                    )
+                self.finish_read(s, statement, account, documents, meta)
+        else:
+            self.read(s)
         latest = self.get(s["id"], include_discarded=True)
         if latest.get("generation", 0) != s.get("generation", 0) or latest.get(
             "discarded_until"

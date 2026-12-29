@@ -726,7 +726,10 @@ class AgentIsolationTests(unittest.TestCase):
                     {"CODEX_HOME": "/parent-home", "EXPENSES_FAKE_CONFIG": str(config)},
                 ),
             ):
-                for draft in ({}, {"statement_task": True}):
+                for draft in (
+                    {},
+                    {"statement_reading": {"account": {}, "locale": "en-IN"}},
+                ):
                     with self.assertRaisesRegex(
                         AgentFailure, "The agent isn't signed in. Run: make agent-login"
                     ):

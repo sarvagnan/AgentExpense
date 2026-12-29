@@ -237,7 +237,7 @@ def operate(
     from draft_time import client_context, saved_local
     from rules_service import (
         AmountCheck,
-        bulk_candidates,
+        catch_up_candidates,
         bulk_key,
         digest,
         from_entry,
@@ -285,15 +285,7 @@ def operate(
     selected_ids = None
     changed_preview = "The proposed rules changed. Preview them again."
     if selected and action == "catch-up":
-        pairs = bulk_candidates(
-            action,
-            documents,
-            root,
-            actual,
-            facts["rules"],
-            facts["accounts"],
-            action_day,
-        )
+        pairs = catch_up_candidates(actual, facts["rules"], facts["accounts"])
         selected_ids = [old["id"] for old, new in pairs if bulk_key(old, new) in wanted]
         if len(selected_ids) != len(wanted):
             raise ValueError(changed_preview)

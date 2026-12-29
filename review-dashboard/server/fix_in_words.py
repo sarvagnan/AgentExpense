@@ -16,6 +16,7 @@ import shutil
 
 import agent
 import agent_timeouts
+from adapters.base import object_schema
 from audit import TEXT, reject_invisible
 from bookkeeping_policy import personal_rules
 from change_sets import LIMIT, planned, rows_by_id, with_category
@@ -34,21 +35,12 @@ FIELDS = ("date", "description", "category", "postings", "schedule", "add-note")
 FIELDS += ("remove-note",)
 
 
-def shape(**properties):
-    return dict(
-        type="object",
-        properties=properties,
-        required=list(properties),
-        additionalProperties=False,
-    )
-
-
 def optional(schema, description):
     return dict(anyOf=[schema, {"type": "null"}], description=description)
 
 
 TEXT_VALUE = {"type": "string"}
-SCHEMA = shape(
+SCHEMA = object_schema(
     status={"type": "string", "enum": ["changes", "question", "cannot"]},
     message=dict(
         type="string",
@@ -56,7 +48,7 @@ SCHEMA = shape(
     ),
     changes=dict(
         type="array",
-        items=shape(
+        items=object_schema(
             records=dict(
                 type="array",
                 items=TEXT_VALUE,
@@ -74,7 +66,7 @@ SCHEMA = shape(
             postings=optional(
                 dict(
                     type="array",
-                    items=shape(
+                    items=object_schema(
                         account=TEXT_VALUE,
                         amount=dict(
                             type="string",
@@ -82,7 +74,7 @@ SCHEMA = shape(
                         ),
                         commodity=TEXT_VALUE,
                         cost=optional(
-                            shape(amount=TEXT_VALUE, commodity=TEXT_VALUE),
+                            object_schema(amount=TEXT_VALUE, commodity=TEXT_VALUE),
                             "The posting's total price in another currency.",
                         ),
                     ),
@@ -90,7 +82,7 @@ SCHEMA = shape(
                 "Every posting, only when amounts, paying accounts or a split change.",
             ),
             schedule=optional(
-                shape(
+                object_schema(
                     every={"type": "string", "enum": ["month", "year"]},
                     interval={"type": "integer"},
                 ),
@@ -305,7 +297,7 @@ def lookups(settings, view):
     old = old_ledger_path(
         settings.ledger, fallback=settings.old_ledger, manifest_root=view
     )
-    store = LookupStore(view, old, resolve_history=False, records=True)
+    store = LookupStore(view, old, records=True)
     return replace(
         tools,
         command=(*tools.command, "--records"),
@@ -318,7 +310,7 @@ def prompt(settings, draft, view):
     from lookups import LookupStore
 
     task = draft["words"]
-    store = LookupStore(view, resolve_history=False, records=True)
+    store = LookupStore(view, records=True)
     rules = [
         dict(store.compact(rule), schedule=rule["schedule"], amount=rule["amount"])
         for rule in agent.guarded_json(view / "data/forecast.json")
@@ -420,21 +412,7 @@ def propose(worker, draft):
 
     while True:
         words["state"] = "working"
-        draft["runs"].append(
-            dict(
-                start=agent.now(),
-                end=None,
-                model=settings.model,
-                effort=settings.effort,
-                outcome=None,
-                question=None,
-                doubts=[],
-                error=None,
-                duration=None,
-                usage={},
-                lookups=[],
-            )
-        )
+        draft["runs"].append(agent.started_run(settings))
         put()
         try:
             answer, run = agent.run(

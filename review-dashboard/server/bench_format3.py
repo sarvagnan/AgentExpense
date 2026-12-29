@@ -1,4 +1,4 @@
-"""Time saves on a disposable SQLite ledger (the R0 cost budget).
+"""Time saves on a disposable SQLite ledger.
 
 Builds one from the asha fixture, or a generated large fictional ledger, in /tmp and
 times, through the real server and its worker: startup (recovery and validation), the

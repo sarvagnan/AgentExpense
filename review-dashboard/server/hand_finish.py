@@ -6,16 +6,15 @@ from proposal_consent import proposal_hash
 
 
 def prefill(settings, draft):
+    from answers import to_form
+
     proposal = (
         draft.get("hand_form")
         or draft.get("account_proposal")
         or draft.get("last_proposal")
         or draft.get("proposal")
-        or draft.get("currency_proposal")
     )
     if proposal and proposal.get("entry"):
-        from answers import to_form
-
         proposal = to_form(proposal, settings.ledger)
         proposal.update(status="ready", question=None)
         return proposal
@@ -29,7 +28,6 @@ def prefill(settings, draft):
         manifest = committed_inputs(root, ["ledger.json"])[1][root / "ledger.json"]
         currency = manifest["defaultCurrency"]
     amount = value("amount") or ""
-    from answers import to_form
 
     entry = {
         "date": value("date") or draft["client_time"][:10],
@@ -170,12 +168,7 @@ def edit_baseline(settings, draft):
     info = draft["correction"]
     if draft.get("ledger_fix"):
         if not draft.get("agent_proposal"):
-            # Migrate a kept pre-separation proposal without losing its snapshot.
-            old = draft.pop("cancel_snapshot", None)
-            if not old and draft["ledger_fix"].get("state") not in (
-                "ready",
-                "resolved",
-            ):
+            if draft["ledger_fix"].get("state") not in ("ready", "resolved"):
                 from corrections import wire_entry
 
                 reason = "Ledger check: " + draft["ledger_fix"]["title"]
@@ -188,7 +181,8 @@ def edit_baseline(settings, draft):
                     ),
                     files=[],
                 )
-            old = old or draft
+            else:
+                old = draft
             draft["agent_proposal"] = dict(
                 form=deepcopy(old.get("hand_form") or prefill(settings, draft)),
                 sources=deepcopy((old.get("correction") or info).get("sources", [])),

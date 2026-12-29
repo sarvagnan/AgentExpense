@@ -20,7 +20,7 @@ from review_decisions import (
 )
 from review_lookup import encode, review_schema_limit, validate_evidence
 from review_references import issue_references
-from rules_service import digest
+from rules_service import digest, review_proposals
 
 
 CARRY_SCHEMA = dict(
@@ -260,8 +260,6 @@ def carry_events(run_id, items, answer):
 
 
 def report_input(run_id, rows, root, revision):
-    from rules_service import review_proposals
-
     verdicts = [
         row
         for row in rows

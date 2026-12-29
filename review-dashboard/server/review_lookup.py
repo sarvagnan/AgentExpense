@@ -12,10 +12,7 @@ import re
 import secrets
 import time
 
-from settings import APPLICATION, UPLOAD_FILE_BYTES  # Install shared script paths.
-import sys
-
-sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
+from settings import UPLOAD_FILE_BYTES
 from audit import records, reject_invisible
 from store import entries, load_readonly
 import format3_review as archive
@@ -415,7 +412,7 @@ class ReviewLookup:
 
         if entry_id and entry_id not in self.source_entries | self.discovered:
             return {"status": "outside_grant"}
-        actual = {e["id"]: e for e in store.VISIBLE}
+        actual = {e["id"]: e for e in store.ALL}
         entry_id = entry_id or (
             next(iter(self.source_entries)) if len(self.source_entries) == 1 else None
         )
@@ -433,7 +430,7 @@ class ReviewLookup:
             and (not account or any(p["account"] == account for p in e["postings"]))
         ]
         ranked = store.search_entries(
-            " ".join(filter(None, [payee, account])), limit=None, candidates=candidates
+            " ".join(filter(None, [payee, account])), candidates=candidates
         )
         rows = self.audit_rows
         by_entry, outcomes, matches, evidence = entry_issues(rows), {}, [], {}
@@ -504,7 +501,7 @@ class ReviewLookup:
         if not self.lines:
             return None
         if not hasattr(self, "_period_report"):
-            selected = [e for e in store.VISIBLE if e["id"] in self.source_entries]
+            selected = [e for e in store.ALL if e["id"] in self.source_entries]
             days = [e["date"] for e in selected] + [
                 row["statement"]["periodEnd"]
                 for row in self.lines.values()
@@ -915,21 +912,22 @@ class ReviewLookup:
         ]
         return dict(recurring=recurring, statement_cutoffs=cutoffs)
 
+    def entry_context(self, item, entry_id):
+        return dict(
+            owner_decisions=self.owner_decisions(entry_id),
+            repayment_matches=self.repayment_matches(item),
+            **(
+                {"settled_reimbursement": settlement}
+                if (settlement := self.settlement(item))
+                else {}
+            ),
+            **self.balance_checks(item),
+            cycle=self.entry_cycle(item),
+        )
+
     def entry_context_text(self, raw, entry_id):
         item = json.loads(raw) if raw else None
-        return encode(
-            dict(
-                owner_decisions=self.owner_decisions(entry_id),
-                repayment_matches=self.repayment_matches(item),
-                **(
-                    {"settled_reimbursement": settlement}
-                    if (settlement := self.settlement(item))
-                    else {}
-                ),
-                **self.balance_checks(item),
-                cycle=self.entry_cycle(item),
-            )
-        )[1:-1]
+        return encode(self.entry_context(item, entry_id))[1:-1]
 
     def entry_reply(self, wire_id, entry_id, cursor=None):
         changes = self.entry_changes(entry_id)
@@ -1020,15 +1018,7 @@ class ReviewLookup:
                 }
                 if item
                 else {},
-                owner_decisions=self.owner_decisions(entry_id),
-                repayment_matches=self.repayment_matches(item),
-                **(
-                    {"settled_reimbursement": settlement}
-                    if (settlement := self.settlement(item))
-                    else {}
-                ),
-                **self.balance_checks(item),
-                cycle=self.entry_cycle(item),
+                **self.entry_context(item, entry_id),
             ),
             cursor,
         )
@@ -1273,9 +1263,7 @@ class ReviewLookup:
         visuals = {v["page"] for v in self.visuals.get(identity, [])}
         omitted = self.omitted.get(identity, {})
         try:
-            data = self.source(
-                source["path"], source.get("revision", self.grant.revision)
-            )
+            data = self.source(source["path"], source.get("revision"))
             if data is None:
                 return None
             if self.statement_export(source["path"]):
@@ -1346,7 +1334,7 @@ class ReviewLookup:
                 status="too_many_pages", label=label, page=page, pages=omitted["pages"]
             )
         try:
-            data = self.source(path, source.get("revision", self.grant.revision))
+            data = self.source(path, source.get("revision"))
             if data is None:
                 return {"status": "oversized", "label": label}
             result = dict(

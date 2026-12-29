@@ -23,7 +23,7 @@ class PromptTests(unittest.TestCase):
                     self.assertNotRegex(
                         prompt, r"(?m)^(#+) .+\n\n*(?:\1 |\[\]$|\{\}$|\Z)"
                     )
-                    if name in ("receipt", "statement", "cited-statement"):
+                    if name in ("receipt", "cited-statement"):
                         continue
                     self.assertNotRegex(
                         prompt,
@@ -54,7 +54,7 @@ class PromptTests(unittest.TestCase):
     def test_conditional_context(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, settings, draft, folder, work in cases(Path(tmp)):
-                if name in ("receipt", "statement", "cited-statement", "ledger-fix"):
+                if name in ("receipt", "cited-statement", "ledger-fix"):
                     continue
                 with self.subTest(name=name):
                     prompt, _ = prompt_for(settings, draft, folder, work)

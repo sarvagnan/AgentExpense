@@ -66,14 +66,7 @@ def get_adapter(settings):
 
             raise DiagnosticUnavailable(str(exc)) from None
     elif settings.custom_adapter:
-        module_path = settings.custom_adapter
-        path = (
-            settings.ledger / module_path.removeprefix("ledger:")
-            if module_path.startswith("ledger:")
-            else Path(module_path).expanduser()
-        )
-        if not path.is_absolute():
-            path = settings.application / path
+        path = Path(settings.custom_adapter)
         spec = importlib.util.spec_from_file_location(
             "expense_custom_adapter_" + hashlib.sha256(str(path).encode()).hexdigest(),
             path,

@@ -5,6 +5,7 @@ import json
 from threading import Lock
 
 import ledger_lock
+from format3_store import revision as revision_signature
 from route_timing import cache_lookup
 from store import load, read_json
 
@@ -17,12 +18,6 @@ def typing_stamp(root, documents=None):
         _, documents, *_ = committed_inputs(root, paths=TYPING_PATHS)
     used = [documents[root / path] for path in TYPING_PATHS]
     return sha256(json.dumps(used, sort_keys=True).encode()).hexdigest()
-
-
-def revision_signature(root):
-    from format3_store import revision
-
-    return revision(root)
 
 
 def committed_inputs(root, paths=None, audit=False, entry_origins=False, cutover=False):
@@ -85,13 +80,6 @@ class ReadCache:
             pass
         return None
 
-    def get(
-        self, build, *, key=None, usable=lambda value: True, blocking=True, locked=False
-    ):
-        return self.snapshot(
-            build, key=key, usable=usable, blocking=blocking, locked=locked
-        )[2]
-
     def committed(self, build, *, key=None, usable=lambda _: True, **inputs):
         def pin():
             captured = committed_inputs(self.root, **inputs)
@@ -105,26 +93,13 @@ class ReadCache:
         self,
         build,
         *,
+        pin,
         key=None,
         usable=lambda value: True,
         blocking=True,
-        pin=None,
-        locked=False,
     ):
         if latest := self.hit(key, usable):
             cache_lookup(True)
-            return latest
-        if locked:
-            # A cold request may already be waiting for its exclusive lock in
-            # rebuild. The caller's shared lease pins these inputs independently.
-            cache_lookup(False)
-            if pin is None:
-                stamp, result = self.signature(self.root), build()
-            else:
-                stamp, inputs = pin()
-                result = build(inputs)
-            latest = key, stamp, result
-            self.latest = latest
             return latest
         try:
             if not blocking and not self.rebuild.acquire(blocking=False):
@@ -143,17 +118,10 @@ class ReadCache:
                 cache_lookup(True)
                 return latest
             cache_lookup(False)
-            if pin is None:
-                with ledger_lock.ledger_lock(self.root, blocking=blocking):
-                    stamp = self.signature(self.root)
-                    result = build()
-                    self.latest = key, stamp, result
-            else:
-                # The caller captures the inputs and their stamp together so
-                # expensive projection work can run after releasing the lease.
-                stamp, inputs = pin()
-                result = build(inputs)
-                self.latest = key, stamp, result
+            # Pin the inputs and stamp together before the projection runs.
+            stamp, inputs = pin()
+            result = build(inputs)
+            self.latest = key, stamp, result
             return key, stamp, result
         finally:
             self.rebuild.release()

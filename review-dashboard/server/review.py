@@ -1032,18 +1032,14 @@ def apply(settings, body, *, clock=None):
         expected = deepcopy(body.get("versions", {}))
         if not isinstance(expected, dict):
             raise ValueError("Reload Review before applying this decision")
-        preview = (
-            import_preview(
+        if action == "import":
+            preview = import_preview(
                 root,
                 body.get("payload"),
                 clock=clock,
                 documents=documents,
                 lines=lines,
             )
-            if action == "import"
-            else None
-        )
-        if action == "import" and preview is not None:
             target_ids = [item["entry_id"] for item in preview["decisions"]]
         elif action in PENDING_ACTIONS:
             raw_selected = body.get("entry_ids")
@@ -1551,7 +1547,6 @@ def apply(settings, body, *, clock=None):
             )
             if recurring_changes:
                 record["rule_changes"] = recurring_changes
-        touched = dict(touched)
         for change in changes:
             touched[change["entry_id"]] = record["id"]
             if change.get("other_id"):
@@ -1665,12 +1660,8 @@ def merge_history(identities, lines, root):
     return imported, additions
 
 
-def merge_order(first, second, lines, root=None, *, documents=None):
-    bank_members = (
-        statement_members(load(root) if documents is None else documents, root)
-        if root
-        else set()
-    )
+def merge_order(first, second, lines, root, *, documents):
+    bank_members = statement_members(documents, root)
     first_member, second_member = (
         bool((first["statement"] or {}).get("end")) or first["id"] in bank_members,
         bool((second["statement"] or {}).get("end")) or second["id"] in bank_members,
