@@ -191,14 +191,14 @@ runs as the systemd user unit that `local.json` names:
 
 - **Check for updates** runs `scripts/update.py --check`: the prerequisites, the checkout
   and the ledger are checked, the tags are fetched, and the page shows the changelog.
-- **Update to …** installs the release that the last check offered, and no other. It runs
+- **Update to …** installs the newest release that this check or the daily one found, and no other. It runs
   `scripts/update.py --yes --to …` in a transient unit, `<service>-update.service`,
   because stopping the server's own unit would stop the update with it.
 - **Restart server** restarts the unit.
 
 Only someone who may change the ledger can start these ([deployment](deploy/README.md)).
 The updater records each step and its result in `update-run.json` in the server's state
-directory; the page reads it until the server is back. For the full output, run
+directory; the page reads it until the server is back. A result from before `make update` changed the version is not shown. For the full output, run
 `journalctl --user -u expense-dashboard-update.service`.
 
 If the server does not come back, use the terminal: see [Going back by hand](#going-back-by-hand).
@@ -215,7 +215,8 @@ turns it on:
 
 When on, the server lists the remote's tags with `git ls-remote` at most once a day
 (the time is kept in its state directory, so restarts don't add checks) and sends
-nothing else. Settings then shows the newer version and the `make update` command.
+nothing else. Settings then says that you are on the latest version, or offers the newer
+one with **Update to …**, or with the `make update` command where the page can't update.
 Opening Settings never contacts the remote. Without the notice, only **Check for updates**
 does. `"pre": true` includes pre-releases, for an installation that tests them.
 

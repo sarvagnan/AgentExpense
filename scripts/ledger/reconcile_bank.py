@@ -80,18 +80,12 @@ class _History:
     def by_amount(self):
         groups = defaultdict(list)
         for entry in self.available:
-            try:
-                amount = card_amount(entry, self.account)
-            except ValueError:
-                # Multiple account postings may be ineligible. Let row_candidates
-                # validate them only after the original membership/currency checks.
-                return None
-            groups[amount].append(entry)
+            groups[card_amount(entry, self.account)].append(entry)
         return groups
 
     def candidates(self, row):
         # A foreign match can have a different recorded amount.
-        if row.get("foreignAmount") or self.by_amount is None:
+        if row.get("foreignAmount"):
             return self.available
         return self.by_amount.get(signed(row), ())
 

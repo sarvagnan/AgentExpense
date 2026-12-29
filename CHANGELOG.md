@@ -12,6 +12,11 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- An entry with several payments on the same card or bank account no longer stops the whole statement. The payments are added up, so orders saved together can match the single charge the bank made.
+- **Settings › Installation & updates** says that you are on the latest version, or offers the newer one. It no longer shows the result of an old update after `make update` in a terminal, and it can install a release that the daily check found.
+
 ## [0.4.6] - 2026-12-30
 
 ### Fixed

@@ -459,23 +459,16 @@ impl State {
             )));
         }
         if self.bank() {
-            let mut postings = rows(&entry["postings"])
-                .iter()
-                .filter(|p| p["account"] == self.account);
-            let posting = postings.next();
-            if postings.next().is_some() {
-                return Err(Refusal::new(
-                    "statement_posting",
-                    format!(
-                        "{}: reconciliation needs exactly one card posting",
-                        entry["id"].as_str().unwrap_or_default()
-                    ),
-                ));
+            // Orders saved together can share one charge.
+            let mut paid = None;
+            for posting in rows(&entry["postings"]) {
+                if posting["account"] == self.account {
+                    let amount = decimal(string(&posting["amount"]))?;
+                    paid = Some(paid.unwrap_or_else(Decimal::default).add(&amount));
+                }
             }
-            if posting.is_none_or(|p| {
-                !decimal(string(&p["amount"]))
-                    .is_ok_and(|a| row.signed().is_ok_and(|b| a.equals(&b)))
-            }) {
+            let billed = row.signed()?;
+            if paid.is_none_or(|total: Decimal| !total.equals(&billed)) {
                 return Err(Refusal::new(
                     "statement_amount",
                     "Matched account amount changed since review",

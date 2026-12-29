@@ -1741,14 +1741,16 @@ def create_app(
     def update_status(request: Request):
         # Reading never contacts the remote. The worker's daily check does when it is on,
         # and so does a check that the owner starts.
+        notice = update_notice.status()
         return conditional_json(
-            request, {**update_notice.status(), **maintenance.status()}
+            request, {**notice, **maintenance.status(notice.get("latest"))}
         )
 
     @app.post("/api/update", status_code=202)
     def update_request(body: dict):
         with value_error_response(409):
-            return {**update_notice.status(), **maintenance.request(body)}
+            notice = update_notice.status()
+            return {**notice, **maintenance.request(body, notice.get("latest"))}
 
     @app.get("/api/full-check")
     def full_check_status(request: Request):

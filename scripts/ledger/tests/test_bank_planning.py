@@ -218,16 +218,20 @@ class BankPlanningTests(unittest.TestCase):
                     reconcile_bank.bank_plan(docs, statement, root, **options), expected
                 )
 
-    def test_eligible_multi_posting_refusal_matches_full_scan(self):
-        docs, statement, root, options = mixed_history(4)
-        statement["rows"].append(row("retry", 26, reference="held"))
-        with self.assertRaisesRegex(ValueError, "exactly one card posting") as expected:
-            bank_plan_reference.bank_plan(docs, statement, root, **options)
-        with self.assertRaises(ValueError) as actual:
-            reconcile_bank.bank_plan(docs, statement, root, **options)
-        self.assertEqual(actual.exception.args, expected.exception.args)
+    def test_several_payments_in_one_entry_match_one_charge(self):
+        shared = payment(1)
+        shared["postings"][1:] = [posting(BANK, "-4"), posting(BANK, "-6")]
+        charge, part = row("whole"), row("part", amount="6.00")
+        (whole, other) = plan([shared], [charge, part])["items"]
+        self.assertEqual([c["entryId"] for c in whole["candidates"]], [shared["id"]])
+        self.assertEqual(other["candidates"], [])
+        # A billed amount could not be shared out between the two payments.
+        shared["original-amount"] = dict(amount="5.00", commodity="USD")
+        foreign = dict(foreignAmount="5.00", foreignCurrency="USD")
+        (item,) = plan([shared], [row("billed", amount="11.00", **foreign)])["items"]
+        self.assertEqual(item["candidates"], [])
 
-    def test_multiple_account_postings_are_checked_only_when_eligible(self):
+    def test_several_payments_keep_a_fixed_decision(self):
         split = payment(1, references={"reference": "paid"})
         split["postings"][1:] = [posting(BANK, "-4"), posting(BANK, "-6")]
         members = [{**row("filed"), "entry-id": split["id"]}]
@@ -239,8 +243,6 @@ class BankPlanningTests(unittest.TestCase):
             decision=dict(action="match", entry_id=split["id"]),
         )
         ordinary = row("new", 3)
-        # A reference on a fixed decision does not make the split eligible for
-        # the other row. If that row itself carries the reference, it must fail.
         result = plan(
             [split, payment(2, 3)],
             [fixed, ordinary],
@@ -249,13 +251,6 @@ class BankPlanningTests(unittest.TestCase):
             reserved=[split["id"]],
         )
         self.assertEqual(result["items"][1]["rule"], "exact")
-        with self.assertRaisesRegex(ValueError, "exactly one card posting"):
-            plan(
-                [split],
-                [dict(ordinary, reference="paid")],
-                members,
-                reserved=[split["id"]],
-            )
 
     def test_prior_day_excludes_same_day_and_ambiguous_history(self):
         name = "Straße_商店"

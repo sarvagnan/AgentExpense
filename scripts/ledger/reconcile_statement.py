@@ -191,14 +191,13 @@ def filed_details(root, documents, summary):
 
 
 def card_amount(entry: dict, account: str) -> Decimal | None:
-    postings = [p for p in entry["postings"] if p["account"] == account]
-    if not postings:
-        return None
-    if len(postings) != 1:
-        raise ValueError(
-            f"{entry['id']}: reconciliation needs exactly one card posting"
-        )
-    return Decimal(postings[0]["amount"])
+    """The entry's total on the account: orders saved together can share one charge."""
+    amounts = card_payments(entry, account)
+    return sum(amounts, Decimal(0)) if amounts else None
+
+
+def card_payments(entry: dict, account: str) -> list[Decimal]:
+    return [Decimal(p["amount"]) for p in entry["postings"] if p["account"] == account]
 
 
 def foreign(entry, currency):
@@ -316,6 +315,8 @@ def row_candidates(row, available, account, currency):
         if recorded != amount:
             if not row.get("foreignAmount") or (recorded < 0) != (amount < 0):
                 continue
+            if len(card_payments(entry, account)) != 1:
+                continue  # A billed amount can replace only a single payment.
             original = foreign(entry, currency)
             if (
                 not original
