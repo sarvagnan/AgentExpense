@@ -272,9 +272,12 @@ up the release's commit SHA or archive digest and change both together.
 - **Python and uv upgrades** (`python-upgrade.yml`), weekly and by hand: verifies the
   newest stable uv archive against its GitHub release digest, then uses uv to select
   the newest stable CPython. When either pin moves, the job syncs the server lock,
-  reports package version changes and source builds, and runs the offline ledger,
-  migration and server suites. A passing run opens one pull request for the pins
-  that moved. Merge it for a minor release with numbered Upgrade notes to run
+  reports package version changes and source builds, builds the Rust core, and runs
+  the offline ledger, migration and server suites. A passing run opens one pull
+  request for the pins that moved. This needs **Settings › Actions › General › Allow
+  GitHub Actions to create and approve pull requests** in the repository. GitHub does
+  not start CI for a pull request that a workflow opens; close and reopen it to run
+  the checks. Merge it for a minor release with numbered Upgrade notes to run
   `make install`, then `make doctor`.
 - **Release** (`release.yml`), on a `v*` tag: see step 8 above.
 
