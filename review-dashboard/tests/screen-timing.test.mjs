@@ -510,6 +510,43 @@ test("Leaving the hand form before its claim arrives gives the late claim back",
   }
 });
 
+test("Back to Queue before a correction's claim arrives waits for it and releases with its token", async () => {
+  const g = handHarness(true);
+  try {
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    assert.deepEqual(
+      g.calls.map((c) => c[0]),
+      ["claim"],
+    );
+    g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
+    await g.h.settle();
+    assert.deepEqual(g.calls.at(-1), ["release", "d".repeat(32), "token", "2026-11-02"]);
+    g.holds.release[0].resolve({});
+    await g.h.settle();
+    assert.equal(g.done, 1);
+  } finally {
+    g.h.close();
+  }
+});
+
+test("Back to Queue leaves a correction that another page is finishing", async () => {
+  const g = handHarness(true);
+  try {
+    g.holds.claim[0].reject(new Error("Another page is finishing this item"));
+    await g.h.settle();
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    assert.deepEqual(
+      g.calls.map((c) => c[0]),
+      ["claim"],
+    );
+    assert.equal(g.done, 1);
+  } finally {
+    g.h.close();
+  }
+});
+
 test("The hand form autosaves 500ms after a change and serializes a held save behind newer edits", async () => {
   const g = handHarness();
   try {

@@ -343,7 +343,8 @@ export default function HandFinish({
     generation.current = claimToken;
     liveEditors.set(key, claimToken);
     sessionStorage.setItem(key, claimToken);
-    void api
+    // Back waits on this chain, so it releases with the token.
+    chain.current = api
       .claim(draft.id, claimToken, previousToken)
       .then((result) => {
         // Left before the claim arrived: cleanup had no token to release, so give it back now.
@@ -621,9 +622,11 @@ export default function HandFinish({
     setBusy(true);
     try {
       await persist(true);
-      await api.release(draft.id, token.current, latest.current || undefined);
-      saved.current = true;
-      clearClaim();
+      if (token.current) {
+        await api.release(draft.id, token.current, latest.current || undefined);
+        saved.current = true;
+        clearClaim();
+      }
       if (active.current) await onDone();
     } catch (e) {
       departing.current = false;
