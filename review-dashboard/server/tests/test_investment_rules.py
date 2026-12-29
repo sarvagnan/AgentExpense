@@ -113,6 +113,13 @@ class InvestmentRules(Fixture):
                 )
         return sessions, s["id"]
 
+    def apply_statement(self, sessions, identity):
+        sessions.queue_apply(identity)
+        sessions.work(threading.Event())
+        s = sessions.get(identity)
+        self.assertEqual(s["state"], "applied", s.get("error"))
+        return s
+
     def assert_statement_pays_bill(self, day):
         r = self.seed(varying=True)
         r.update(date="2026-11-01")
@@ -130,10 +137,7 @@ class InvestmentRules(Fixture):
             dict(action="bill-saved", rule_id=r["id"], bill=bill),
         )
         sessions, identity = self.bank_statement([(day, "SIP contribution", "5000.00")])
-        sessions.queue_apply(identity)
-        sessions.work(threading.Event())
-        s = sessions.get(identity)
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        s = self.apply_statement(sessions, identity)
         payment = next(
             e for e in entries(self.load()) if e["description"] == "SIP contribution"
         )
@@ -192,10 +196,7 @@ class InvestmentRules(Fixture):
                 (item["needs_user"], item["entry_id"]),
                 (False, by_date[item["row"]["date"]]),
             )
-        sessions.queue_apply(identity)
-        sessions.work(threading.Event())
-        s = sessions.get(identity)
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        s = self.apply_statement(sessions, identity)
         self.assertEqual(
             (s["result"]["changed"], s["result"]["added"]), (len(existing), 0)
         )
@@ -225,10 +226,7 @@ class InvestmentRules(Fixture):
             end="2026-10-31",
             opening="-5000.00",
         )
-        sessions.queue_apply(identity)
-        sessions.work(threading.Event())
-        s = sessions.get(identity)
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        self.apply_statement(sessions, identity)
         self.assertEqual(self.stored("data/forecast.json"), [])
         self.assertTrue(all(e["rule"] is None for e in entries(self.load())))
 
@@ -248,10 +246,7 @@ class InvestmentRules(Fixture):
                 ("2026-11-15", "SIP contribution", "6000.00"),
             ]
         )
-        sessions.queue_apply(identity)
-        sessions.work(threading.Event())
-        s = sessions.get(identity)
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        self.apply_statement(sessions, identity)
         self.assertEqual(self.stored("data/forecast.json"), [r, other])
         self.assertTrue(all(e["rule"] is None for e in entries(self.load())))
 
@@ -266,10 +261,7 @@ class InvestmentRules(Fixture):
         sessions, identity = self.bank_statement(
             [("2026-10-15", "SIP contribution", "6000.00")]
         )
-        sessions.queue_apply(identity)
-        sessions.work(threading.Event())
-        s = sessions.get(identity)
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        self.apply_statement(sessions, identity)
         self.assertEqual(self.stored("data/forecast.json"), [r])
         self.assertTrue(all(e["rule"] is None for e in entries(self.load())))
 
@@ -287,10 +279,7 @@ class InvestmentRules(Fixture):
                 ("2026-11-15", "SIP contribution", "5500.00"),
             ]
         )
-        sessions.queue_apply(identity)
-        sessions.work(threading.Event())
-        s = sessions.get(identity)
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        self.apply_statement(sessions, identity)
         payments = [e for e in entries(self.load()) if e["rule"]]
         self.assertEqual(
             [e["rule"] for e in payments],
@@ -453,60 +442,21 @@ class InvestmentRules(Fixture):
         )
 
     def test_early_statement_row_links_and_advances_in_same_audited_commit(self):
-        from statements import Statements
-
         r = self.seed()
-        docs = self.load()
-        a = docs[self.ledger / "data/accounts.json"]
         r["date"] = r["schedule"]["from"] = "2026-11-02"
         dump(self.ledger / "data/forecast.json", [r])
-        a["accounts"][PAYER]["statement"] = dict(
-            reader="generic-csv",
-            identifier=None,
-            options=dict(
-                currency="INR",
-                date_format="%Y-%m-%d",
-                period={"start": "2026-10-01", "end": "2026-10-31"},
-                opening_balance="10000.00",
-                closing_balance="5000.00",
-                debits="5000.00",
-                credits="0.00",
-                columns={
-                    "date": "Date",
-                    "description": "Description",
-                    "amount": "Amount",
-                    "balance": "Balance",
-                },
-            ),
+        sessions, identity = self.bank_statement(
+            [("2026-10-27", "SIP contribution", "5000.00")],
+            end="2026-10-31",
+            opening="10000.00",
         )
-        dump(self.ledger / "data/accounts.json", a)
-        self.checkpoint("Fictional statement reader")
-        sessions = Statements(self.settings)
-        s = sessions.create(
-            b"Date,Description,Amount,Balance\n2026-10-27,SIP contribution,-5000.00,5000.00\n",
-            "Contribution.csv",
-        )
-        s["assigned_account"] = PAYER
-        sessions.put(s)
-        sessions.read(s)
-        s = sessions.get(s["id"])
-        self.assertIn(s["state"], ("found", "review"), s.get("error"))
-        for item in s["plan"]["items"]:
-            sessions.decide(
-                s["id"],
-                item["row"]["serial"],
-                dict(action="account", account=DESTINATION),
-            )
         before = self.head()
         with self.failing_save(RuntimeError("injected commit refusal")):
-            sessions.queue_apply(s["id"])
+            sessions.queue_apply(identity)
             sessions.work(threading.Event())
-        self.assertEqual(sessions.get(s["id"])["state"], "failed")
+        self.assertEqual(sessions.get(identity)["state"], "failed")
         self.assertEqual(self.head(), before)
-        sessions.queue_apply(s["id"])
-        sessions.work(threading.Event())
-        s = sessions.get(s["id"])
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        self.apply_statement(sessions, identity)
         e = next(
             e for e in entries(self.load()) if e["description"] == "SIP contribution"
         )
@@ -589,10 +539,7 @@ class InvestmentRules(Fixture):
         self.assertFalse(
             any(line.get("rule_action") == "bill-paid" for line in records(self.view))
         )
-        sessions.queue_apply(s["id"])
-        sessions.work(threading.Event())
-        s = sessions.get(s["id"])
-        self.assertEqual(s["state"], "applied", s.get("error"))
+        s = self.apply_statement(sessions, s["id"])
         linked = [e for e in entries(self.load()) if e["rule"]]
         self.assertEqual(len(linked), 1)
         self.assertEqual(linked[0]["rule"], dict(id=r["id"], occurrence="2026-01-02"))

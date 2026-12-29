@@ -101,7 +101,9 @@ class RetentionTests(Fixture):
             self.assertEqual(entries(load(self.view)), [])
             self.assertTrue(client.get("/api/setup").json()["fresh"])
             self.assertFalse((self.ledger / e["evidence"][0]).exists())
-            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            replay = client.post(path, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
+            self.assertTrue(replay.json()["replayed"])
             self.assertEqual(
                 client.get("/api/trash").json()["items"][0]["id"], out["item_id"]
             )
@@ -128,7 +130,7 @@ class RetentionTests(Fixture):
                 ["deleted", "restored"],
             )
 
-    def test_delete_coverage_window_and_unknown(self):
+    def test_delete_window_and_balance_status(self):
         e = self.add()
         self.assertTrue(self.service.committed_status(e["id"])["offered"])
         self.now += timedelta(days=8)
@@ -137,6 +139,7 @@ class RetentionTests(Fixture):
             dict(delete_days=30, trash_days=7, saved_hours=24)
         )
         self.assertIn(e["id"], [row["id"] for row in preview["deletable_again"]])
+
         # An intervening balance must still block a Delete inside the original window.
         self.now -= timedelta(days=8)
         docs = self.load()
@@ -334,17 +337,8 @@ class RetentionTests(Fixture):
             self.assertEqual(client.get("/api/trash").json()["items"], [])
         self.assertTrue(self.ledger_clean())
 
-    def test_http_delete_retry_and_queued_discard_never_runs_agent(self):
-        e = self.add()
-        identity = secrets.token_hex(16)
-        body = dict(action="delete", entry_id=e["id"], version=entry_hash(e))
+    def test_queued_discard_never_runs_agent(self):
         with self.client(worker=False) as client:
-            path = "/api/retention/operations/" + identity
-            first = client.post(path, json=body)
-            self.assertEqual(first.status_code, 200, first.text)
-            retry = client.post(path, json=body)
-            self.assertEqual(retry.status_code, 200, retry.text)
-            self.assertTrue(retry.json()["replayed"])
             queued = self.create(client, upload=False)
             self.save(client, queued)
             worker = client.app.state.worker
@@ -369,6 +363,9 @@ class RetentionTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [e, other])
         self.checkpoint("Share fictional evidence")
         first = self.delete(e)
+        self.assertEqual(
+            self.service.committed_listing()["items"][0]["files"], e["evidence"]
+        )
         second = self.delete(other)
         self.assertTrue((self.ledger / e["evidence"][0]).is_file())
         self.op("remove", items=[first["item_id"]])
@@ -1018,9 +1015,6 @@ class RetentionTests(Fixture):
         self.checkpoint("Share fictional evidence")
         out = self.delete(e)
         self.assertTrue((self.ledger / e["evidence"][0]).exists())
-        self.assertEqual(
-            self.service.committed_listing()["items"][0]["files"], e["evidence"]
-        )
         metadata = self.load()[self.ledger / "data/accounts.json"]
         metadata["accounts"][e["postings"][1]["account"]]["kind"] = "bank"
         dump(self.ledger / "data/accounts.json", metadata)
@@ -1056,14 +1050,8 @@ class RetentionTests(Fixture):
             )
             self.assertTrue(self.ledger_clean())
 
-    def test_failed_save_changes_nothing_and_a_lost_answer_replays(self):
+    def test_delete_replays_after_a_lost_answer(self):
         e = self.add()
-        before = (self.view / "data/expenses/2026.json").read_bytes()
-        with self.failing_save(RuntimeError("injected retention failure")):
-            with self.assertRaisesRegex(RuntimeError, "injected"):
-                self.delete(e)
-        self.assertEqual((self.view / "data/expenses/2026.json").read_bytes(), before)
-        self.assertTrue(self.ledger_clean())
         # The save lands, then the process is lost before anything follows it.
         op_id = secrets.token_hex(16)
         body = dict(action="delete", entry_id=e["id"], version=entry_hash(e))

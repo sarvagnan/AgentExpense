@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader
 from support import Fixture, png, meta, ready
 from store import dump, load
 from test_readers import CSV, OPTIONS
@@ -144,16 +144,14 @@ class AddIntake(Fixture):
                 sheet = workbook.active
                 for row in CSV.decode().splitlines():
                     sheet.append(row.split(","))
-                output = io.BytesIO()
-                workbook.save(output)
             else:
                 workbook = xlwt.Workbook()
                 sheet = workbook.add_sheet("Sheet")
                 for i, row in enumerate(CSV.decode().splitlines()):
                     for j, value in enumerate(row.split(",")):
                         sheet.write(i, j, value)
-                output = io.BytesIO()
-                workbook.save(output)
+            output = io.BytesIO()
+            workbook.save(output)
             with self.client(worker=False) as client:
                 identity, _ = self.attach(
                     client,
@@ -203,12 +201,9 @@ class AddIntake(Fixture):
             self.assertEqual(preview["start"], "2026-01-01")
 
     def test_pdf_decision_table_and_explicit_choices(self):
-        writer = PdfWriter()
-        writer.add_blank_page(width=200, height=200)
-        out = io.BytesIO()
-        writer.write(out)
+        pdf_bytes = statement_pdf("")
         with self.client(worker=False) as client:
-            pdf = ("Document.pdf", out.getvalue(), "application/pdf")
+            pdf = ("Document.pdf", pdf_bytes, "application/pdf")
             recognised = (pdf[0], statement_pdf(), pdf[2])
             image = ("Receipt.png", png(), "image/png")
             for text, uploads, expected in (
@@ -288,25 +283,15 @@ class AddIntake(Fixture):
             self.assertEqual(len(continued.json()["drafts"][0]["files"]), 2)
 
     def test_usual_and_bill_validate_settled_file_kinds_and_replay_them(self):
-        from test_rules import payment_rule
-
-        fixed = payment_rule()
-        varying = dict(
-            fixed, id="f000000000000002", amount="varies", description="Pine club"
-        )
-        dump(self.ledger / "data/forecast.json", [fixed, varying])
-        self.checkpoint("Fictional rules")
-        writer = PdfWriter()
-        writer.add_blank_page(width=200, height=200)
-        out = io.BytesIO()
-        writer.write(out)
+        rules = self.seed_fast_rules()
+        pdf_bytes = statement_pdf("")
         with self.client(worker=False) as client:
-            for route, rule in (("usual", fixed), ("bill", varying)):
+            for route, rule in rules:
                 with self.subTest(route=route):
                     identity, files = self.attach(
                         client,
                         "Read my card statement",
-                        [("Document.pdf", out.getvalue(), "application/pdf")],
+                        [("Document.pdf", pdf_bytes, "application/pdf")],
                     )
                     fid = files[0]["id"]
                     draft_path = f"/api/drafts/{identity}"
@@ -392,19 +377,14 @@ class AddIntake(Fixture):
             self.assertGreater(advanced["date"], rule["date"])
 
     def test_accepted_payment_rejects_a_replacement_at_pickup_and_retry(self):
-        from test_rules import payment_rule
-
-        fixed = payment_rule()
-        varying = dict(fixed, id="f000000000000002", amount="varies")
-        dump(self.ledger / "data/forecast.json", [fixed, varying])
-        self.checkpoint("Fictional rules")
+        rules = self.seed_fast_rules()
         with self.client(worker=False) as client:
             drafts = client.app.state.drafts
             worker = client.app.state.worker
-            for route, rule in (("usual", fixed), ("bill", varying)):
+            for route, rule in rules:
                 with self.subTest(route=route):
-                    identity, [receipt] = self.attach(
-                        client, "Lunch 12", [("Receipt.png", png(), "image/png")]
+                    identity, receipt = self.accept_payment(
+                        client, route, rule, ("Receipt.png", png(), "image/png")
                     )
                     path = f"/api/drafts/{identity}"
                     body = dict(
@@ -413,8 +393,6 @@ class AddIntake(Fixture):
                         amount="100.00",
                         file_kinds={receipt["id"]: "receipt"},
                     )
-                    accepted = client.post(f"{path}/{route}", json=body)
-                    self.assertEqual(accepted.status_code, 200, accepted.text)
                     if route == "usual":
                         claim = client.post(f"{path}/claim", json={})
                         self.assertEqual(claim.status_code, 200, claim.text)
@@ -456,16 +434,9 @@ class AddIntake(Fixture):
                         self.assertIn("attachments changed", result.json()["detail"])
 
     def test_fast_payments_refuse_recognised_statements_even_as_receipts(self):
-        from test_rules import payment_rule
-
-        fixed = payment_rule()
-        varying = dict(
-            fixed, id="f000000000000002", amount="varies", description="Pine club"
-        )
-        dump(self.ledger / "data/forecast.json", [fixed, varying])
-        self.checkpoint("Fictional rules")
+        rules = self.seed_fast_rules()
         with self.client() as client:
-            for route, rule in (("usual", fixed), ("bill", varying)):
+            for route, rule in rules:
                 for password in (None, "fictional-secret"):
                     with self.subTest(route=route, locked=bool(password)):
                         identity, [file] = self.attach(
@@ -521,10 +492,9 @@ class AddIntake(Fixture):
             saved = self.wait(client, identity, "added")
             self.assertEqual(len(self.calls()), 1)
             self.assertIn("Fictional lunch receipt", self.calls()[0]["stdin"])
-            if self.format3_files is not None:
-                self.assertTrue(
-                    any("/.format3/exports/" in arg for arg in self.calls()[0]["argv"])
-                )
+            self.assertTrue(
+                any("/.format3/exports/" in arg for arg in self.calls()[0]["argv"])
+            )
             [source] = saved["result"]["sources"]
             self.assertEqual((self.ledger / source).read_bytes(), original)
             self.assertFalse(client.app.state.drafts.unlocked_folder(saved).exists())
@@ -694,21 +664,17 @@ class AddIntake(Fixture):
                         )
 
     def test_passwords_are_not_retained_or_echoed(self):
-        writer = PdfWriter()
-        writer.add_blank_page(width=200, height=200)
-        writer.encrypt("fictional-secret")
-        out = io.BytesIO()
-        writer.write(out)
+        pdf_bytes = statement_pdf("", password="fictional-secret")
         with self.client(worker=False) as client:
             identity, files = self.attach(
                 client,
                 "card statement",
-                [("Locked.pdf", out.getvalue(), "application/pdf")],
+                [("Locked.pdf", pdf_bytes, "application/pdf")],
             )
             fid = files[0]["id"]
             self.assertTrue(self.interpretation(client, identity)["files"][0]["locked"])
             receipt, receipt_files = self.attach(
-                client, "", [("Locked.pdf", out.getvalue(), "application/pdf")]
+                client, "", [("Locked.pdf", pdf_bytes, "application/pdf")]
             )
             receipt_id = receipt_files[0]["id"]
             choice = {receipt_id: dict(kind="receipt")}
@@ -769,9 +735,7 @@ class AddIntake(Fixture):
             self.assertEqual(draft["text"], "lunch 12")
             self.assertEqual(len(draft["files"]), 1)
             sessions = client.app.state.statements
-            for session in result["statements"]:
-                import threading
-
+            for _ in result["statements"]:
                 sessions.work(threading.Event())
             bad = next(
                 sessions.get(s["id"])

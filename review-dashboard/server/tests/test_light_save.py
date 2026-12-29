@@ -10,9 +10,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from support import Fixture
+from support import SERVER, APPLICATION, Fixture
 from ledger_lock import ledger_lock
 from store import read_json
+import gzip
+from daily_refresh import DailyRefresh
+from outcomes import draft_event
 
 
 class LightSaveTests(Fixture):
@@ -65,23 +68,12 @@ class LightSaveTests(Fixture):
         return job
 
     def audit_only_save(self, client):
-        from outcomes import draft_event
-
         drafts = client.app.state.drafts
         draft = drafts.create("Fictional audit-only outcome")
         draft["saved_at"] = draft["created_at"]
         record = draft_event(draft, "not_expense")
-        from audit import audit_path, line_bytes
-
-        path = audit_path(self.ledger, record)
-        self.freeze(0o644)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("ab") as stream:
-                stream.write(line_bytes(record))
-            self.checkpoint("Seed an audit-only SQLite change")
-        finally:
-            self.freeze(0)
+        self.add_audit(record)
+        self.checkpoint("Seed an audit-only SQLite change")
         revision = self.head()
         job = client.app.state.data_refresh
         job.request(revision, day=job.today())
@@ -96,8 +88,6 @@ class LightSaveTests(Fixture):
         return revision
 
     def test_day_invalidation_survives_an_audit_only_save_superseding_its_build(self):
-        import gzip
-
         with (
             patch.dict(os.environ, {"DASHBOARD_TODAY": "2026-11-01"}),
             self.client(worker=False) as client,
@@ -187,8 +177,6 @@ class LightSaveTests(Fixture):
             self.assertIn("injected", job.status()["refresh_error"])
 
     def test_async_daily_failure_backs_off_and_cannot_supersede_a_persons_retry(self):
-        from daily_refresh import DailyRefresh
-
         clock = [0]
         with (
             patch.dict(os.environ, {"DASHBOARD_TODAY": "2026-11-01"}),
@@ -334,7 +322,6 @@ class LightSaveTests(Fixture):
         script.write_text(
             """import sys,os,threading\nfrom pathlib import Path\nsys.path[:0]=sys.argv[1:3]\nfrom settings import Settings\nfrom app import create_app\nfrom fastapi.testclient import TestClient\ns=Settings(application=Path(sys.argv[3]),ledger=Path(sys.argv[4]),dashboard_data=Path(sys.argv[5]),state_dir=Path(sys.argv[6]),dev=True,codex=sys.argv[7],ledger_check=False)\na=create_app(s,start_worker=False)\nwith TestClient(a) as c:\n j=a.state.data_refresh\n assert j.wait_idle(30)\n j.runner=lambda candidate:threading.Event().wait(60)\n assert c.post('/api/settings/name',json={'name':'Committed before exit'}).status_code==200\n assert j.status()['data_stale']\n os._exit(0)\n"""
         )
-        from support import SERVER, APPLICATION
 
         result = subprocess.run(
             [

@@ -23,10 +23,16 @@ from drafts import Drafts
 from corrections import apply, open_form, wire_entry
 from replacements import entry_hash, enforce_statement, move_evidence, safe_evidence
 from transactions import Transaction, payment
-from rules_service import queue_usual
+from rules_service import addition_effects, queue_usual
 from ledger_lock import ledger_lock
 from audit import records
 from receipts import read, choose, validate_reading
+import agent
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from ledger_writer import StoreBusy
+from settings import parse_profile, profile_ids
 
 
 class CorrectionTests(Fixture):
@@ -168,9 +174,6 @@ class CorrectionTests(Fixture):
             )
 
     def test_cancel_refuses_a_save_already_accepted_by_the_fifo(self):
-        import threading
-        from concurrent.futures import ThreadPoolExecutor
-
         e = self.seed()
         with self.client(worker=False) as client:
             d = client.post("/api/entries/" + e["id"] + "/correction-form").json()
@@ -207,11 +210,6 @@ class CorrectionTests(Fixture):
                 self.assertEqual(saving.result().status_code, 409)
 
     def test_correction_retry_settles_after_the_first_refusal_clears_the_marker(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from threading import Event
-
-        from ledger_writer import StoreBusy
-
         entry = self.seed()
         with self.client(worker=False) as client:
             url = f"/api/entries/{entry['id']}"
@@ -222,7 +220,7 @@ class CorrectionTests(Fixture):
             drafts = client.app.state.drafts
             worker = client.app.state.worker
             call = worker.call
-            started, enqueued, release = Event(), Event(), Event()
+            started, enqueued, release = (threading.Event() for _ in range(3))
 
             def held(*args, **kwargs):
                 if not started.is_set():
@@ -734,7 +732,6 @@ class CorrectionTests(Fixture):
             "Added-by: user (correction)",
         ]:
             self.assertIn(field, message)
-        shutil.rmtree(self.ledger / "drafts/corrections", ignore_errors=True)
         self.assertTrue(self.save(before, body, op)["replayed"])
         self.assertTrue(self.ledger_clean())
         with self.assertRaisesRegex(ValueError, "Open the saved entry and compare"):
@@ -1220,8 +1217,6 @@ class CorrectionTests(Fixture):
         )
 
     def test_declined_removed_rule_still_covers_its_payment(self):
-        from rules_service import addition_effects
-
         e = self.seed(rule=True)
         docs = self.load()
         rule = docs[self.ledger / "data/forecast.json"][0]
@@ -1276,6 +1271,8 @@ class CorrectionTests(Fixture):
 
 
 class ReceiptTests(Fixture):
+    currency: str
+
     seed = CorrectionTests.seed
     body = CorrectionTests.body
     save = CorrectionTests.save
@@ -1303,11 +1300,11 @@ class ReceiptTests(Fixture):
         )
         draft.update(
             state="added",
-            completed_at=__import__("agent").now(),
+            completed_at=agent.now(),
             result=dict(outcome="ready", entry_id=e["id"], sources=e["evidence"]),
             receipt_reading=dict(
                 state="queued",
-                queued_at=__import__("agent").now(),
+                queued_at=agent.now(),
                 entry_id=e["id"],
                 sources=e["evidence"],
             ),
@@ -1318,10 +1315,6 @@ class ReceiptTests(Fixture):
         return drafts, drafts.get(draft["id"]), worker
 
     def test_receipt_fallback_records_actual_reader_once(self):
-        from dataclasses import replace
-        import agent
-        from settings import parse_profile, profile_ids
-
         profiles = tuple(
             tuple(parse_profile(dict(model=m)).items())
             for m in (self.settings.model, "reserve")
@@ -1479,19 +1472,10 @@ class ReceiptTests(Fixture):
     def test_disagreement_use_or_keep_audits_choice_and_keeps_pending_after_expiry(
         self,
     ):
+        self.seed()
         for choice in ("keep", "use"):
             with self.subTest(choice=choice):
-                # Independent entry state, same disposable repository.
-                e = (
-                    entries(self.load())[0]
-                    if (self.view / "data/expenses/2026.json").read_text().strip()
-                    != "[]"
-                    else self.seed()
-                )
-                if not hasattr(self, "currency"):
-                    self.currency = json.loads(
-                        (self.ledger / "ledger.json").read_text()
-                    )["defaultCurrency"]
+                e = entries(self.load())[0]
                 drafts, d, worker = self.receipt(e, date="2026-10-28", amount="120.00")
                 self.assertEqual(d["receipt_reading"]["state"], "question")
                 self.assertEqual(entries(self.load())[0], e)
@@ -1754,19 +1738,17 @@ class ReceiptTests(Fixture):
     def test_active_receipt_cannot_be_discarded_and_missing_record_keeps_worker_alive(
         self,
     ):
-        import threading
-
         e = self.seed()
         with self.client(worker=False) as client:
             drafts = client.app.state.drafts
             d = drafts.create("Receipt lifecycle")
             d.update(
                 state="added",
-                completed_at=__import__("agent").now(),
+                completed_at=agent.now(),
                 result=dict(outcome="ready", entry_id=e["id"]),
                 receipt_reading=dict(
                     state="reading",
-                    queued_at=__import__("agent").now(),
+                    queued_at=agent.now(),
                     entry_id=e["id"],
                     sources=e["evidence"],
                 ),
@@ -1791,11 +1773,11 @@ class ReceiptTests(Fixture):
             d = drafts.create("Receipt recovery")
             d.update(
                 state="added",
-                completed_at=__import__("agent").now(),
+                completed_at=agent.now(),
                 result=dict(outcome="ready", entry_id=e["id"]),
                 receipt_reading=dict(
                     state="queued",
-                    queued_at=__import__("agent").now(),
+                    queued_at=agent.now(),
                     entry_id=e["id"],
                     sources=e["evidence"],
                 ),

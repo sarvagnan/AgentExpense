@@ -314,8 +314,7 @@ class RecoveryTests(Fixture):
         )
         self.set_answers(answer)
         entered, release = threading.Event(), threading.Event()
-        apply = "apply_sqlite"
-        original = getattr(OutcomeTransaction, apply)
+        original = OutcomeTransaction.apply_sqlite
 
         def held(transaction, writer):
             entered.set()
@@ -323,7 +322,7 @@ class RecoveryTests(Fixture):
             return original(transaction, writer)
 
         with (
-            patch.object(OutcomeTransaction, apply, held),
+            patch.object(OutcomeTransaction, "apply_sqlite", held),
             self.client() as client,
         ):
             with ThreadPoolExecutor(max_workers=1) as requests:

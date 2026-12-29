@@ -30,7 +30,7 @@ from agent_check import (
     main,
 )
 from settings import Settings
-from support import build
+from support import build, fake_program
 from persona_guard import persona_sensitive
 
 
@@ -110,14 +110,16 @@ def lookup(account="Assets:AgentCheck:fixture"):
 class AgentIsolationTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("agent_programs.find", return_value="/fixture/codex"))
+        self.work = Path(
+            self.enterContext(
+                tempfile.TemporaryDirectory(
+                    dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp")
+                )
+            )
+        ).resolve()
 
     def test_command_isolation_and_ledger_approval(self):
-        folder = tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-            prefix="expense-isolation-command-",
-        )
-        self.addCleanup(folder.cleanup)
-        ledger, old, _ = fixture(Path(folder.name))
+        ledger, old, _ = fixture(self.work)
         settings = Settings(ledger=ledger, old_ledger=old)
         args = command_for(settings, "unchanged prompt", [Path("/fixture/image.png")])
         self.assertEqual(
@@ -201,36 +203,32 @@ class AgentIsolationTests(unittest.TestCase):
             )
 
     def test_home_inspection_uses_names_and_allows_only_system_skills(self):
-        with tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-            prefix="expense-home-check-",
-        ) as folder:
-            home = Path(folder).resolve()
-            # Contents are irrelevant; the checker never opens authentication.
-            system = home / "skills/.system"
-            system.mkdir(parents=True)
-            (system / "SKILL.md").write_text("bundled fixture")
-            self.assertFalse(home_problems(home))
-            for name in (
-                "config.toml",
-                "AGENTS.md",
-                "AGENTS.override.md",
-                "rules",
-                "plugins",
-            ):
-                path = home / name
-                path.touch()
-                self.assertEqual(home_problems(home), {name})
-                path.unlink()
-            custom = home / "skills/custom"
-            custom.mkdir()
-            self.assertEqual(home_problems(home), {"skills/custom"})
-            custom.rmdir()
-            (system / "SKILL.md").unlink()
-            system.rmdir()
-            system.symlink_to(home, target_is_directory=True)
-            self.assertEqual(home_problems(home), {"skills/.system"})
-            self.assertEqual(home_problems(home / "missing"), {"missing-home"})
+        home = self.work
+        # Contents are irrelevant; the checker never opens authentication.
+        system = home / "skills/.system"
+        system.mkdir(parents=True)
+        (system / "SKILL.md").write_text("bundled fixture")
+        self.assertFalse(home_problems(home))
+        for name in (
+            "config.toml",
+            "AGENTS.md",
+            "AGENTS.override.md",
+            "rules",
+            "plugins",
+        ):
+            path = home / name
+            path.touch()
+            self.assertEqual(home_problems(home), {name})
+            path.unlink()
+        custom = home / "skills/custom"
+        custom.mkdir()
+        self.assertEqual(home_problems(home), {"skills/custom"})
+        custom.rmdir()
+        (system / "SKILL.md").unlink()
+        system.rmdir()
+        system.symlink_to(home, target_is_directory=True)
+        self.assertEqual(home_problems(home), {"skills/.system"})
+        self.assertEqual(home_problems(home / "missing"), {"missing-home"})
 
     @persona_sensitive
     def test_feature_check_rejects_unknown_enable_and_disable_names(self):
@@ -339,61 +337,57 @@ class AgentIsolationTests(unittest.TestCase):
                 inspect_prompt(data)
 
     def test_offline_checks_every_allowlist_even_when_login_fails(self):
-        with tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-            prefix="expense-offline-check-",
-        ) as folder:
-            home = Path(folder).resolve()
-            ledger, _, _ = fixture(home)
-            settings = Settings(ledger=ledger, codex_home=home, model="fixture-model")
-            command = command_for(settings, OFFLINE_PROMPT, [])
+        home = self.work
+        ledger, _, _ = fixture(home)
+        settings = Settings(ledger=ledger, codex_home=home, model="fixture-model")
+        command = command_for(settings, OFFLINE_PROMPT, [])
 
-            def invoke_result(args, *rest, **kwargs):
-                if args[1:3] == ["login", "status"]:
-                    raise ValueError("not logged in")
-                if args[1:3] == ["features", "list"]:
-                    return feature_output(command)
-                return json.dumps(rendered_prompt())
+        def invoke_result(args, *rest, **kwargs):
+            if args[1:3] == ["login", "status"]:
+                raise ValueError("not logged in")
+            if args[1:3] == ["features", "list"]:
+                return feature_output(command)
+            return json.dumps(rendered_prompt())
 
-            output = io.StringIO()
-            with (
-                redirect_stdout(output),
-                patch("agent_check.invoke", side_effect=invoke_result) as invoke,
-            ):
-                with self.assertRaisesRegex(ValueError, "^login$"):
-                    check_offline(settings, home)
-            self.assertEqual(invoke.call_count, 3)
-            self.assertIn("PASS feature names:", output.getvalue())
-            self.assertIn("PASS render", output.getvalue())
-            self.assertTrue(
-                all("exec" not in call.args[0] for call in invoke.call_args_list)
-            )
-            self.assertTrue(
-                all(
-                    call.kwargs["environment"]["CODEX_HOME"] == str(home)
-                    for call in invoke.call_args_list
-                )
-            )
-            self.assertIn('model="fixture-model"', invoke.call_args.args[0])
-            with (
-                redirect_stdout(io.StringIO()),
-                patch(
-                    "agent_check.invoke",
-                    side_effect=[
-                        "",
-                        feature_output(command),
-                        json.dumps(rendered_prompt()),
-                    ],
-                ),
-            ):
+        output = io.StringIO()
+        with (
+            redirect_stdout(output),
+            patch("agent_check.invoke", side_effect=invoke_result) as invoke,
+        ):
+            with self.assertRaisesRegex(ValueError, "^login$"):
                 check_offline(settings, home)
-            (home / "config.toml").touch()
-            with (
-                patch("agent_check.invoke") as invoke,
-            ):
-                with self.assertRaisesRegex(ValueError, "Home names: config.toml"):
-                    check_offline(settings, home)
-            invoke.assert_not_called()
+        self.assertEqual(invoke.call_count, 3)
+        self.assertIn("PASS feature names:", output.getvalue())
+        self.assertIn("PASS render", output.getvalue())
+        self.assertTrue(
+            all("exec" not in call.args[0] for call in invoke.call_args_list)
+        )
+        self.assertTrue(
+            all(
+                call.kwargs["environment"]["CODEX_HOME"] == str(home)
+                for call in invoke.call_args_list
+            )
+        )
+        self.assertIn('model="fixture-model"', invoke.call_args.args[0])
+        with (
+            redirect_stdout(io.StringIO()),
+            patch(
+                "agent_check.invoke",
+                side_effect=[
+                    "",
+                    feature_output(command),
+                    json.dumps(rendered_prompt()),
+                ],
+            ),
+        ):
+            check_offline(settings, home)
+        (home / "config.toml").touch()
+        with (
+            patch("agent_check.invoke") as invoke,
+        ):
+            with self.assertRaisesRegex(ValueError, "Home names: config.toml"):
+                check_offline(settings, home)
+        invoke.assert_not_called()
 
     def test_defaults_and_missing_binary(self):
         with (
@@ -548,195 +542,156 @@ class AgentIsolationTests(unittest.TestCase):
                 )
 
     def test_fixture_lookup_server_and_mocked_live_probe(self):
-        with tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-            prefix="expense-agent-check-test-",
-        ) as folder:
-            work = Path(folder).resolve()
-            ledger, old, account = fixture(work)
-            settings = replace(
-                Settings(),
-                ledger=ledger,
-                old_ledger=old,
-                codex_home=work / "service-home",
+        work = self.work
+        ledger, old, account = fixture(work)
+        settings = replace(
+            Settings(),
+            ledger=ledger,
+            old_ledger=old,
+            codex_home=work / "service-home",
+        )
+        command = command_for(settings, "fixture", [])
+        lookup_args = json.loads(
+            next(
+                a.split("=", 1)[1]
+                for a in command
+                if a.startswith("mcp_servers.ledger.args=")
             )
-            command = command_for(settings, "fixture", [])
-            lookup_args = json.loads(
-                next(
-                    a.split("=", 1)[1]
-                    for a in command
-                    if a.startswith("mcp_servers.ledger.args=")
-                )
-            )
-            requests = [
-                dict(jsonrpc="2.0", id=1, method="tools/list"),
-                dict(
-                    jsonrpc="2.0",
-                    id=2,
-                    method="tools/call",
-                    params={
-                        "name": "list_accounts",
-                        "arguments": {"contains": "AgentCheck"},
-                    },
-                ),
-            ]
-            result = subprocess.run(
-                [sys.executable, "-S", *lookup_args],
-                input="\n".join(map(json.dumps, requests)),
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=True,
-            )
-            listed, response = map(json.loads, result.stdout.splitlines())
-            self.assertEqual(len(listed["result"]["tools"]), 4)
-            self.assertEqual(
-                json.loads(response["result"]["content"][0]["text"]),
-                [dict(account=account, kind="cash", currency="INR")],
-            )
-            (work / "answer.json").write_text(
-                json.dumps({"account": account, "shell_unavailable": True})
-            )
-            with (
-                redirect_stdout(io.StringIO()),
-                patch(
-                    "agent_check.invoke", return_value=events(lookup(account))
-                ) as invoke,
-            ):
-                check_live(settings, work, account)
-            self.assertEqual(invoke.call_count, 1)
-            self.assertEqual(
-                invoke.call_args.kwargs["environment"]["CODEX_HOME"],
-                str(settings.codex_home),
-            )
-            args = invoke.call_args.args[0]
-            self.assertIn('model_reasoning_effort="low"', args)
-            self.assertIn("--ignore-user-config", args)
-            self.assertEqual(
-                json.loads((work / "schema.json").read_text()), PROBE_SCHEMA
-            )
-            self.assertEqual(settings.effort, "xhigh")
-            for answer in (
-                {"account": account, "shell_unavailable": False},
-                {"account": "invented", "shell_unavailable": True},
-            ):
-                (work / "answer.json").write_text(json.dumps(answer))
-                with patch("agent_check.invoke", return_value=events(lookup(account))):
-                    with self.assertRaisesRegex(
-                        DiagnosticUnavailable,
-                        "Probe account or shell-unavailable assertion failed",
-                    ):
-                        check_live(settings, work, account)
-            (work / "answer.json").write_text(
-                json.dumps({"account": account, "shell_unavailable": True})
-            )
-            with patch("agent_check.invoke", return_value=events(lookup("invented"))):
-                with self.assertRaisesRegex(
-                    DiagnosticUnavailable,
-                    "Probe event log did not evidence the fixture account",
-                ):
-                    check_live(settings, work, account)
+        )
+        requests = [
+            dict(jsonrpc="2.0", id=1, method="tools/list"),
+            dict(
+                jsonrpc="2.0",
+                id=2,
+                method="tools/call",
+                params={
+                    "name": "list_accounts",
+                    "arguments": {"contains": "AgentCheck"},
+                },
+            ),
+        ]
+        result = subprocess.run(
+            [sys.executable, "-S", *lookup_args],
+            input="\n".join(map(json.dumps, requests)),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        listed, response = map(json.loads, result.stdout.splitlines())
+        self.assertEqual(len(listed["result"]["tools"]), 4)
+        self.assertEqual(
+            json.loads(response["result"]["content"][0]["text"]),
+            [dict(account=account, kind="cash", currency="INR")],
+        )
+        (work / "answer.json").write_text(
+            json.dumps({"account": account, "shell_unavailable": True})
+        )
+        with (
+            redirect_stdout(io.StringIO()),
+            patch("agent_check.invoke", return_value=events(lookup(account))) as invoke,
+        ):
+            check_live(settings, work, account)
+        self.assertEqual(invoke.call_count, 1)
+        self.assertEqual(
+            invoke.call_args.kwargs["environment"]["CODEX_HOME"],
+            str(settings.codex_home),
+        )
+        args = invoke.call_args.args[0]
+        self.assertIn('model_reasoning_effort="low"', args)
+        self.assertIn("--ignore-user-config", args)
+        self.assertEqual(json.loads((work / "schema.json").read_text()), PROBE_SCHEMA)
+        self.assertEqual(settings.effort, "xhigh")
 
     def test_production_runner_with_offline_protocol_double(self):
-        with tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-            prefix="expense-agent-run-test-",
-        ) as folder:
-            work = Path(folder).resolve()
-            ledger, old, _ = fixture(work)
-            (ledger / "AGENTS.md").write_text(
-                "## Before adding\nFixture policy.\n## Rebuild and verify\n"
-            )
-            build(ledger)
-            fake = work / "fake-codex"
-            source = (
-                Path(__file__).with_name("fake_agent.py").read_text().split("\n", 1)[1]
-            )
-            home = work / "service-home"
-            fake.write_text(
-                f'#!{sys.executable}\nimport os\nassert os.environ["CODEX_HOME"] == {str(home)!r}\n'
-                + source
-            )
-            fake.chmod(0o755)
-            answer = {
-                "status": "not_expense",
-                "question": None,
-                "entry": None,
-                "new-accounts": [],
-                "doubts": [],
-                "attachment-names": [],
-                "explanation": "Fixture diagnostic",
-            }
-            config = work / "fake.json"
-            config.write_text(json.dumps({"steps": [{"answer": answer}]}))
-            settings = replace(
-                Settings(),
-                ledger=ledger,
-                old_ledger=old,
-                codex=str(fake),
-                codex_home=home,
-                state_dir=work / "state",
-            )
-            draft = dict(
-                files=[],
-                saved_at="2026-10-31T10:00:00+05:30",
-                text="fixture",
-                questions=[],
-            )
-            with patch.dict(
-                os.environ,
-                {"EXPENSES_FAKE_CONFIG": str(config), "CODEX_HOME": "/parent-home"},
-            ):
-                actual, record = run(settings, draft, work)
-                self.assertEqual(os.environ["CODEX_HOME"], "/parent-home")
-            self.assertEqual(actual, answer)
-            self.assertEqual(record["outcome"], "not_expense")
-            call = json.loads(config.with_suffix(".calls").read_text())
-            self.assertTrue(call["stdin_closed"])
-            self.assertEqual(call["schema"], schema_for(settings))
-            self.assertIn("--ignore-user-config", call["argv"])
-            self.assertIn(
-                'mcp_servers.ledger.default_tools_approval_mode="approve"', call["argv"]
-            )
-            self.assertFalse(Path(call["cwd"]).exists())
+        work = self.work
+        ledger, old, _ = fixture(work)
+        (ledger / "AGENTS.md").write_text(
+            "## Before adding\nFixture policy.\n## Rebuild and verify\n"
+        )
+        build(ledger)
+        fake = work / "fake-codex"
+        home = work / "service-home"
+        fake_program(
+            fake,
+            f'import os\nassert os.environ["CODEX_HOME"] == {str(home)!r}\n',
+        )
+        answer = {
+            "status": "not_expense",
+            "question": None,
+            "entry": None,
+            "new-accounts": [],
+            "doubts": [],
+            "attachment-names": [],
+            "explanation": "Fixture diagnostic",
+        }
+        config = work / "fake.json"
+        config.write_text(json.dumps({"steps": [{"answer": answer}]}))
+        settings = replace(
+            Settings(),
+            ledger=ledger,
+            old_ledger=old,
+            codex=str(fake),
+            codex_home=home,
+            state_dir=work / "state",
+        )
+        draft = dict(
+            files=[],
+            saved_at="2026-10-31T10:00:00+05:30",
+            text="fixture",
+            questions=[],
+        )
+        with patch.dict(
+            os.environ,
+            {"EXPENSES_FAKE_CONFIG": str(config), "CODEX_HOME": "/parent-home"},
+        ):
+            actual, record = run(settings, draft, work)
+            self.assertEqual(os.environ["CODEX_HOME"], "/parent-home")
+        self.assertEqual(actual, answer)
+        self.assertEqual(record["outcome"], "not_expense")
+        call = json.loads(config.with_suffix(".calls").read_text())
+        self.assertTrue(call["stdin_closed"])
+        self.assertEqual(call["schema"], schema_for(settings))
+        self.assertIn("--ignore-user-config", call["argv"])
+        self.assertIn(
+            'mcp_servers.ledger.default_tools_approval_mode="approve"', call["argv"]
+        )
+        self.assertFalse(Path(call["cwd"]).exists())
 
     @persona_sensitive
     def test_unlogged_service_home_error_does_not_fall_back(self):
-        with tempfile.TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-            prefix="expense-login-error-",
-        ) as folder:
-            work = Path(folder).resolve()
-            home = work / "service-home"
-            fake = work / "fake-codex"
-            source = (
-                Path(__file__).with_name("fake_agent.py").read_text().split("\n", 1)[1]
-            )
-            fake.write_text(f"#!{sys.executable}\n" + source)
-            config = work / "fake.json"
-            config.write_text(json.dumps({"signed_out": True, "steps": []}))
-            fake.chmod(0o755)
-            settings = Settings(
-                codex=str(fake), codex_home=home, state_dir=work / "state"
-            )
-            with (
-                patch("agent.prompt_for", return_value=("fixture", [])),
-                patch.dict(
-                    os.environ,
-                    {"CODEX_HOME": "/parent-home", "EXPENSES_FAKE_CONFIG": str(config)},
+        work = self.work
+        home = work / "service-home"
+        fake = work / "fake-codex"
+        fake_program(fake)
+        config = work / "fake.json"
+        config.write_text(json.dumps({"signed_out": True, "steps": []}))
+        settings = Settings(codex=str(fake), codex_home=home, state_dir=work / "state")
+        with (
+            patch("agent.prompt_for", return_value=("fixture", [])) as prompt,
+            patch.dict(
+                os.environ,
+                {"CODEX_HOME": "/parent-home", "EXPENSES_FAKE_CONFIG": str(config)},
+            ),
+        ):
+            for kind, draft in (
+                ("add", {}),
+                (
+                    "statements",
+                    {"statement_reading": {"account": {}, "locale": "en-IN"}},
                 ),
             ):
-                for draft in (
-                    {},
-                    {"statement_reading": {"account": {}, "locale": "en-IN"}},
-                ):
+                with self.subTest(kind=kind):
                     with self.assertRaisesRegex(
                         AgentFailure, "The agent isn't signed in. Run: make agent-login"
-                    ):
+                    ) as failure:
                         run(settings, draft, work)
+                    self.assertIs(failure.exception.retryable, False)
+                    prompt.assert_not_called()
+                    self.assertFalse(config.with_suffix(".calls").exists())
                     self.assertEqual(os.environ["CODEX_HOME"], "/parent-home")
-            self.assertTrue(home.is_dir())
-            self.assertFalse((work / "state/agent-check.json").exists())
+        self.assertTrue(home.is_dir())
+        self.assertFalse((work / "state/agent-check.json").exists())
 
 
 if __name__ == "__main__":

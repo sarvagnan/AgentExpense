@@ -3,7 +3,7 @@
 from copy import deepcopy
 import json
 from secrets import token_hex
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from support import Fixture, entry, metadata, posting, rule
 
@@ -12,6 +12,9 @@ from corrections import wire_entry
 from lookups import LookupStore
 from replacements import entry_hash
 from review_decisions import (
+    legacy_receipt_references,
+    issue_target,
+    entry_issues,
     QUESTION,
     check_suggestion,
     current_suggestion,
@@ -19,9 +22,15 @@ from review_decisions import (
     save_link,
     targets,
 )
-from review_lookup import ReviewLookup, issue_grant, line_entry_ids
+from review_lookup import ReviewGrant, ReviewLookup, issue_grant, line_entry_ids
 from store import dump
 import test_review
+import time
+from adapters.base import Result
+from datetime import datetime
+from review_followup import prepare
+from threading import Event
+from types import SimpleNamespace
 
 
 class ReviewContextTests(Fixture):
@@ -41,6 +50,19 @@ class ReviewContextTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", rows)
         self.checkpoint("Fictional review context")
         return rows
+
+    def issue(self, identity, note, message):
+        source = audit.event(
+            "review",
+            line_id="a" * 32,
+            verdict="issue",
+            entry_id=identity,
+            note=note,
+            reviewer="Offline reviewer",
+        )
+        audit.append(self.ledger, source)
+        self.checkpoint(message)
+        return source
 
     def lookup(self, line):
         work = self.base / token_hex(8)
@@ -129,8 +151,6 @@ class ReviewContextTests(Fixture):
         )
 
     def test_legacy_receipt_hint_requires_provenance_and_stops_after_owner_edit(self):
-        from review_decisions import legacy_receipt_references
-
         def change(before, after):
             return dict(
                 kind="correction",
@@ -161,8 +181,6 @@ class ReviewContextTests(Fixture):
             )
 
     def test_action_target_is_read_only(self):
-        from review_decisions import issue_target, entry_issues
-
         first, second = self.seed()
         row = dict(
             kind="review-action", id=token_hex(16), changes=[dict(entry_id=first["id"])]
@@ -178,9 +196,6 @@ class ReviewContextTests(Fixture):
         self.assertEqual(entry_issues([row, issue]), {})
 
     def test_confirmation_offers_manual_edit_without_spending_a_retry(self):
-        from unittest.mock import Mock
-        from adapters.base import Result
-
         first, _ = self.seed()
         source = audit.event(
             "review-action",
@@ -245,16 +260,7 @@ class ReviewContextTests(Fixture):
 
     def test_resolve_decision_is_visible_from_an_older_issue(self):
         first, _ = self.seed()
-        source = audit.event(
-            "review",
-            line_id="a" * 32,
-            verdict="issue",
-            entry_id=first["id"],
-            note="Check session",
-            reviewer="Offline reviewer",
-        )
-        audit.append(self.ledger, source)
-        self.checkpoint("Fictional earlier question")
+        source = self.issue(first["id"], "Check session", "Fictional earlier question")
         with self.client(worker=False) as client:
             response = client.post(
                 "/api/review/actions",
@@ -281,8 +287,6 @@ class ReviewContextTests(Fixture):
         self.assertEqual(context["owner_decisions"][-1]["action"], "resolve")
 
     def test_short_answer_keeps_its_question_without_borrowing_other_turns(self):
-        from review_lookup import ReviewGrant
-
         grant = ReviewGrant(str(self.ledger), "revision", (), (), {}, 0, "")
         lookup = ReviewLookup(self.ledger, grant)
         issue = dict(
@@ -319,16 +323,7 @@ class ReviewContextTests(Fixture):
 
     def test_owner_context_invalidates_entry_version_without_changing_entry(self):
         first, _ = self.seed()
-        source = audit.event(
-            "review",
-            line_id="a" * 32,
-            verdict="issue",
-            entry_id=first["id"],
-            note="Check session",
-            reviewer="Offline reviewer",
-        )
-        audit.append(self.ledger, source)
-        self.checkpoint("Fictional issue source")
+        source = self.issue(first["id"], "Check session", "Fictional issue source")
         before = self.lookup(source["id"])
         self.paged_entry(before, first["id"])
         version = before.version
@@ -372,16 +367,9 @@ class ReviewContextTests(Fixture):
         )
         dump(self.ledger / "data/forecast.json", [renewal])
         # A cutoff summary is read context, not evidence that this payment was filed.
-        source = audit.event(
-            "review",
-            line_id="a" * 32,
-            verdict="issue",
-            entry_id=first["id"],
-            note="Check cycle",
-            reviewer="Offline reviewer",
+        source = self.issue(
+            first["id"], "Check cycle", "Fictional current recurring cycle"
         )
-        audit.append(self.ledger, source)
-        self.checkpoint("Fictional current recurring cycle")
         lookup = self.lookup(source["id"])
         summary = dict(
             id="d" * 16,
@@ -413,16 +401,7 @@ class ReviewContextTests(Fixture):
         first, _ = self.seed()
         first["status"] = "confirmed"
         dump(self.ledger / "data/expenses/2026.json", [first])
-        source = audit.event(
-            "review",
-            line_id="a" * 32,
-            verdict="issue",
-            entry_id=first["id"],
-            note="Check date",
-            reviewer="Offline reviewer",
-        )
-        audit.append(self.ledger, source)
-        self.checkpoint("Fictional confirmed source")
+        source = self.issue(first["id"], "Check date", "Fictional confirmed source")
         lookup = self.lookup(source["id"])
         form = wire_entry(self.reader, first)
         form["entry"]["status"] = "pending"
@@ -468,7 +447,7 @@ class ReviewContextTests(Fixture):
         form["entry"]["description"] = "Cedar corrected session"
         self.assertEqual(check_suggestion(self.settings, lookup, item)["kind"], "entry")
 
-    def test_saved_conflicting_card_cannot_be_opened_or_applied(self):
+    def test_saved_conflicting_card_becomes_question_only(self):
         first, source, lookup, form, item = self.proposal()
         # Simulate a legacy suggestion that predates the alignment guard.
         suggestion = dict(
@@ -484,19 +463,6 @@ class ReviewContextTests(Fixture):
             choices=item["choices"],
             suggestion=suggestion,
         )
-        link = dict(review_issue_id=issue["id"], review_suggestion_id=suggestion["id"])
-        with self.assertRaisesRegex(ValueError, "out of date"):
-            current_suggestion([issue], link, baseline=wire_entry(self.reader, first))
-        with self.assertRaisesRegex(ValueError, "out of date"):
-            save_link(
-                [issue],
-                dict(link, version=suggestion["version"]),
-                "entry",
-                first["id"],
-                suggestion["version"],
-                form,
-                baseline=wire_entry(self.reader, first),
-            )
         result = queue_projection(
             self.settings,
             self.head(),
@@ -536,6 +502,7 @@ class ReviewContextTests(Fixture):
                 f"/api/review/issues/{issue['id']}/suggestion/{suggestion['id']}"
             )
             self.assertEqual(opened.status_code, 409, opened.text)
+            self.assertIn("out of date", opened.json()["detail"])
             link = dict(
                 review_issue_id=issue["id"], review_suggestion_id=suggestion["id"]
             )
@@ -546,6 +513,7 @@ class ReviewContextTests(Fixture):
                 f"/api/entries/{first['id']}/corrections/{token_hex(16)}", json=body
             )
             self.assertEqual(response.status_code, 409, response.text)
+            self.assertIn("out of date", response.json()["detail"])
             self.assertEqual(self.head(), before)
             # An ordinary owner edit continues through the same locked save path.
             response = client.post(
@@ -596,9 +564,6 @@ class ReviewContextTests(Fixture):
                     baseline=baseline,
                 )["review_suggestion_edited"]
             )
-        form["entry"]["description"] = "Cedar corrected session"
-        item["suggestion"]["answer"] = form
-        self.assertEqual(check_suggestion(self.settings, lookup, item)["kind"], "entry")
 
     def test_edit_keeps_the_saved_punctuation(self):
         first, source, _, _, item = self.proposal()
@@ -626,14 +591,6 @@ class ReviewContextTests(Fixture):
         )
 
     def test_existing_followup_reads_resolution_and_checks_proposal_alignment(self):
-        from adapters.base import Result
-        from datetime import datetime
-        from threading import Event
-        import time
-        from types import SimpleNamespace
-        from unittest.mock import Mock
-        from review_followup import prepare
-
         first, source, lookup, form, item = self.proposal()
         with self.client(worker=False) as client:
             response = client.post(

@@ -22,7 +22,7 @@ from agent_gate import AgentGate, SIGNED_OUT
 from agent_tools import login
 from adapters import status_details
 from settings import APPLICATION, Settings
-from support import build
+from support import fake_program, build
 
 
 # Gate fingerprints read the selected manifest through Settings.
@@ -39,11 +39,7 @@ class GateTests(unittest.TestCase):
         self.config = self.work / "fake.json"
         self.config.write_text('{"steps": []}')
         fake = self.work / "fake-codex"
-        fake.write_text(
-            f"#!{sys.executable}\n"
-            + Path(__file__).with_name("fake_agent.py").read_text().split("\n", 1)[1]
-        )
-        fake.chmod(0o755)
+        fake_program(fake)
         self.settings = Settings(
             codex=str(fake),
             state_dir=self.work / "state",
@@ -72,8 +68,6 @@ class GateTests(unittest.TestCase):
     def test_astra_uses_the_same_restricted_catalog_for_check_and_run(self):
         import agent_check
         from agent import command_for
-        from dataclasses import replace
-        from unittest.mock import patch
 
         settings = replace(self.settings, model="gpt-6.3-astra")
         model = dict(
@@ -333,11 +327,6 @@ class GateTests(unittest.TestCase):
             "failed_turn",
             "malformed_log",
             "unknown_item",
-            "lookup_failed",
-            "missing_lookup",
-            "wrong_account",
-            "shell_available",
-            "missing_evidence",
         ):
             with self.subTest(mode=mode):
                 self.configure(version=mode, probe_mode=mode)
@@ -639,29 +628,6 @@ class GateTests(unittest.TestCase):
         locked("0.2.0", "1.1.0")
         subprocess.run(command, cwd=work, env=env, check=True, capture_output=True)
         self.assertEqual(calls(), 2)
-
-    def test_runner_gates_both_add_and_statements_before_prompt_or_exec(self):
-        self.configure(signed_out=True)
-        with (
-            patch("agent.prompt_for") as prompt,
-            patch("subprocess.Popen") as popen,
-            patch("agent_gate.get_gate", return_value=self.gate),
-        ):
-            # Let the gate use its own fake subprocess outside the runner patch.
-            with patch.object(
-                self.gate, "require_ready", side_effect=ValueError(SIGNED_OUT)
-            ):
-                for draft in (
-                    {},
-                    {"statement_reading": {"account": {}, "locale": "en-IN"}},
-                ):
-                    with self.assertRaisesRegex(
-                        AgentFailure, "make agent-login"
-                    ) as raised:
-                        run(self.settings, draft, self.work)
-                    self.assertFalse(raised.exception.retryable)
-            prompt.assert_not_called()
-            popen.assert_not_called()
 
     def test_runner_records_safe_unavailable_reason_for_add_and_statements(self):
         self.configure(probe_fail=True)

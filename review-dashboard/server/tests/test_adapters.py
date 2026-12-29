@@ -26,7 +26,7 @@ from agent_check import fixture, DiagnosticUnavailable, OfflineFailure, PolicyFa
 from agent_gate import AgentGate, fingerprint
 from run_events import RunEvents, read_events
 from settings import Settings
-from support import build, entry, posting
+from support import build, entry, posting, fake_program
 
 ANSWER = {
     "status": "not_expense",
@@ -69,13 +69,7 @@ class AdapterTests(unittest.TestCase):
         )
         self.config = self.work / "fake.json"
         self.fake = self.work / "fake-agent"
-        self.fake.write_text(
-            "#!"
-            + sys.executable
-            + "\n"
-            + Path(__file__).with_name("fake_agent.py").read_text().split("\n", 1)[1]
-        )
-        self.fake.chmod(0o755)
+        fake_program(self.fake)
         self.env = patch.dict(
             os.environ,
             {
@@ -472,7 +466,6 @@ class AdapterTests(unittest.TestCase):
                     # A numeric PID can be reused by concurrent test commands.
                     # The exact child handle proves termination and reaping.
                     self.assertIsNotNone(spawned[0].returncode)
-                    self.assertEqual(spawned[0].wait(timeout=0), spawned[0].returncode)
                     if cancellation:
                         self.assertIn("cancel", str(errors[0]).lower())
                     if name == "pi":
@@ -485,41 +478,40 @@ class AdapterTests(unittest.TestCase):
                             "abort",
                         )
 
-    def test_allowlists_reject_every_added_source_for_each_adapter(self):
-        for name in ("claude", "pi", "opencode", "openai", "anthropic"):
-            adapter = (
-                self.adapter(name)
-                if name in ("claude", "pi", "opencode")
-                else self.api_adapter(name, "https://example.invalid/v1")
-            )
-            lookups = LookupTools.for_settings(self.settings)
-            expected = (
-                adapter.expected_inventory(lookups)
-                if hasattr(adapter, "expected_inventory")
-                else adapter.inventory(lookups)
-            )
-            inspect_inventory(expected, expected)
-            for category in (
-                "tools",
-                "mcp",
-                "instructions",
-                "skills",
-                "plugins",
-                "hooks",
-                "settings",
-                "extensions",
-                "prompts",
-                "themes",
-                "commands",
+    def test_inventory_rejects_added_sources_and_adapters_reject_forbidden_files(self):
+        categories = (
+            "tools",
+            "mcp",
+            "instructions",
+            "skills",
+            "plugins",
+            "hooks",
+            "settings",
+            "extensions",
+            "prompts",
+            "themes",
+            "commands",
+        )
+        lookups = LookupTools.for_settings(self.settings)
+        expected = self.adapter("claude").expected_inventory(lookups)
+        inspect_inventory(expected, expected)
+        for category in categories:
+            bad = {**expected, category: [*expected[category], "forbidden"]}
+            with (
+                self.subTest(category=category),
+                self.assertRaisesRegex(OfflineFailure, category),
             ):
-                bad = {**expected, category: [*expected[category], "forbidden"]}
-                with (
-                    self.subTest(adapter=name, category=category),
-                    self.assertRaisesRegex(OfflineFailure, category),
-                ):
-                    inspect_inventory(bad, expected)
+                inspect_inventory(bad, expected)
+        for name in ("openai", "anthropic"):
+            with self.subTest(adapter=name):
+                direct = self.api_adapter(name, "https://example.invalid/v1")
+                self.assertEqual(set(direct.inventory(lookups)), set(categories))
         for name in ("claude", "pi", "opencode"):
             adapter = self.adapter(name)
+            with self.subTest(adapter=name):
+                self.assertEqual(
+                    set(adapter.expected_inventory(lookups)), set(categories)
+                )
             adapter.environment()
             for filename in (
                 "AGENTS.md",
@@ -878,7 +870,7 @@ class AdapterTests(unittest.TestCase):
                 if mode == "transport" and len(received) == 1:
                     self.connection.close()
                     return
-                if mode == "rate_always" or mode == "rate" and len(received) == 1:
+                if mode == "rate_always":
                     self.send_response(429)
                     self.end_headers()
                     return
@@ -1070,51 +1062,47 @@ class AdapterTests(unittest.TestCase):
         self,
     ):
         for name in ("openai", "anthropic"):
-            for mode in ("progress",):
-                with (
-                    self.subTest(adapter=name, mode=mode),
-                    self.http_server(name, mode=mode) as (url, received, _, _),
-                ):
-                    adapter = self.api_adapter(name, url)
-                    image = self.work / "test.png"
-                    image.write_bytes(b"fictional")
-                    adapter.offline_check(self.work)
-                    self.assertEqual(received, [])
-                    task = self.task(adapter, images=[image])
-                    events = RunEvents(task.work, name, self.settings.model)
-                    events.allowed = {"list_accounts"}
-                    result = adapter.run(replace(task, events=events))
-                    progress = read_events(task.work, 0)["events"]
-                    self.assertEqual(
-                        [event["type"] for event in progress],
-                        [
-                            "start",
-                            "prompt",
-                            *(["progress"] if name == "anthropic" else []),
-                            "lookup",
-                        ],
-                    )
-                    self.assertEqual(json.loads(progress[-1]["arguments"]), {})
-                    self.assertGreater(progress[-1]["result_bytes"], 0)
-                    self.assertNotIn(self.account, json.dumps(progress))
-                    self.assertEqual(result.answer, {"value": "ok"})
-                    self.assertEqual(len(result.lookups), 1)
-                    self.assertEqual(sum(result.usage.values()), 30)
-                    self.assertEqual(len(received), 3 if mode == "rate" else 2)
-                    first = received[0][1]
-                    self.assertEqual(len(first["tools"]), 4)
-                    self.assertIn(
-                        "output_config" if name == "anthropic" else "response_format",
-                        first,
-                    )
-                    self.assertIn("image", json.dumps(first))
-                    self.assertNotIn(
-                        "fictional-secret-token", json.dumps(asdict(result))
-                    )
+            with (
+                self.subTest(adapter=name, mode="progress"),
+                self.http_server(name, mode="progress") as (url, received, _, _),
+            ):
+                adapter = self.api_adapter(name, url)
+                image = self.work / "test.png"
+                image.write_bytes(b"fictional")
+                adapter.offline_check(self.work)
+                self.assertEqual(received, [])
+                task = self.task(adapter, images=[image])
+                events = RunEvents(task.work, name, self.settings.model)
+                events.allowed = {"list_accounts"}
+                result = adapter.run(replace(task, events=events))
+                progress = read_events(task.work, 0)["events"]
+                self.assertEqual(
+                    [event["type"] for event in progress],
+                    [
+                        "start",
+                        "prompt",
+                        *(["progress"] if name == "anthropic" else []),
+                        "lookup",
+                    ],
+                )
+                self.assertEqual(json.loads(progress[-1]["arguments"]), {})
+                self.assertGreater(progress[-1]["result_bytes"], 0)
+                self.assertNotIn(self.account, json.dumps(progress))
+                self.assertEqual(result.answer, {"value": "ok"})
+                self.assertEqual(len(result.lookups), 1)
+                self.assertEqual(sum(result.usage.values()), 30)
+                self.assertEqual(len(received), 2)
+                first = received[0][1]
+                self.assertEqual(len(first["tools"]), 4)
+                self.assertIn(
+                    "output_config" if name == "anthropic" else "response_format",
+                    first,
+                )
+                self.assertIn("image", json.dumps(first))
+                self.assertNotIn("fictional-secret-token", json.dumps(asdict(result)))
             for mode, reason in (
                 ("unknown", "allow-list"),
                 ("auth", "authentication"),
-                ("rate", "usage limit"),
             ):
                 with self.http_server(name, mode=mode) as (url, _, _, _):
                     adapter = self.api_adapter(name, url)

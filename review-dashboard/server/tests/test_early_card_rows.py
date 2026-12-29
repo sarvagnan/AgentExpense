@@ -1,4 +1,4 @@
-"""Card rows dated before their statement period (step 7A2); every statement is invented.
+"""Card rows dated before their statement period; every statement is invented.
 
 A card statement lists each purchase posted in its billing period under the day
 the purchase was made, so a purchase made a few days before the period starts
@@ -90,7 +90,7 @@ FEBRUARY = ("2026-01-29", "2026-02-28")
 
 
 class EarlyCardRows(Fixture):
-    def card(self, *, personal=False, opening=True, start_date=None):
+    def card(self, *, personal=False, opening=True, start_date=None, owed="0.00"):
         docs = self.load()
         accounts = docs[self.ledger / "data/accounts.json"]
         accounts["accounts"].update(
@@ -111,8 +111,8 @@ class EarlyCardRows(Fixture):
                         day,
                         "Opening card balance",
                         [
-                            posting(CARD, "0.00"),
-                            posting("Equity:Opening Balances", "0.00"),
+                            posting(CARD, "-" + owed if owed != "0.00" else owed),
+                            posting("Equity:Opening Balances", owed),
                         ],
                     )
                 ],
@@ -328,6 +328,7 @@ class EarlyCardRows(Fixture):
             ),
             "February.pdf",
         )
+        self.assertEqual(february["statement"]["readerPersonal"], personal)
         self.assertTrue(all(c["ok"] for c in february["checks"]))
         item = self.item(february, "2026-01-27")
         self.assertEqual((item["rule"], item["entry_id"]), ("exact", late["id"]))
@@ -469,19 +470,7 @@ class EarlyCardRows(Fixture):
         )
 
     def test_agent_read_card_statement_accepts_an_early_row(self):
-        self.card()
-        docs = self.load()
-        docs[self.ledger / "data/expenses/2025.json"][0]["postings"][0]["amount"] = (
-            "-100.00"
-        )
-        docs[self.ledger / "data/expenses/2025.json"][0]["postings"][1]["amount"] = (
-            "100.00"
-        )
-        dump(
-            self.ledger / "data/expenses/2025.json",
-            docs[self.ledger / "data/expenses/2025.json"],
-        )
-        self.checkpoint("Fictional card debt")
+        self.card(owed="100.00")
         # Printed debt: 100 owed, a 10.00 purchase two days before the period, a 2.00 refund.
         rows = table("INR")
         rows[2][1], rows[3][1] = "100.00", "108.00"
@@ -577,19 +566,7 @@ class EarlyCardRows(Fixture):
         )
 
     def test_start_date_still_classifies_each_early_purchase_by_its_own_date(self):
-        sessions = self.card(start_date="2025-12-30")
-        docs = self.load()
-        docs[self.ledger / "data/expenses/2025.json"][0]["postings"][0]["amount"] = (
-            "-30.00"
-        )
-        docs[self.ledger / "data/expenses/2025.json"][0]["postings"][1]["amount"] = (
-            "30.00"
-        )
-        dump(
-            self.ledger / "data/expenses/2025.json",
-            docs[self.ledger / "data/expenses/2025.json"],
-        )
-        self.checkpoint("Fictional balance owed on the start date")
+        sessions = self.card(start_date="2025-12-30", owed="30.00")
         session = self.read(
             sessions,
             card_text(

@@ -40,10 +40,8 @@ def card_pdf(currency, start, end, previous, rows, prefix):
         purchases=f"{purchases:.2f}",
         due=f"{previous + purchases:.2f}",
         rows="\n".join(
-            f"{day} | {serial} | {name} | {amount} | Debit | |"
-            for day, serial, name, amount in [
-                (d, f"{prefix}-{i:03d}", n, a) for i, (d, n, a) in enumerate(rows, 1)
-            ]
+            f"{day} | {prefix}-{i:03d} | {name} | {amount} | Debit | |"
+            for i, (day, name, amount) in enumerate(rows, 1)
         ),
     )
     return statement_pdf(text)

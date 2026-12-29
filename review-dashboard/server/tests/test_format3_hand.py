@@ -1,13 +1,11 @@
 """Hand changes: make hand-edit and make commit (scripts/ledger/hand_commit.py)."""
 
 from contextlib import redirect_stdout
-from importlib.util import find_spec
 import io
 import json
 import os
 import subprocess
 import sys
-import unittest
 from unittest.mock import patch
 
 from support import Fixture, entry, posting
@@ -16,9 +14,6 @@ from store import dump, read_json
 import extension_update
 import hand_commit
 
-needs_core = unittest.skipUnless(
-    find_spec("agentexpense_core"), "optional core wheel unavailable"
-)
 LUNCH = "Bills/2026-10-05/fictional-lunch.md"
 TEA = "Bills/2025-12-30/fictional-tea.md"
 
@@ -39,7 +34,6 @@ def comparable(row):
     return {key: value for key, value in row.items() if key not in drop}
 
 
-@needs_core
 class Format3HandTests(Fixture):
     def setUp(self):
         super().setUp()
@@ -102,11 +96,6 @@ class Format3HandTests(Fixture):
                 ),
             }
 
-    def revision(self):
-        from format3_store import revision
-
-        return revision(self.ledger)
-
     def edit(self, tree, year, change):
         path = tree / f"data/expenses/{year}.json"
         entries = read_json(path)
@@ -120,14 +109,14 @@ class Format3HandTests(Fixture):
         from review_lookup import ReviewLookup, issue_grant, recorded_revision
 
         self.activate_format3()
-        before = self.revision()
+        before = self.head()
         self.edit(self.open(), "2026", self.describe("First correction"))
         self.run_hand("commit", message="Correct the lunch", actor="user")
-        saved = self.revision()
+        saved = self.head()
         line = self.export()["audit"][-1]
         self.edit(self.open(), "2026", self.describe("Later correction"))
         self.run_hand("commit", message="Correct lunch again", actor="user")
-        grant = issue_grant(self.ledger, self.base, self.revision(), [line["id"]])
+        grant = issue_grant(self.ledger, self.base, self.head(), [line["id"]])
         review = ReviewLookup(self.ledger, grant)
         self.assertEqual(review.revision("outside")["status"], "outside_grant")
         self.assertEqual(review.revision(line["id"], 1)["status"], "invalid_parent")
@@ -169,7 +158,7 @@ class Format3HandTests(Fixture):
             expected["evidence"][-1] = path
             self.assertEqual(after[year], [expected])
         grant = issue_grant(
-            self.ledger, self.base, self.revision(), [after["audit"][-1]["id"]]
+            self.ledger, self.base, self.head(), [after["audit"][-1]["id"]]
         )
         [handle] = [h for h, s in grant.evidence.items() if s["path"] == path]
         result = ReviewLookup(self.ledger, grant).evidence(handle)
@@ -233,7 +222,7 @@ class Format3HandTests(Fixture):
         self.checkpoint("Cite older export")
         self.activate_format3()
         (self.ledger / "link.csv").symlink_to(self.ledger / LUNCH)
-        old = self.revision()
+        old = self.head()
         for name in (
             "../link.csv",
             "/tmp/export.csv",
@@ -244,14 +233,14 @@ class Format3HandTests(Fixture):
             with self.assertRaises((ValueError, OSError)):
                 self.run_hand("edit", "--file-export", name, "--all-citations")
             self.assertIsNone(hand_commit.find(self.ledger))
-        self.assertEqual(self.revision(), old)
+        self.assertEqual(self.head(), old)
 
     def test_open_copies_evidence_and_a_second_open_names_the_folder(self):
         self.activate_format3()
         tree = self.open()
         self.assertEqual(tree.parent, self.ledger / "drafts/hand")
         base = read_json(tree / "base.json")
-        self.assertEqual(base["revision"], self.revision())
+        self.assertEqual(base["revision"], self.head())
         self.assertIn(LUNCH, base["files"])
         self.assertFalse((tree / LUNCH).samefile(self.ledger / LUNCH))
         self.assertFalse((tree / ".format3").exists())
@@ -297,7 +286,6 @@ class Format3HandTests(Fixture):
         self.assertEqual(len(after["changes"]), len(before["changes"]) + 1)
         self.assertEqual(after["changes"][-1]["message"], "Correct the lunch")
         self.assertEqual(len(after["audit"]), len(before["audit"]) + 1)
-        # The same line format 2 wrote for this edit.
         self.assertEqual(
             comparable(after["audit"][-1]),
             dict(
@@ -349,12 +337,12 @@ class Format3HandTests(Fixture):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_hand("commit", message="Fix once", actor="user")
         self.assertEqual(hand_commit.find(self.ledger), tree)
-        committed = self.revision()
+        committed = self.head()
         output = self.run_hand("commit", message="Fix once", actor="user")
         self.assertIn(
             f"already committed (with its first message) as change {committed}", output
         )
-        self.assertEqual(self.revision(), committed)
+        self.assertEqual(self.head(), committed)
         self.assertIsNone(hand_commit.find(self.ledger))
         after = self.export()
         self.assertEqual(len(after["changes"]), len(before["changes"]) + 1)
@@ -362,7 +350,7 @@ class Format3HandTests(Fixture):
 
     def test_a_file_saved_during_the_commit_is_never_lost(self):
         self.activate_format3()
-        before = self.revision()
+        before = self.head()
         tree = self.open()
         self.edit(tree, "2026", self.describe("Fictional lunch, first"))
         check = hand_commit.check
@@ -377,7 +365,7 @@ class Format3HandTests(Fixture):
                 r"data/expenses/2026\.json changed in .* nothing was committed",
             ):
                 self.run_hand("commit", message="Fix", actor="user")
-        self.assertEqual(self.revision(), before)
+        self.assertEqual(self.head(), before)
         self.assertEqual(hand_commit.find(self.ledger), tree)
         finish = hand_commit.finish
 
@@ -417,13 +405,13 @@ class Format3HandTests(Fixture):
         self.edit(tree, "2026", self.describe("Fictional lunch, mine"))
         # A price-only save (as the daily price job makes) refuses an entries-only edit.
         self.save_between(self.prices)
-        saved = self.revision()
+        saved = self.head()
         with self.assertRaisesRegex(
             ValueError,
             r"saved since: data/prices/mutual-funds\.prices\).*ARGS=--rebase",
         ):
             self.run_hand("commit", message="Mine", actor="user")
-        self.assertEqual(self.revision(), saved)
+        self.assertEqual(self.head(), saved)
         self.assertEqual(hand_commit.find(self.ledger), tree)
         output = self.run_hand("edit", "--rebase")
         self.assertIn("keeping your changes to data/expenses/2026.json", output)
@@ -457,7 +445,7 @@ class Format3HandTests(Fixture):
 
     def test_refusals_write_nothing_and_keep_the_folder(self):
         self.activate_format3()
-        before = self.revision()
+        before = self.head()
         tree = self.open()
         self.assertIn("changes no ledger data", self.run_hand("commit", message="x"))
         unbalanced = read_json(tree / "data/expenses/2026.json")
@@ -484,7 +472,7 @@ class Format3HandTests(Fixture):
             ValueError, "Not part of the ledger store: notes.txt"
         ):
             self.run_hand("commit", message="Note", actor="user")
-        self.assertEqual(self.revision(), before)
+        self.assertEqual(self.head(), before)
         self.assertEqual(hand_commit.find(self.ledger), tree)
 
     def extend(self, tree, name="project", fields=("client",), listed=True):
@@ -542,7 +530,7 @@ class Format3HandTests(Fixture):
         with self.assertRaisesRegex(ValueError, "by=user or by=agent"):
             self.run_extension(actor=None)
         result = self.run_extension()
-        self.assertEqual((result["changed"], result["commit"]), (3, self.revision()))
+        self.assertEqual((result["changed"], result["commit"]), (3, self.head()))
         self.assertEqual(self.groups(), [{"fuel": None, "project": None}] * 2)
         with pinned_export(self.ledger) as export:
             [kept] = read_json(export / "data/trash.json")
@@ -566,7 +554,7 @@ class Format3HandTests(Fixture):
             lambda row: row["extensions"].update(project={"client": "Fable Studio"}),
         )
         self.run_hand("commit", message="Name the client", actor="user")
-        held = self.revision()
+        held = self.head()
         for change in (dict(fields=("customer",)), dict(listed=False)):
             tree = self.open()
             self.extend(tree, **change)
@@ -575,7 +563,7 @@ class Format3HandTests(Fixture):
                 self.run_extension()
             self.assertEqual(hand_commit.digests(tree), typed)
             self.run_hand("edit", "--discard")
-        self.assertEqual(self.revision(), held)
+        self.assertEqual(self.head(), held)
 
         # An added field reaches the entry that has values; once clear, the extension goes.
         self.extend(self.open(), fields=("client", "site"))
@@ -593,7 +581,7 @@ class Format3HandTests(Fixture):
 
     def test_extension_update_refuses_other_changes_and_restores_on_failure(self):
         self.activate_format3()
-        before = self.revision()
+        before = self.head()
         tree = self.open()
         entries = tree / "data/expenses/2026.json"
         saved = entries.read_bytes()
@@ -609,7 +597,7 @@ class Format3HandTests(Fixture):
             with self.assertRaisesRegex(ValueError, "injected"):
                 self.run_extension()
         self.assertEqual(hand_commit.digests(tree), typed)
-        self.assertEqual(self.revision(), before)
+        self.assertEqual(self.head(), before)
 
         # Entries a killed run left in the folder are planned again, and counted.
         for year in ("2025", "2026"):
@@ -627,10 +615,10 @@ class Format3HandTests(Fixture):
         with patch.object(hand_commit, "finish", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
                 self.run_extension()
-        committed = self.revision()
+        committed = self.head()
         self.assertEqual(hand_commit.find(self.ledger), tree)
         self.assertEqual(self.run_extension()["commit"], committed)
-        self.assertEqual(self.revision(), committed)
+        self.assertEqual(self.head(), committed)
         self.assertIsNone(hand_commit.find(self.ledger))
         self.assertEqual(self.groups(), [{"fuel": None, "project": None}] * 2)
 

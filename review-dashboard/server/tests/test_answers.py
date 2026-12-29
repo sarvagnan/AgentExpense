@@ -7,19 +7,18 @@ import shutil
 from support import Fixture, metadata, ready
 from drafts import Drafts
 from hand_finish import preview
-from transactions import ProposalError, Transaction, payment
+from transactions import AccountError, to_store, ProposalError, Transaction, payment
 from settings import APPLICATION
-from answers import AnswerError, check
+from answers import to_form, AnswerError, check
 from store import dump, read_json
+from generate_ledger import render_entry
+from receipts import payment_rows
 
 LEARNING = {"course": "Fictional pottery class", "hours": "2.50", "level": "beginner"}
 
 
 class AnswerTests(Fixture):
     def test_hand_form_keeps_paragraphs_and_refuses_other_controls(self):
-        from answers import to_form
-        from generate_ledger import render_entry
-
         drafts = Drafts(self.ledger)
         draft = drafts.create("Fictional lunch")
         answer = ready(new=False)
@@ -88,7 +87,6 @@ class AnswerTests(Fixture):
         self.assertEqual(
             payment({"postings": [points, cash]}, accounts)["total"], "135.00 INR"
         )
-        from receipts import payment_rows
 
         self.assertEqual(
             [
@@ -347,8 +345,6 @@ class AnswerTests(Fixture):
 
 class AccountNameTests(Fixture):
     def test_new_accounts_with_spaces_hledger_misreads_are_refused(self):
-        from transactions import AccountError, to_store
-
         for name, reason in (
             ("Expenses:Fictional Cafe", "U+00A0"),
             ("Expenses:Fictional Cafe", "U+2009"),
@@ -366,8 +362,6 @@ class AccountNameTests(Fixture):
 
 class PersonAmountTests(Fixture):
     def form(self, amount):
-        from answers import to_form
-
         value = to_form(ready(new=False), self.ledger)
         value["attachment-names"] = []
         value["entry"]["postings"][0]["amount"] = amount

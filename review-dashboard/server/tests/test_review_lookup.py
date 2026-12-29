@@ -13,16 +13,33 @@ from unittest.mock import patch
 from agent_gate import fingerprint, get_gate
 from agent_pause import AgentPause
 from core_reads import core_loader
-from support import Fixture, entry, posting
+from support import addition, png, Fixture, entry, posting
 from settings import Settings
+import openpyxl
+from PIL import Image
+from app import create_app
+from audit import append, records
+from cited_statement_fixtures import file_bytes
+from fastapi.testclient import TestClient
+from review_lookup import (
+    issue_grant,
+    PAGE,
+    ReviewLookup,
+    encode,
+    ReviewGrant,
+    probe_grant,
+    committed_snapshot,
+    review_task,
+)
+from store import dump
+from test_agent import pdf_bytes
+from weekly_review_batch import scope, evidence_passes, TEXT_PAGE_CHARS
 
 
 class ReviewLookupTests(Fixture):
     def setUp(self):
         super().setUp()
         self.work = self.base
-        from audit import append, event
-        from store import dump
 
         identity = "0000000000000001"
         dump(
@@ -41,34 +58,14 @@ class ReviewLookupTests(Fixture):
         )
         append(
             self.ledger,
-            event(
-                "draft",
-                draft_id="f" * 32,
-                outcome="added",
-                text="Fictional workshop",
-                saved_at=None,
-                pieces=None,
-                files=[],
-                questions=[],
-                runs=[],
-                proposal=None,
-                doubts=[],
-                check_errors=[],
-                error=None,
-                entry_id=identity,
-            ),
+            addition(identity, draft_id="f" * 32, text="Fictional workshop"),
         )
 
     def revision(self, line):
-        from review_lookup import issue_grant
-
         with patch("review_lookup.committed_snapshot", return_value=self.view):
             return issue_grant(self.ledger, self.work, self.head(), [line], {})
 
     def test_history_pages_read_one_diff_and_require_the_complete_cursor(self):
-        from audit import records
-        from review_lookup import PAGE, ReviewLookup, encode
-
         line = records(self.view)[0]["id"]
         receipts = self.work / "cursor-receipts.jsonl"
         grant = replace(self.revision(line), link_changes=True)
@@ -109,9 +106,6 @@ class ReviewLookupTests(Fixture):
             diff.assert_called_with(line, 1)
 
     def test_review_lookup_pages_and_budget(self):
-        from audit import records
-        from review_lookup import PAGE, ReviewLookup, encode
-
         line = records(self.view)[0]["id"]
         grant = self.revision(line)
         store = ReviewLookup(self.ledger, grant)
@@ -186,8 +180,6 @@ class ReviewLookupTests(Fixture):
         )
 
     def test_filed_credits_span_pages_but_stay_with_the_granted_statement(self):
-        from review_lookup import ReviewGrant, ReviewLookup
-
         summary = dict(
             kind="card", id="a" * 16, source="Bills/card.pdf", credits="10.30", rows=4
         )
@@ -247,9 +239,6 @@ class ReviewLookupTests(Fixture):
         self.assertEqual(partial["printed_credits"], "10.30")
 
     def test_review_lookup_refuses_forged_grants_and_paths(self):
-        from audit import records
-        from review_lookup import ReviewLookup
-
         line = records(self.view)[0]["id"]
         grant = self.revision(line)
         store = ReviewLookup(self.ledger, grant)
@@ -346,8 +335,6 @@ class ReviewLookupTests(Fixture):
                 self.ledger, settings=replace(review, model="fictional/other")
             ).status()
         )
-        from app import create_app
-        from fastapi.testclient import TestClient
 
         self.activate_format3()
         status = (
@@ -364,19 +351,12 @@ class ReviewLookupTests(Fixture):
 class CommittedReviewTests(Fixture):
     def lookup(self, evidence):
         """A lookup that may read these sources, once the ledger holds their files."""
-        from review_lookup import ReviewLookup, probe_grant
 
         self.checkpoint("File fictional evidence")
         grant = replace(probe_grant(self.view), revision=self.head(), evidence=evidence)
         return ReviewLookup(self.ledger, grant)
 
     def test_review_transports_use_the_same_committed_batch(self):
-        from audit import event
-        from PIL import Image
-        from review_lookup import committed_snapshot, review_task
-        from store import dump
-        from weekly_review_batch import scope
-
         proof = self.ledger / "Bills/folder/receipt.png"
         proof.parent.mkdir()
         Image.new("RGB", (10, 10), "white").save(proof)
@@ -398,12 +378,10 @@ class CommittedReviewTests(Fixture):
 
         hand = self.hand_edit(edit)
         original_revision = self.head()
-        record = event(
-            "draft",
+        record = addition(
+            identity,
             draft_id="f" * 32,
-            outcome="added",
             text="Fictional workshop",
-            saved_at=None,
             pieces={"source": "Bills/ungranted.png"},
             files=[
                 {
@@ -411,13 +389,6 @@ class CommittedReviewTests(Fixture):
                     "filed_path": "Bills/folder/receipt.png",
                 }
             ],
-            questions=[],
-            runs=[],
-            proposal=None,
-            doubts=[],
-            check_errors=[],
-            error=None,
-            entry_id=identity,
         )
         self.add_audit(record)
         self.checkpoint("Fictional committed review fixture")
@@ -464,7 +435,6 @@ class CommittedReviewTests(Fixture):
         )
         self.assertEqual(history["commit"], original_revision)
         self.assertIn("Bills/folder/receipt.png", history["diff"])
-        from review_lookup import ReviewLookup
 
         with self.assertRaisesRegex(ValueError, "evidence_unavailable"):
             ReviewLookup(self.ledger, grant).source("Bills/folder", original_revision)
@@ -543,8 +513,6 @@ class CommittedReviewTests(Fixture):
                 tools.call("review_evidence", {"evidence_id": evidence, **forgery})
 
     def test_review_refuses_decompression_bomb(self):
-        from PIL import Image
-
         path = "Bills/fictional.png"
         Image.new("1", (2001, 2000)).save(self.ledger / path)
         lookup = self.lookup({"receipt": {"path": path}})
@@ -555,9 +523,6 @@ class CommittedReviewTests(Fixture):
         self.assertIsNone(lookup.evidence_pages("receipt"))
 
     def test_unfiled_workbooks_use_cited_cells(self):
-        from cited_statement_fixtures import file_bytes
-        from weekly_review_batch import evidence_passes
-
         for suffix in ("xls", "xlsx"):
             with self.subTest(suffix=suffix):
                 name = "Bills/ledger." + suffix
@@ -572,9 +537,6 @@ class CommittedReviewTests(Fixture):
                 self.assertEqual(lookup.evidence("book", 2)["status"], "invalid_page")
 
     def test_workbook_passes_cover_every_cell_and_refresh_after_source_change(self):
-        import openpyxl
-        from weekly_review_batch import evidence_passes, TEXT_PAGE_CHARS
-
         name = "Bills/sheets.xlsx"
         book = openpyxl.Workbook()
         for n in range(900):
@@ -603,7 +565,6 @@ class CommittedReviewTests(Fixture):
         self.assertEqual(lookup.evidence("sheet")["status"], "evidence_unavailable")
 
     def test_text_evidence_validation_and_filed_workbook_status(self):
-
         files = {
             "statement.xlsx": b"Fictional export",
             "unfiled.xls": b"Fictional workbook",
@@ -642,7 +603,6 @@ class CommittedReviewTests(Fixture):
         self.assertEqual(lookup.evidence("unfiled.xls")["status"], "unsupported")
 
     def test_reviewer_reads_sources_through_the_upload_cap(self):
-
         limit = 25 * 1024 * 1024
         path, over = "Bills/fictional-large.txt", "Bills/fictional-too-large.txt"
         for name, size in ((path, limit), (over, limit + 1)):
@@ -655,8 +615,6 @@ class CommittedReviewTests(Fixture):
         self.assertIsNone(lookup.source(over, None))
 
     def test_review_keeps_required_image_when_owner_file_exceeds_byte_budget(self):
-        from support import png
-
         proof = png()
         sources = {
             "required": {"path": "Bills/z-proof.png"},
@@ -677,8 +635,6 @@ class CommittedReviewTests(Fixture):
             )
 
     def test_wide_image_tiles_follow_exif_orientation(self):
-        from PIL import Image
-
         image = Image.new("RGB", (500, 120), "black")
         image.paste("white", (250, 0, 500, 120))
         for rotation, size in ((1, (179, 120)), (6, (120, 179))):
@@ -698,9 +654,6 @@ class CommittedReviewTests(Fixture):
                     self.assertGreater(last.getpixel(center)[0], 235)
 
     def test_pdf_visual_overflow_keeps_searchable_pages_available(self):
-        from PIL import Image
-        from test_agent import pdf_bytes
-
         with Image.new("RGB", (100, 100), "white") as scan:
             scan.save(
                 self.ledger / "Bills/scan.pdf",
@@ -720,8 +673,6 @@ class CommittedReviewTests(Fixture):
         self.assertEqual(lookup.evidence("searchable", page=1)["status"], "available")
 
     def test_tile_render_failure_leaves_the_source_unavailable(self):
-        from PIL import Image
-
         path = "Bills/scroll.png"
         Image.new("RGB", (100, 350)).save(self.ledger / path)
         lookup = self.lookup({"receipt": {"path": path}})

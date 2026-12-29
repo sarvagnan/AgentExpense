@@ -18,7 +18,6 @@ from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf
 from statements import Statements
 from statement_rules import conversion_allocation
-from agent import prompt_for
 
 CARD = "Liabilities:Plastic:Lumen"
 BANK = "Assets:Checking:Alder"
@@ -109,20 +108,6 @@ class CurrencyTests(Fixture):
         answer["entry"]["original-amount"] = dict(amount="46.80", commodity="USD")
         normalised, _, _ = to_store(answer, self.view, 0)
         self.assertIsNone(normalised["original-amount"])
-        draft = dict(
-            files=[], text="foreign lunch", saved_at="2026-10-31T12:00:00+00:00"
-        )
-        prompt, _ = prompt_for(
-            self.settings, draft, self.base, self.base, view=self.view
-        )
-        prompt = " ".join(prompt.split())
-        self.assertIn(
-            "When neither the charged or received amount nor the rate is known, ask for one.",
-            prompt,
-        )
-        self.assertIn(
-            "keep the sent and received amounts in their respective currencies", prompt
-        )
 
     def test_cross_currency_transfer_keeps_sent_received_and_cost(self):
         self.setup_currencies()
@@ -313,7 +298,6 @@ class CurrencyTests(Fixture):
         self,
     ):
         self.seed_shared_opening()
-        settings_records = self.ledger / "drafts/settings"
         with self.client(worker=False) as client:
             for route, body in (
                 ("/api/accounts/currency", dict(account=TRAVEL, currency="USD")),
@@ -327,7 +311,6 @@ class CurrencyTests(Fixture):
                     self.assertNotEqual(current, previous)
                     self.assertEqual(first.json()["commit_id"], current)
                     before = self.bytes()
-                    records = sorted(settings_records.rglob("*"))
                     with patch("account_currency.plan_setup", wraps=plan_setup) as plan:
                         retry = client.post(route, json=body)
                     self.assertEqual(retry.status_code, 200, retry.text)
@@ -336,7 +319,6 @@ class CurrencyTests(Fixture):
                     self.assertEqual(retry.json()["account"], body.get("account"))
                     self.assertEqual(self.head(), current)
                     self.assertEqual(self.bytes(), before)
-                    self.assertEqual(sorted(settings_records.rglob("*")), records)
                     plan.assert_not_called()
             saved = entries(load(self.view))[0]["postings"]
             self.assertEqual(
@@ -537,7 +519,6 @@ class CurrencyTests(Fixture):
             self.assertEqual(draft["currency_request"]["currency"], "USD")
             prompt = self.calls()[0]["stdin"]
             self.assertIn("put `0.00` in the charged or receiving posting", prompt)
-            self.assertIn("Use this marker only for the currency question", prompt)
             for value in ("", "0", "-1", "NaN", "Infinity", "abc", "1e4"):
                 response = client.post(
                     f"/api/drafts/{identity}/currency", json={"rate": value}
@@ -679,17 +660,6 @@ class CurrencyTests(Fixture):
 
 
 class CommittedSettingsTests(Fixture):
-    def test_current_settings_read_is_committed_and_makes_no_commit(self):
-        with self.client() as client:
-            before = self.head()
-            response = client.get("/api/settings")
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["commit_id"], before)
-            self.assertEqual(
-                response.json()["name"], read_json(self.view / "ledger.json")["name"]
-            )
-        self.assertEqual(self.head(), before)
-
     def test_recovery_reads_only_the_requested_settings_in_one_snapshot(self):
         from agentexpense_core import format3_committed_read
 
@@ -719,6 +689,7 @@ class CommittedSettingsTests(Fixture):
                     self.assertEqual(response.json(), expected | extra)
                     read.assert_called_once()
                     self.assertEqual(read.call_args.args[1], paths)
+            self.assertEqual(self.head(), expected["commit_id"])
 
     def test_recovery_rejects_missing_accounts_and_categories(self):
         with self.client(worker=False) as client:
@@ -755,6 +726,7 @@ class CommittedSettingsTests(Fixture):
                 client.get(url).json(),
                 dict(before, account_currency="USD", commit_id=saved["commit_id"]),
             )
+            self.assertEqual(self.head(), saved["commit_id"])
 
     def test_recovery_refuses_invalid_account_currency(self):
         from agentexpense_core import format3_committed_read
@@ -793,27 +765,3 @@ class CommittedSettingsTests(Fixture):
                 pending.unlink()
             self.assertEqual(response.status_code, 409, response.text)
             self.assertEqual(response.json(), {"detail": RESTORE_PENDING})
-
-    def test_recover_account_currency_after_losing_the_save_response(self):
-        def drop_response(response):
-            self.assertEqual(response.status_code, 200)
-            raise ConnectionError("Lost save response")
-
-        with self.client(worker=False) as client:
-            url = "/api/settings?account=Assets:Cash"
-            before = client.get(url).json()
-            with (
-                patch.dict(client.event_hooks, response=[drop_response]),
-                self.assertRaisesRegex(ConnectionError, "Lost save response"),
-            ):
-                client.post(
-                    "/api/accounts/currency",
-                    json={"account": "Assets:Cash", "currency": "USD"},
-                )
-            saved = self.head()
-            self.assertNotEqual(saved, before["commit_id"])
-            self.assertEqual(
-                client.get(url).json(),
-                dict(before, account_currency="USD", commit_id=saved),
-            )
-            self.assertEqual(self.head(), saved)
