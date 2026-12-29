@@ -527,8 +527,11 @@ const recovered = () =>
 test("Back to Queue before a correction's claim arrives saves recovered edits with its token", async () => {
   const g = handHarness(true, recovered());
   try {
+    const fields = () => g.nodes().find((n) => n.props?.className === "hand-fields");
+    assert.ok(!fields().props.disabled);
     g.button("Back to Queue").props.onClick();
     await g.h.settle();
+    assert.ok(fields().props.disabled, "Nothing typed while Back waits can be lost");
     assert.deepEqual(
       g.calls.map((c) => c[0]),
       ["claim"],

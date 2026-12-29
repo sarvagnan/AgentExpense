@@ -278,7 +278,9 @@ export default function HandFinish({
     [newAccounts, setNewAccounts] = useState<string[]>([]),
     [ticks, setTicks] = useState<string[]>([]),
     [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    // Back, Cancel and Discard lock the fields, so nothing typed while they wait is lost.
+    [leaving, setLeaving] = useState(false);
   const latestTicks = useRef(ticks);
   latestTicks.current = ticks;
   const [issue, setIssue] = useState<FieldIssue | null>(null);
@@ -616,11 +618,13 @@ export default function HandFinish({
   async function back() {
     const names = editRecoveryNames(draft.id);
     if (submitting.current || pendingSave() || saved.current) {
-      clearRetained(names);
+      // A pending Save clears the edits it sent once it succeeds.
+      if (saved.current) clearRetained(names);
       await onDone();
       return;
     }
     stopAutosave();
+    setLeaving(true);
     setBusy(true);
     try {
       await chain.current.catch(() => {});
@@ -629,6 +633,7 @@ export default function HandFinish({
       if (token.current) {
         const retained = retainedSnapshot(names);
         await persist(true);
+        if (!active.current) return;
         await api.release(draft.id, token.current, latest.current || undefined);
         saved.current = true;
         clearEditRecovery(draft.id, retained);
@@ -637,6 +642,7 @@ export default function HandFinish({
       if (active.current) await onDone();
     } catch (e) {
       departing.current = false;
+      setLeaving(false);
       if (e instanceof ApiError && e.refusal) setRefusal(e.refusal);
       else setError((e as Error).message);
       setBusy(false);
@@ -656,6 +662,7 @@ export default function HandFinish({
     const names = editRecoveryNames(draft.id),
       retained = retainedSnapshot(names);
     cancelling.current = true;
+    setLeaving(true);
     stopAutosave();
     setBusy(true);
     setError("");
@@ -687,12 +694,14 @@ export default function HandFinish({
       if (active.current) {
         setError((e as Error).message);
         setBusy(false);
+        setLeaving(false);
       }
     }
   }
   async function discard() {
     if (busy || directBusy || unknownWrite || uncertainCorrection.current) return;
     discarding.current = true;
+    setLeaving(true);
     stopAutosave();
     setBusy(true);
     setError("");
@@ -709,7 +718,10 @@ export default function HandFinish({
       });
       if (result?.trashed === false) {
         discarding.current = false;
-        if (active.current) setBusy(false);
+        if (active.current) {
+          setBusy(false);
+          setLeaving(false);
+        }
         return;
       }
       if (active.current) await onDone();
@@ -719,6 +731,7 @@ export default function HandFinish({
       if (active.current) {
         setError((e as Error).message);
         setBusy(false);
+        setLeaving(false);
       }
     }
   }
@@ -902,7 +915,7 @@ export default function HandFinish({
             <p className="sr-only" role={issue?.message && !refusal ? "alert" : undefined}>
               {issue?.message}
             </p>
-            <fieldset className="hand-fields" disabled={cancelling.current || discarding.current}>
+            <fieldset className="hand-fields" disabled={leaving}>
               <label>
                 Date
                 <input
