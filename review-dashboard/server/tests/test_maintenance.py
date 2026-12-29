@@ -24,6 +24,7 @@ class MaintenanceTests(unittest.TestCase):
         (self.root / "local.json").write_text(
             json.dumps({"service": {"systemd": UNIT}})
         )
+        (self.root / "VERSION").write_text("0.4.0\n")
         self.path = self.root / "state/update-run.json"
         self.calls, self.active, self.returncode = [], "active", 0
         self.result = {}
@@ -69,7 +70,9 @@ class MaintenanceTests(unittest.TestCase):
 
     def test_check_then_install_only_the_offered_release(self):
         maintenance = self.maintenance()
-        self.assertEqual(maintenance.status(), {"manage": True, "run": None})
+        self.assertEqual(
+            maintenance.status(), {"manage": True, "latest": None, "run": None}
+        )
         self.result = dict(state="available", to="0.5.0", notes="## [0.5.0]\n\n- New.")
         run = maintenance.request({"action": "check"})["run"]
         self.assertEqual((run["state"], run["to"]), ("available", "0.5.0"))
@@ -127,7 +130,7 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(len(held), 1)
 
     def test_an_update_that_cannot_start_or_dies_is_reported(self):
-        self.record(action="check", state="available", to="0.5.0")
+        self.record(action="check", state="available", to="0.5.0", installed="0.4.0")
         self.returncode = 1
         run = self.maintenance().request({"action": "install", "to": "0.5.0"})["run"]
         self.assertEqual(run["state"], "failed")
@@ -144,7 +147,40 @@ class MaintenanceTests(unittest.TestCase):
         self.record(action="install", state="running", to="0.5.0", step="Restarting")
         self.assertEqual(self.maintenance().status()["run"]["state"], "running")
         self.record(state="done")
+        (self.root / "VERSION").write_text("0.5.0\n")
         self.assertEqual(self.maintenance().status()["run"]["state"], "done")
+
+    def test_a_result_is_dropped_once_make_update_changed_the_version(self):
+        for values in (
+            dict(action="install", state="done", to="0.5.0", installed="0.4.0"),
+            dict(action="check", state="available", to="0.6.0", installed="0.5.0"),
+            dict(action="check", state="current", installed="0.5.0"),
+            dict(action="install", state="failed", to="0.5.0", installed="0.4.0"),
+        ):
+            with self.subTest(**values):
+                self.path.unlink(missing_ok=True)
+                self.record(**values)
+                (self.root / "VERSION").write_text("0.5.0\n")
+                self.assertIsNotNone(self.maintenance().status()["run"])
+                (self.root / "VERSION").write_text("0.6.0\n")
+                self.assertEqual(
+                    self.maintenance().status(),
+                    {"manage": True, "latest": None, "run": None},
+                )
+        with self.assertRaisesRegex(ValueError, "Check for updates again"):
+            self.maintenance().request({"action": "install", "to": "0.6.0"})
+
+    def test_the_release_that_the_daily_check_found_can_be_installed(self):
+        self.record(action="check", state="available", to="0.10.0", installed="0.4.0")
+        maintenance = self.maintenance()
+        self.assertEqual(maintenance.status("0.9.0")["latest"], "0.10.0")
+        self.assertEqual(maintenance.status("0.11.0")["latest"], "0.11.0")
+        with self.assertRaisesRegex(ValueError, "Check for updates again"):
+            maintenance.request({"action": "install", "to": "0.10.0"}, "0.11.0")
+        run = maintenance.request({"action": "install", "to": "0.11.0"}, "0.11.0")[
+            "run"
+        ]
+        self.assertEqual((run["state"], run["to"]), ("running", "0.11.0"))
 
     def test_restart_is_done_when_the_next_server_starts(self):
         maintenance = self.maintenance()

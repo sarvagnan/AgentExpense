@@ -62,7 +62,7 @@ ledger locations are refused.
 | Method and path | Body / effect |
 | --- | --- |
 | GET `api/health` | Health, worker status and `agent: {state, reason}` |
-| GET `api/update` | `{enabled, current}`; when `local.json` sets `updates.notice`, also `latest` (a newer release or null), `checkedAt`, `failed` and `command`. Never contacts the remote Adds `manage` and, when true, `run`: the last check, update or restart (`maintenance.py`). |
+| GET `api/update` | `{enabled, current}`; when `local.json` sets `updates.notice`, also `latest` (a newer release or null), `checkedAt`, `failed` and `command`. Never contacts the remote Adds `manage` and, when true, `run`: the last check, update or restart for the installed version (`maintenance.py`), and `latest` also from that check. |
 | POST `api/update` | `{action: check, install or restart, to}` starts it and answers 202 with the same status; 409 while another runs, for a release the last check didn't offer, or when `manage` is false. |
 | GET `api/full-check` | `{running, result}`: the last full check since the server started, with `computer` (`make doctor` rows) and `ledger` (`make verify-data`). |
 | POST `api/full-check` | Starts both checks and answers 202 with the same status; a running check is not started again (`full_check.py`). |

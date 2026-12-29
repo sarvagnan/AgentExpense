@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Settings › Installation & updates** says that you are on the latest version, or offers the newer one. It no longer shows the result of an old update after `make update` in a terminal, and it can install a release that the daily check found.
+
 ## [0.4.6] - 2026-12-30
 
 ### Fixed

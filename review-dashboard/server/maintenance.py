@@ -4,7 +4,7 @@ Only for a server that runs as the systemd user unit named in local.json. The wo
 `scripts/update.py`, the same as `make update`: this module starts it and reads the
 progress it records in the state directory. An update stops the server, and stopping a
 unit stops everything in it, so the update runs in a transient unit of its own. It
-installs only the release that the last check offered.
+installs only the newest release that the last check or the daily one found.
 """
 
 import json
@@ -17,6 +17,7 @@ import threading
 import time
 
 import local_settings
+import releases
 
 CHECK_TIMEOUT = 180
 FIELDS = ("action", "state", "to", "notes", "step", "message", "restored", "problems")
@@ -83,9 +84,18 @@ class Maintenance:
         temporary.write_text(json.dumps(record) + "\n")
         temporary.replace(self.path)
 
+    def version(self):
+        return (self.application / "VERSION").read_text().strip()
+
     def begin(self, action, **values):
         self.write(
-            dict(action=action, state="running", started_at=self.clock(), **values)
+            dict(
+                action=action,
+                state="running",
+                installed=self.version(),
+                started_at=self.clock(),
+                **values,
+            )
         )
 
     def fail(self, message):
@@ -120,12 +130,33 @@ class Maintenance:
                 record = self.read()
         return record
 
-    def status(self):
+    def shown(self):
+        """The recorded run, unless `make update` has changed the version since it."""
+        record = self.current()
+        if not record or record.get("state") == "running":
+            return record
+        possible = {record.get("installed")}
+        if record["action"] == "install":
+            if record.get("state") == "done":
+                possible = {record.get("to")}
+            elif not record.get("restored"):
+                possible.add(record.get("to"))
+        return record if self.version() in possible else {}
+
+    def offer(self, record, latest):
+        """The newest release that the last check or the daily one found, or None."""
+        found = [latest, record.get("to") if record.get("state") == "available" else ""]
+        versions = [v for v in map(releases.parse, filter(None, found)) if v]
+        return str(max(versions)) if versions else None
+
+    def status(self, latest=None):
+        """`latest` is the newer release that the daily check found, if it is on."""
         if not self.service:
             return {"manage": False}
-        record = self.current()
+        record = self.shown()
         return {
             "manage": True,
+            "latest": self.offer(record, latest),
             "run": {key: record[key] for key in FIELDS if key in record} or None,
         }
 
@@ -164,14 +195,14 @@ class Maintenance:
             str(self.path),
         ]
 
-    def request(self, body):
+    def request(self, body, latest=None):
         """Start what the owner chose; its progress is in `status`."""
         if not self.service:
             raise ValueError(
                 "This server can’t update itself. Run make update on the computer that runs it."
             )
         action = body.get("action")
-        self.current()
+        offered = self.offer(self.shown(), latest)
         with self.mutex:
             record = self.read()
             if self.checking or record.get("state") == "running":
@@ -182,10 +213,9 @@ class Maintenance:
                 self.begin("check")
                 self.checking = True
             elif action == "install":
-                target = record.get("to")
-                if record.get("state") != "available" or body.get("to") != target:
+                if not offered or body.get("to") != offered:
                     raise ValueError("Check for updates again before installing.")
-                self.install(target)
+                self.install(offered)
             elif action == "restart":
                 self.begin("restart")
                 self.launch(
@@ -196,7 +226,7 @@ class Maintenance:
                 raise ValueError("Choose check, install or restart.")
         if action == "check":
             self.start(self.check)
-        return self.status()
+        return self.status(latest)
 
     def check(self):
         message = None

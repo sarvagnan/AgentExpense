@@ -25,6 +25,7 @@ type UpdateRun = {
   problems?: string[];
 };
 const POLL_MS = 1500;
+const LATEST = "You are on the latest version";
 // Installing takes about a minute; a longer silence needs a look at the computer.
 const LONG_SILENCE_MS = 5 * 60 * 1000;
 /** The version that served this page: a different one means the page is out of date. */
@@ -80,12 +81,11 @@ export function UpdateNotice({ status }: { status: UpdateStatus | null }) {
         </>
       ) : (
         <p className="live-hint">
-          AgentExpense {status.current}.{" "}
           {status.failed
-            ? "The last check couldn’t read the list of releases; it tries again daily."
+            ? `AgentExpense ${status.current}. The last check couldn’t read the list of releases; it tries again daily.`
             : status.checkedAt
-              ? `No newer release as of ${formatTimestamp(status.checkedAt)}.`
-              : "It checks for a newer release once a day."}
+              ? `${LATEST} (${status.current}), as of ${formatTimestamp(status.checkedAt)}.`
+              : `AgentExpense ${status.current}. It checks for a newer release once a day.`}
         </p>
       )}
     </section>
@@ -144,12 +144,22 @@ function progress(run: UpdateRun, away: boolean) {
   return `Updating to ${run.to}. ${away ? "The server is stopped for now" : run.step || "Starting"}…`;
 }
 
-function outcome(status: UpdateStatus, run: UpdateRun) {
-  if (run.state === "available")
-    return `AgentExpense ${run.to} is available. You have ${status.current}.`;
-  if (run.state === "current") return `AgentExpense ${status.current} is the newest release.`;
-  if (run.state === "done")
-    return run.action === "restart" ? "The server restarted." : `Updated to ${run.to}.`;
+/** `followed`: the run ended while this section was open, so its result is news. */
+export function updateMessage(status: UpdateStatus, followed: boolean) {
+  const run = status.run;
+  if (run && ["refused", "failed"].includes(run.state)) return failure(status, run);
+  if (followed && run?.state === "done" && run.action === "restart") return "The server restarted.";
+  if (status.latest)
+    return `AgentExpense ${status.latest} is available. You have ${status.current}.`;
+  if (run?.state === "done" && run.action === "install")
+    return `${followed ? `Updated to ${run.to}. ` : ""}${LATEST} (${status.current}).`;
+  // Without a check, or after `make update` in a terminal, this is not known.
+  return run?.state === "current" || (status.checkedAt && !status.failed)
+    ? `${LATEST} (${status.current}).`
+    : `You have AgentExpense ${status.current}. Check whether it is the latest version.`;
+}
+
+function failure(status: UpdateStatus, run: UpdateRun) {
   if (run.action === "check") return "The check didn’t finish.";
   if (run.action === "restart") return "The server didn’t restart.";
   return run.state === "refused" || run.restored
@@ -165,6 +175,7 @@ function UpdateControls({ initial }: { initial: UpdateStatus }) {
   const [error, setError] = useState("");
   const [awaySince, setAwaySince] = useState<number | null>(null);
   const [silent, setSilent] = useState(false);
+  const [followed, setFollowed] = useState(initial.run?.state === "running");
   const run = status.run;
   const running = run?.state === "running";
   useEffect(() => {
@@ -204,6 +215,7 @@ function UpdateControls({ initial }: { initial: UpdateStatus }) {
       const next = await request<UpdateStatus>("update", json("POST", { action, to }));
       remember(next);
       setStatus(next);
+      setFollowed(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The request didn’t reach the server.");
     } finally {
@@ -216,20 +228,12 @@ function UpdateControls({ initial }: { initial: UpdateStatus }) {
   return (
     <section
       className="settings-section update-notice"
-      data-update-notice={run ? run.state : status.latest ? "available" : "current"}
+      data-update-notice={running || problem ? run.state : status.latest ? "available" : "current"}
       aria-busy={busy}
     >
       <h3>Updates</h3>
       <div role="status">
-        <p>
-          {run
-            ? running
-              ? progress(run, awaySince !== null)
-              : outcome(status, run)
-            : status.latest
-              ? `AgentExpense ${status.latest} is available. You have ${status.current}.`
-              : `You have AgentExpense ${status.current}.`}
-        </p>
+        <p>{running ? progress(run, awaySince !== null) : updateMessage(status, followed)}</p>
         {problem && run.message && <p className="live-hint">{run.message}</p>}
         {problem && run.problems?.map((text) => <p key={text}>Not put back: {text}</p>)}
         {silent && (
@@ -245,9 +249,11 @@ function UpdateControls({ initial }: { initial: UpdateStatus }) {
           this page open.
         </p>
       )}
-      {run?.state === "available" && run.to && (
+      {!running && status.latest && (
         <>
-          {run.notes && <ReleaseNotes version={run.to} notes={run.notes} />}
+          {run?.state === "available" && run.to === status.latest && run.notes && (
+            <ReleaseNotes version={run.to} notes={run.notes} />
+          )}
           <p className="live-hint">
             The update saves a checkpoint of your ledger first and goes back to {status.current} if
             a step fails. Anything the agent is working on starts again afterwards.
@@ -272,13 +278,13 @@ function UpdateControls({ initial }: { initial: UpdateStatus }) {
               Reload the page
             </button>
           )}
-          {run?.state === "available" && run.to && (
+          {!running && status.latest && (
             <button
               className="button primary"
               disabled={busy}
-              onClick={() => void start("install", run.to)}
+              onClick={() => void start("install", status.latest!)}
             >
-              Update to {run.to}
+              Update to {status.latest}
             </button>
           )}
           <button className="button" disabled={busy} onClick={() => void start("check")}>

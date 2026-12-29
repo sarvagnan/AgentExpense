@@ -36,7 +36,7 @@ export async function runUpdateNotice({ page, base, expect, go, snap, overflow, 
 
   for (const [state, body, text] of [
     ["available", available, "AgentExpense 0.2.0 is available. You have 0.1.0."],
-    ["current", current, "AgentExpense 0.1.0. No newer release as of"],
+    ["current", current, "You are on the latest version (0.1.0), as of"],
     ["failed", failed, "couldn’t read the list of releases"],
   ]) {
     const reply = async (route) => route.fulfill({ json: body });
@@ -99,11 +99,13 @@ export async function runUpdateNotice({ page, base, expect, go, snap, overflow, 
     const check = notice.getByRole("button", { name: "Check for updates" }),
       update = notice.getByRole("button", { name: "Update to 0.2.0" }),
       status = notice.getByRole("status");
-    await expect(status).toHaveText("You have AgentExpense 0.1.0.");
+    await expect(status).toHaveText(
+      "You have AgentExpense 0.1.0. Check whether it is the latest version.",
+    );
     await check.click();
     await expect(status).toHaveText("Checking for updates…");
     await expect(check).toBeDisabled();
-    reply = { ...base_, run: offer };
+    reply = { ...base_, latest: "0.2.0", run: offer };
     await expect(status).toHaveText("AgentExpense 0.2.0 is available. You have 0.1.0.");
     await notice.getByText("What’s new in 0.2.0").click();
     await expect(notice.getByText("A new button, on two lines.")).toBeVisible();
@@ -117,7 +119,7 @@ export async function runUpdateNotice({ page, base, expect, go, snap, overflow, 
     await snap("settings-update-running");
     away = false;
     reply = { ...base_, current: "0.2.0", run: { ...install, state: "done" } };
-    await expect(status).toHaveText("Updated to 0.2.0.");
+    await expect(status).toHaveText("Updated to 0.2.0. You are on the latest version (0.2.0).");
     await expect(notice.getByRole("button", { name: "Reload the page" })).toBeVisible();
     await snap("settings-update-done");
     await check.click();
@@ -142,6 +144,12 @@ export async function runUpdateNotice({ page, base, expect, go, snap, overflow, 
       { action: "check" },
       { action: "restart" },
     ]);
+    await close();
+    // Opened again, the section shows where the installation stands, not old news.
+    await open();
+    await expect(status).toHaveText(
+      "You have AgentExpense 0.1.0. Check whether it is the latest version.",
+    );
     await close();
   } finally {
     await page.unroute(pattern, answer);
