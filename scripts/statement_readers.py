@@ -364,26 +364,25 @@ def check_statement(
             raise ValueError(
                 "The first bank statement needs an opening balance or a running balance column"
             )
+        overlap = Decimal(0)
+        if previous:
+            # Early card purchases are billed here for the first time, not overlap.
+            if not debt:
+                overlap = sum(
+                    (signed(r) for r in rows if r["date"] <= previous["end"]),
+                    Decimal(0),
+                )
+        elif opening and start_date:
+            overlap = sum(
+                (signed(r) for r in rows if r["date"] < start_date), Decimal(0)
+            )
         # Infer the source opening from its first printed running balance, or the
         # retained ledger anchor. Overlapping movement before the anchor is reversed.
         if s.get("openingBalance") is None:
             if "running_balance" in declared and rows[0].get("balance") is not None:
                 inferred = decimal(rows[0]["balance"]) - signed(rows[0])
-            elif previous:
-                # Early card purchases are billed here for the first time, not overlap.
-                inferred = decimal(previous["balance"]) - (
-                    Decimal(0)
-                    if card_debt(s)
-                    else sum(
-                        (signed(r) for r in rows if r["date"] <= previous["end"]),
-                        Decimal(0),
-                    )
-                )
-            elif opening is not None:
-                inferred = decimal(opening["balance"]) - sum(
-                    (signed(r) for r in rows if start_date and r["date"] < start_date),
-                    Decimal(0),
-                )
+            elif anchor is not None:
+                inferred = decimal(anchor["balance"]) - overlap
             else:
                 raise ValueError("Running balance is missing at " + rows[0]["serial"])
             s["openingBalance"] = money_text(inferred)
@@ -421,21 +420,6 @@ def check_statement(
         else:
             s["closingBalance"] = money_text(balance)
         if anchor:
-            anchor_date = anchor.get("end", anchor.get("date"))
-            if previous:
-                overlap = (
-                    Decimal(0)
-                    if card_debt(s)
-                    else sum(
-                        (signed(r) for r in rows if r["date"] <= anchor_date),
-                        Decimal(0),
-                    )
-                )
-            else:
-                overlap = sum(
-                    (signed(r) for r in rows if start_date and r["date"] < start_date),
-                    Decimal(0),
-                )
             test(
                 decimal(s["openingBalance"]) + overlap == decimal(anchor["balance"]),
                 "Continuity with previous closing balance"

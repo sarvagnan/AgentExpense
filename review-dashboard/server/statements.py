@@ -45,7 +45,7 @@ from statement_rules import (
 )
 from statement_commands import matched_id
 from first_run import is_fresh
-from reconcile_statement import select_account, reconciliation_path
+from reconcile_statement import select_account
 from statement_readers import (
     Registry,
     RowDateError,
@@ -120,6 +120,46 @@ def checklist_revision(session):
             [session.get("fingerprint"), session["plan"]], sort_keys=True
         ).encode()
     ).hexdigest()
+
+
+def normalize_card_debt(statement):
+    statement.update(
+        kind="bank",
+        sourceBalanceStyle="debt",
+        openingBalance=money_text(-Decimal(statement["previousBalance"])),
+        closingBalance=money_text(-Decimal(statement["totalDue"])),
+        debits=statement["purchasesCharges"],
+        credits=statement["paymentsCredits"],
+    )
+
+
+def opening_anchor(documents, statement, start_date, account, balance_text):
+    effective, prior = continuity_entries(entries(documents), statement, start_date)
+    amounts = [
+        Decimal(p["amount"])
+        for entry in prior
+        for p in entry["postings"]
+        if p["account"] == account
+    ]
+    return (
+        dict(date=effective, balance=balance_text(sum(amounts, Decimal(0))))
+        if amounts
+        else None
+    )
+
+
+def cited_source(path, metadata):
+    from statement_reading import extract
+
+    with tempfile.TemporaryDirectory(
+        dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"), prefix="expense-statement-"
+    ) as temporary:
+        return extract(
+            path,
+            Path(temporary),
+            (metadata.get("statement") or {}).get("options"),
+            render_images=False,
+        )
 
 
 def statement_opening(documents, root, statement):
@@ -287,13 +327,9 @@ class Statements:
     @contextmanager
     def locked(self):
         """Apply's session, which holds the ledger lock."""
-        from format3_server import after_commit
-        from ledger_writer import LedgerWriter
+        from format3_server import writer
 
-        writer = LedgerWriter(
-            self.settings.ledger, post_commit=(after_commit(self.settings),)
-        )
-        with writer.session() as session:
+        with writer(self.settings).session() as session:
             yield session
 
     def folder(self, identity):
@@ -844,25 +880,7 @@ class Statements:
         if previous and statement["periodEnd"] <= previous["end"]:
             raise ValueError("This statement predates the latest filed statement.")
         start_date = read_manifest(self.ledger).get("startDate")
-        effective, prior = continuity_entries(entries(documents), statement, start_date)
-        opening = (
-            dict(
-                date=effective,
-                balance=str(
-                    sum(
-                        (
-                            Decimal(p["amount"])
-                            for e in prior
-                            for p in e["postings"]
-                            if p["account"] == account
-                        ),
-                        Decimal(0),
-                    )
-                ),
-            )
-            if any(p["account"] == account for e in prior for p in e["postings"])
-            else None
-        )
+        opening = opening_anchor(documents, statement, start_date, account, str)
         initial_checks = []
         previous_balance = (
             previous["closing-balance"]
@@ -879,14 +897,7 @@ class Statements:
                 if previous_balance is not None
                 else None,
             )
-            statement.update(
-                kind="bank",
-                sourceBalanceStyle="debt",
-                openingBalance=money_text(-Decimal(statement["previousBalance"])),
-                closingBalance=money_text(-Decimal(statement["totalDue"])),
-                debits=statement["purchasesCharges"],
-                credits=statement["paymentsCredits"],
-            )
+            normalize_card_debt(statement)
         tested = initial_checks + check_statement(
             statement,
             account=meta,
@@ -974,19 +985,7 @@ class Statements:
         if saved is not None:
             # The same file for another account: check the saved, cited answer
             # against the file again rather than asking the agent twice.
-            import tempfile
-            from statement_reading import extract
-
-            with tempfile.TemporaryDirectory(
-                dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-                prefix="expense-statement-reuse-",
-            ) as temporary:
-                task["_statement_source"] = extract(
-                    path,
-                    Path(temporary),
-                    (meta.get("statement") or {}).get("options"),
-                    render_images=False,
-                )
+            task["_statement_source"] = cited_source(path, meta)
             answer = saved
         else:
             if getattr(self, "agent_pause", None) and self.agent_pause.blocked():
@@ -1248,40 +1247,11 @@ class Statements:
                 s.get("kind") == "bank" and s["account"] == account for s in statements
             )
         ):
-            statement.update(
-                kind="bank",
-                sourceBalanceStyle="debt",
-                openingBalance=money_text(-Decimal(statement["previousBalance"])),
-                closingBalance=money_text(-Decimal(statement["totalDue"])),
-                debits=statement["purchasesCharges"],
-                credits=statement["paymentsCredits"],
-            )
+            normalize_card_debt(statement)
             for row in statement["rows"]:
                 row.setdefault("reference", row["serial"])
-            effective, prior_entries = continuity_entries(
-                entries(documents), statement, start_date
-            )
-            opening_anchor = (
-                dict(
-                    date=effective,
-                    balance=money_text(
-                        sum(
-                            (
-                                Decimal(p["amount"])
-                                for e in prior_entries
-                                for p in e["postings"]
-                                if p["account"] == account
-                            ),
-                            Decimal(0),
-                        )
-                    ),
-                )
-                if any(
-                    p["account"] == account
-                    for e in prior_entries
-                    for p in e["postings"]
-                )
-                else None
+            opening = opening_anchor(
+                documents, statement, start_date, account, money_text
             )
             earlier = [
                 s
@@ -1294,7 +1264,7 @@ class Statements:
                     statement,
                     account=metadata,
                     start_date=start_date,
-                    opening=opening_anchor,
+                    opening=opening,
                     previous=dict(
                         end=prior["end"],
                         balance=prior["closing-balance"]
@@ -1482,8 +1452,7 @@ class Statements:
         account = s["statement"]["account"]
         s["no_agent"] = True
         if s.get("agent_verified"):
-            import tempfile
-            from statement_reading import safe_source, extract, verify
+            from statement_reading import safe_source, verify
 
             path = safe_source(
                 self.settings.ledger,
@@ -1500,20 +1469,9 @@ class Statements:
                 )
                 return documents, meta, locale
 
-            with (
-                self.committed(),
-                tempfile.TemporaryDirectory(
-                    dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-                    prefix="expense-statement-replan-",
-                ) as temporary,
-            ):
+            with self.committed():
                 _, meta, locale = current()
-                source = extract(
-                    path,
-                    Path(temporary),
-                    (meta.get("statement") or {}).get("options"),
-                    render_images=False,
-                )
+                source = cited_source(path, meta)
                 statement = verify(s["agent_answer"], source, meta, locale)
             statement.update(
                 account=account,
@@ -1981,12 +1939,7 @@ class StatementTransaction(Transaction):
             )
         folder = self.drafts.folder(s["id"])
         session_file = folder / "session.json"
-        suffix = (
-            s["file_suffix"]
-            if (s.get("statement") or {}).get("kind") == "bank"
-            else ".pdf"
-        )
-        upload = folder / ("read" + suffix)
+        upload = folder / ("read" + s.get("file_suffix", ".pdf"))
 
         def current():
             with self.drafts.mutex:
@@ -2013,20 +1966,14 @@ class StatementTransaction(Transaction):
                 "statement-checklist": s["fingerprint"],
             }
         self.session_inputs = WriteInputs(current, expected=expected)
-        try:
-            self.session_inputs.check()
-        except ValueError as error:
-            raise StaleChecklist(
-                "The ledger changed. Upload this statement again to rebuild the checklist."
-            ) from error
+        self.check_inputs()
         statement, checklist = s["statement"], s["plan"]["items"]
         import bookkeeping_policy
 
         bookkeeping_policy.read(self.settings)
         documents = load(self.root)
         if s.get("agent_verified"):
-            import tempfile
-            from statement_reading import safe_source, extract, verify
+            from statement_reading import safe_source, verify
 
             path = safe_source(
                 self.settings.ledger,
@@ -2039,22 +1986,13 @@ class StatementTransaction(Transaction):
             meta = documents[self.root / "data/accounts.json"]["accounts"][
                 statement["account"]
             ]
-            with tempfile.TemporaryDirectory(
-                dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
-                prefix="expense-statement-check-",
-            ) as temporary:
-                source = extract(
-                    path,
-                    Path(temporary),
-                    (meta.get("statement") or {}).get("options"),
-                    render_images=False,
-                )
-                verified = verify(
-                    s["agent_answer"],
-                    source,
-                    meta,
-                    meta.get("locale") or read_manifest(self.root).get("locale", "en"),
-                )
+            source = cited_source(path, meta)
+            verified = verify(
+                s["agent_answer"],
+                source,
+                meta,
+                meta.get("locale") or read_manifest(self.root).get("locale", "en"),
+            )
             for key in (
                 "rows",
                 "periodStart",
@@ -2084,32 +2022,6 @@ class StatementTransaction(Transaction):
         metadata = documents[self.root / "data/accounts.json"]["accounts"][account]
         currency = metadata["currency"]
         account_currency(statement, currency)
-        label = metadata.get("label") or account.split(":")[-1]
         if any(i["needs_user"] and not i["decision"] for i in checklist):
             raise ValueError("There are undecided statement rows")
-        target = self.root / "Bills" / statement["periodEnd"] / s["original_name"]
-        if not target.resolve().is_relative_to((self.root / "Bills").resolve()) or not (
-            self.root / "Bills"
-        ).resolve().is_relative_to(self.root.resolve()):
-            raise ValueError("Evidence directory escapes Bills")
-        if target.exists() or target.is_symlink():
-            raise ValueError(
-                "A PDF with this name is already filed. Check the existing evidence first."
-            )
-        source = str(target.relative_to(self.root))
-        reconciliation = reconciliation_path(
-            self.root, statement["periodEnd"], account, metadata
-        )
-        if reconciliation.exists():
-            raise ValueError("This reconciliation file already exists")
-        self.pin_targets(target, reconciliation)
-        return apply_plan(
-            self,
-            documents,
-            account=account,
-            label=label,
-            currency=currency,
-            upload=upload,
-            target=target,
-            reconciliation=reconciliation,
-        )
+        return apply_plan(self, documents, account=account, upload=upload)
