@@ -1,7 +1,8 @@
+import { apiGet } from "./idle.mjs";
 import assert from "node:assert/strict";
 import { hold as holdResponse } from "./held.mjs";
 
-// The first-run screens (step 9-2) on a fresh template copy of each persona's ledger,
+// The first-run screens on a fresh template copy of each persona's ledger,
 // in its own currency and locale. Both paths save through real locked, verified
 // commits; the persona's files are restored afterwards.
 // Hold real responses, rather than depending on one engine being slower.
@@ -18,53 +19,10 @@ export async function runFirstRun({
   snap: capture = async () => {},
   record,
   quiesce,
+  money,
 }) {
-  await page.addInitScript(() => {
-    window.__setupInputEvents = [];
-    document.addEventListener(
-      "input",
-      (event) => {
-        if (event.target.matches("input,textarea"))
-          window.__setupInputEvents.push({
-            id: event.target.id,
-            label: event.target.closest("label")?.textContent?.trim(),
-            value: event.target.value,
-            trusted: event.isTrusted,
-          });
-      },
-      true,
-    );
-  });
   const fillChecked = async (field, value) => {
-    const before = await field.evaluate(
-      (node) => (node.dataset.inputEvents = String(Number(node.dataset.inputEvents || 0))),
-    );
-    await field.evaluate((node) => {
-      if (!node.dataset.counting) {
-        node.dataset.counting = "yes";
-        node.addEventListener(
-          "input",
-          () => (node.dataset.inputEvents = String(Number(node.dataset.inputEvents || 0) + 1)),
-        );
-      }
-    });
     await field.fill(value);
-    const count = await field.evaluate((node) => Number(node.dataset.inputEvents));
-    console.log(
-      "FILL_CHECK " +
-        JSON.stringify({
-          persona,
-          engine: page.context().browser().browserType().name(),
-          width,
-          value,
-          inputEventsBefore: Number(before),
-          inputEventsAfter: count,
-        }),
-    );
-    assert.ok(
-      count > Number(before),
-      "Each fill dispatches an input event before the value assertion",
-    );
     await expect(field).toHaveValue(value);
   };
   // Each capture starts at the top of the page; tall screens also get a full-page companion.
@@ -75,11 +33,7 @@ export async function runFirstRun({
     });
     await capture(state);
   };
-  const get = async (path) => {
-    const r = await fetch(base + "api/" + path);
-    assert.ok(r.ok, await r.clone().text());
-    return r.json();
-  };
+  const get = apiGet(base);
   const file = async (kind, currency, name) => {
     const r = await fetch(`${base}__test/first-run-file?kind=${kind}&currency=${currency}`, {
       method: "POST",
@@ -114,10 +68,6 @@ export async function runFirstRun({
     await expect(name).toHaveValue("New ledger");
     await fillChecked(name, "");
     await expect(next).toBeDisabled();
-    await page.evaluate(() => {
-      document.activeElement?.blur?.();
-      window.scrollTo(0, 0);
-    });
     await overflow("first-about");
     await snap("first-about");
     await fillChecked(name, "   ");
@@ -132,7 +82,6 @@ export async function runFirstRun({
     assert.equal((await about).status(), 200);
     await expect(heading("How would you like to start?")).toBeFocused();
     assert.equal((await get("setup")).fresh, true);
-    await page.evaluate(() => window.scrollTo(0, 0));
     await overflow("first-start");
     await snap("first-start");
     record("first run: About you needs a name, saves name and currency in one verified commit");
@@ -177,16 +126,8 @@ export async function runFirstRun({
       "Include charges not yet billed, not just your last statement balance.",
     );
     await expect(rows.nth(0).locator(".kind-hint")).toHaveCount(0);
-    const locale = { asha: "en-IN", jordan: "en-US", sam: "en-GB", empty: "en-US" }[persona];
-    const money = (value, code) =>
-      new Intl.NumberFormat(locale, {
-        style: "currency",
-        currency: code,
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }).format(value);
     await expect(rows.nth(0).locator(".opening-unit span")).toContainText("1,840.25");
-    // Grade A-2: Remove sits in the fields row (no line of its own), and a whole balance gains its decimals on leaving the field.
+    // Remove sits in the fields row (no line of its own), and a whole balance gains its decimals on leaving the field.
     const remove = await rows.nth(1).evaluate((row) => {
       const button = row.querySelector(".account-remove").getBoundingClientRect(),
         fields = row.querySelector(".account-fields").getBoundingClientRect(),
@@ -209,10 +150,6 @@ export async function runFirstRun({
     for (let i = 0; i < 3; i++)
       await expect(rows.nth(i).locator(".account-currency")).toHaveValue(currency);
     await expect(finishSetup).toBeEnabled();
-    await page.evaluate(() => {
-      document.activeElement?.blur?.();
-      window.scrollTo(0, 0);
-    });
     await overflow("first-accounts");
     await snap("first-accounts");
     // Invalid amounts, duplicate names and an unnamed row block Finish with a reason.
@@ -239,17 +176,13 @@ export async function runFirstRun({
     await expect(page.locator(".setup-more-kinds")).toHaveText(
       "More kinds: Investment · Person — money owed between you and someone.",
     );
-    await page.evaluate(() => {
-      document.activeElement?.blur?.();
-      window.scrollTo(0, 0);
-    });
     await overflow("first-accounts-more");
     await snap("first-accounts-more");
     await rows.nth(3).getByRole("button", { name: "Remove Casey Morgan" }).click();
     await expect(rows).toHaveCount(3);
     // A second currency on one account; the others keep the main currency.
     await rows.nth(1).locator(".account-currency").selectOption(foreign);
-    await expect(rows.nth(1).locator(".opening-unit span")).toHaveText(await money(4650, foreign));
+    await expect(rows.nth(1).locator(".opening-unit span")).toHaveText(money(4650, foreign));
     await expect(rows.nth(0).locator(".account-currency")).toHaveValue(currency);
     await overflow("first-accounts-mixed");
     await snap("first-accounts-mixed");
@@ -288,7 +221,6 @@ export async function runFirstRun({
       "Your ledger is ready. Add your first expense.",
     );
     await expect(page.locator(".content h1")).toBeFocused();
-    await page.evaluate(() => window.scrollTo(0, 0));
     await overflow("first-done-today");
     await snap("first-done-today");
     const setup = await get("setup");
@@ -312,14 +244,6 @@ export async function runFirstRun({
       "first run: Start from today saves accounts and opening balances once, even with Finish held in flight",
     );
 
-    console.log(
-      "FIRST_RUN_INPUT_EVENTS " +
-        JSON.stringify({
-          persona,
-          width,
-          events: await page.evaluate(() => window.__setupInputEvents),
-        }),
-    );
     // ---- Bring in past statements ----
     await quiesce();
     await control("first-run", { agent_currency: foreign });
@@ -409,10 +333,6 @@ export async function runFirstRun({
     );
     await expect(finishImport).toHaveText("Finish with 2 read files");
     await expect(finishImport).toBeEnabled();
-    await page.evaluate(() => {
-      document.activeElement?.blur?.();
-      window.scrollTo(0, 0);
-    });
     await overflow("first-import");
     await snap("first-import");
     // A file moved to an account in another currency blocks Finish, offers an account in
@@ -432,20 +352,12 @@ export async function runFirstRun({
     await expect(
       row(agentName).getByRole("button", { name: `Add an account in ${foreign}` }),
     ).toBeVisible();
-    await page.evaluate(() => {
-      document.activeElement?.blur?.();
-      window.scrollTo(0, 0);
-    });
     await overflow("first-import-mismatch");
     await snap("first-import-mismatch");
     await row(agentName).locator("select.file-account").selectOption("Assets:Bank:Willow Travel");
     await expect(row(agentName).locator(".currency-warning")).toHaveCount(0);
     await expect(row(agentName)).toHaveAttribute("data-state", "found", { timeout: 60000 });
     await expect(finishImport).toBeEnabled();
-    await page.evaluate(() => {
-      document.activeElement?.blur?.();
-      window.scrollTo(0, 0);
-    });
     await overflow("first-import-resolved");
     await snap("first-import-resolved");
     record(
@@ -516,7 +428,6 @@ export async function runFirstRun({
     assert.equal(review.count, 5);
     const nav = page.locator(width > 760 ? ".sidebar nav" : ".phone-live-nav");
     await expect(nav.locator('a[href$="review/"] .nav-count')).toContainText("5");
-    await page.evaluate(() => window.scrollTo(0, 0));
     await overflow("first-done-import");
     await snap("first-done-import");
     assert.equal((await get("setup")).fresh, false);

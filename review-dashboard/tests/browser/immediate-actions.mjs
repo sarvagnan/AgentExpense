@@ -1,11 +1,11 @@
 import { openPanel } from "./settings.mjs";
-import { expectInjected422 } from "./expected-errors.mjs";
+import { expectInjectedHttp } from "./expected-errors.mjs";
 import assert from "node:assert/strict";
 import { guard, gone } from "./held.mjs";
 
 // The request has not reached the server while this gate is closed. This proves
 // pending is visible before a commit exists, rather than exploiting a slow engine.
-export async function holdWrite(page, pattern, { fail = false, method = "POST", name } = {}) {
+export async function holdWrite(page, pattern, { fail = false } = {}) {
   let open,
     finished,
     resolveReady,
@@ -20,7 +20,7 @@ export async function holdWrite(page, pattern, { fail = false, method = "POST", 
     done = new Promise((resolve) => (finished = resolve));
   let error;
   const handler = async (route) => {
-    if (route.request().method() !== method) return route.fallback();
+    if (route.request().method() !== "POST") return route.fallback();
     arrived = true;
     clearTimeout(timer);
     resolveReady(route.request());
@@ -28,7 +28,7 @@ export async function holdWrite(page, pattern, { fail = false, method = "POST", 
     error = await guard(route, async () => {
       await gate;
       if (fail) {
-        expectInjected422(page, route.request().url());
+        expectInjectedHttp(page, route.request().url(), 422);
         await route.fulfill({
           status: 422,
           contentType: "application/json",
@@ -41,12 +41,7 @@ export async function holdWrite(page, pattern, { fail = false, method = "POST", 
   await page.route(pattern, handler);
   if (!arrived)
     timer = setTimeout(
-      () =>
-        rejectReady(
-          new Error(
-            `${name ? `${name}: ` : ""}No ${method} request to hold for ${pattern} after 30 seconds`,
-          ),
-        ),
+      () => rejectReady(new Error(`No POST request to hold for ${pattern} after 30 seconds`)),
       30_000,
     ).unref();
   ready.catch(() => {}); // The test may still be clicking when the deadline passes.
@@ -62,7 +57,7 @@ export async function holdWrite(page, pattern, { fail = false, method = "POST", 
   };
 }
 
-function still(before, after) {
+export function still(before, after) {
   before.forEach((box, index) => {
     assert.ok(box && after[index]);
     for (const key of ["x", "y"])

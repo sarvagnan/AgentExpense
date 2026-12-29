@@ -1,3 +1,4 @@
+import { fixtureFile, waitDraft } from "./idle.mjs";
 import assert from "node:assert/strict";
 import { runMonthCutoff } from "./month-cutoff.mjs";
 
@@ -29,12 +30,7 @@ export async function runFinish({
     return response.json();
   };
   const get = async (path) => (await fetch(base + "api/" + path)).json();
-  const wait = async (id, state) => {
-    await expect
-      .poll(async () => (await get("drafts/" + id)).state, { timeout: 180000 })
-      .toBe(state);
-    return get("drafts/" + id);
-  };
+  const wait = (id, state) => waitDraft(expect, get, id, state);
   await control("gate", { state: "ready" });
   await resetDrafts({ persona, empty: true });
   await control("scenario", { mode: "ready" });
@@ -72,9 +68,7 @@ export async function runFinish({
   await form.getByRole("button", { name: "Remove posting 3", exact: true }).click();
   const notes = "Finished from a fictional receipt\n\nSecond paragraph.";
   await form.getByLabel("Notes", { exact: true }).fill(notes);
-  const receipt = Buffer.from(
-    await (await fetch(base + "__test/receipt", { method: "POST" })).arrayBuffer(),
-  );
+  const receipt = await fixtureFile(base, "receipt");
   await form
     .getByLabel("Attachments", { exact: true })
     .setInputFiles({ name: "Fictional-Hand-Receipt.png", mimeType: "image/png", buffer: receipt });
@@ -176,7 +170,7 @@ export async function runFinish({
   ).toBeVisible();
   await expect(page.locator(".draft-detail")).toContainText("Shared:Accounts Receivable:Finch");
   await expect(page.locator(".draft-detail .queue-pieces:empty")).toHaveCount(0);
-  // B-2 P12: the new account stays an exact path; the entry's existing accounts read as the app names them.
+  // the new account stays an exact path; the entry's existing accounts read as the app names them.
   const lists = page.locator(".draft-detail .account-question ul");
   await expect(lists).toHaveCount(2);
   for (const list of await lists.all()) {

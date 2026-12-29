@@ -53,12 +53,32 @@ export async function contactSheet(manifest) {
   );
 }
 
+export function measureContrast(locator) {
+  return locator.evaluate((node) => {
+    const style = getComputedStyle(node),
+      canvas = document.createElement("canvas"),
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const luminance = (color) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const rgb = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((c) => {
+        c /= 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+    };
+    const a = luminance(style.color),
+      b = luminance(style.backgroundColor);
+    return { position: style.position, ratio: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+  });
+}
+
 /**
  * The looking-back views as a person first sees them, for grading: populated Explorer, Atlas and
  * Journal months with the inspector opened from a row and moved by keyboard, Explorer's no-match
  * search, and Forecast's Overview and Rules on first open. Each capture parks the pointer away
- * from the control it just used. Assertions cover the defects these states once showed (grade C
- * round 1).
+ * from the control it just used. Assertions cover the defects these states once showed.
  */
 export async function runViewCaptures({
   page,
@@ -313,34 +333,15 @@ export async function runViewCaptures({
   const rules = page.getByRole("button", { name: "Rules", exact: true }).first();
   await rules.click();
   await expect(rules).toHaveAttribute("aria-current", "page");
-  const contrast = () =>
-    rules.evaluate((node) => {
-      const style = getComputedStyle(node),
-        canvas = document.createElement("canvas"),
-        ctx = canvas.getContext("2d", { willReadFrequently: true });
-      const luminance = (color) => {
-        ctx.clearRect(0, 0, 1, 1);
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, 1, 1);
-        const rgb = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((c) => {
-          c /= 255;
-          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-        });
-        return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
-      };
-      const a = luminance(style.color),
-        b = luminance(style.backgroundColor);
-      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-    });
   await rules.hover();
   assert.ok(
     await rules.evaluate((node) => node.matches(":hover")),
     "The pointer rests on the selected tab",
   );
-  const hovered = await contrast();
+  const hovered = (await measureContrast(rules)).ratio;
   assert.ok(hovered >= 4.5, `Hovered selected tab contrast ${hovered.toFixed(2)}`);
   await page.mouse.down();
-  const pressed = await contrast();
+  const pressed = (await measureContrast(rules)).ratio;
   await page.mouse.up();
   assert.ok(pressed >= 4.5, `Pressed selected tab contrast ${pressed.toFixed(2)}`);
   await expect(page.getByRole("button", { name: "New rule", exact: true })).toBeEnabled({

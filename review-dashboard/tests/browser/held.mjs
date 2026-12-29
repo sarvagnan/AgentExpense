@@ -59,8 +59,7 @@ export async function guard(route, work) {
 
 /**
  * Hold the first `count` matching responses until `release()`. `transform(body, response)`
- * may return a replacement body. With `repeat`, later matching responses wait on
- * the same gate. `fetchHeaders` overrides headers on a transformed GET.
+ * may return a replacement body.
  * `ready` resolves once every held response has arrived and
  * rejects if one cannot be fetched (or none arrives within `limit` ms); `release()` lets
  * them through and rethrows a failure, unless it only says the page or request is gone.
@@ -68,15 +67,7 @@ export async function guard(route, work) {
 export async function hold(
   page,
   pattern,
-  {
-    method = "GET",
-    count = 1,
-    transform = null,
-    fetchHeaders = {},
-    accept = null,
-    repeat = false,
-    limit = 120000,
-  } = {},
+  { method = "GET", count = 1, transform = null, accept = null, limit = 120000 } = {},
 ) {
   let resolveReady, rejectReady, open;
   const ready = new Promise((resolve, reject) => {
@@ -89,8 +80,7 @@ export async function hold(
   const work = [],
     failures = [];
   const handler = async (route) => {
-    if ((method && route.request().method() !== method) || (!repeat && seen >= count))
-      return route.fallback();
+    if (route.request().method() !== method || seen >= count) return route.fallback();
     seen++;
     let fetched = false;
     const task = guard(route, async () => {
@@ -98,10 +88,7 @@ export async function hold(
       // A transform also needs the whole body, even when the browser could reuse its cache.
       const headers = { ...route.request().headers(), "accept-encoding": "identity" };
       const response = await fetchRoute(route, {
-        headers:
-          transform && method === "GET"
-            ? { ...withoutValidator(headers), ...fetchHeaders }
-            : headers,
+        headers: transform && method === "GET" ? withoutValidator(headers) : headers,
       });
       let body = await response.body();
       // WebKit cannot fulfill a 304 (Playwright treats 3xx as a redirect): let the browser
@@ -150,11 +137,8 @@ export async function hold(
       timer.unref?.();
     }),
   ]);
-  limited.then(
-    () => clearTimeout(timer),
-    () => clearTimeout(timer),
-  );
-  limited.catch(() => {}); // The test awaits it; a failure never becomes an unhandled rejection.
+  // The test awaits it; a failure never becomes an unhandled rejection.
+  limited.finally(() => clearTimeout(timer)).catch(() => {});
   let released = false;
   return {
     ready: limited,
@@ -195,12 +179,12 @@ export function forward(page, respond, { failures = [], fetch } = {}) {
 // queued tasks run, or the timer starts after the advance and is due an interval late
 // (CI WebKit, 2026-11-06: a status poll never came). Several rounds, then a short real wait,
 // because message order across channels is not guaranteed.
-export async function settleTasks(page, rounds = 3, wait = 250) {
+export async function settleTasks(page) {
   await page.evaluate(
-    (rounds) =>
+    () =>
       new Promise((resolve) => {
         const channel = new MessageChannel();
-        let left = rounds;
+        let left = 3;
         channel.port1.onmessage = () => {
           if (--left > 0) channel.port2.postMessage(0);
           else {
@@ -210,7 +194,6 @@ export async function settleTasks(page, rounds = 3, wait = 250) {
         };
         channel.port2.postMessage(0);
       }),
-    rounds,
   );
-  await page.waitForTimeout(wait);
+  await page.waitForTimeout(250);
 }

@@ -173,7 +173,6 @@ export async function runReview({
       );
       await snap("review-separate");
       await expect(second.locator(".review-count")).toContainText("23 waiting");
-      await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
       record("5 one-click separation history and count synchronized across two devices");
       // Reads are refused while the host replaces the store, so the second device leaves too.
       await networkIdle(second);

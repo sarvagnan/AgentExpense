@@ -8,22 +8,8 @@ const available = {
   failed: false,
   command: "make update",
 };
-const current = {
-  enabled: true,
-  current: "0.1.0",
-  latest: null,
-  checkedAt: "2026-11-01T06:00:00+00:00",
-  failed: false,
-  command: "make update",
-};
-const failed = {
-  enabled: true,
-  current: "0.1.0",
-  latest: null,
-  checkedAt: "2026-11-01T06:00:00+00:00",
-  failed: true,
-  command: "make update",
-};
+const current = { ...available, latest: null };
+const failed = { ...current, failed: true };
 
 // Settings shows the update status known when it opened. The server's real reply is
 // "off" for every fixture, so the states it can show are fulfilled here.

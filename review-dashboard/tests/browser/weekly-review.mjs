@@ -14,6 +14,25 @@ const profile = {
 const gate = { state: "ready", reason: null };
 const clock = new Date("2026-11-22T10:00:00Z");
 
+function rewriteJson(page, change, failures) {
+  return forward(
+    page,
+    async (response, route) => {
+      const data = await response.json();
+      change(data);
+      await route.fulfill({
+        response,
+        headers: replacementHeaders(response.headers()),
+        json: data,
+      });
+    },
+    {
+      failures,
+      fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }),
+    },
+  );
+}
+
 export async function runWeeklyReview({
   page: shared,
   base,
@@ -58,19 +77,12 @@ export async function runWeeklyReview({
   let inherited = false;
   await page.route(
     agent,
-    forward(
+    rewriteJson(
       page,
-      async (response, route) => {
-        await route.fulfill({
-          response,
-          headers: replacementHeaders(response.headers()),
-          json: { ...(await response.json()), reviewer: { ...gate, ...profile, inherited } },
-        });
+      (data) => {
+        data.reviewer = { ...gate, ...profile, inherited };
       },
-      {
-        failures: errors,
-        fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }),
-      },
+      errors,
     ),
   );
   await page.route(weekly, (route) => {
@@ -245,8 +257,11 @@ export async function runWeeklyReviewIssue({
   snap,
   quiesce,
 }) {
-  await quiesce();
-  await control("reset-review", {});
+  const resetReview = async () => {
+    await quiesce();
+    await control("reset-review", {});
+  };
+  await resetReview();
   const purchase = await control("add-result", { prepared: true });
   await go("queue/?draft=" + purchase.id);
   const entries = page.getByRole("region", { name: "Prepared entries" });
@@ -262,40 +277,19 @@ export async function runWeeklyReviewIssue({
   assert.equal(savedPurchase.runs.length, 0);
   assert.match(savedPurchase.questions[0].answer, /2026-11-03/);
   record("queue-prepared-entry-saves-without-an-agent-turn");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const fact = await control("weekly-review-issue", { fact: true });
   const agentStatus = "**/api/agent-status";
   const draftsList = "**/api/drafts?include_added=true&include_review=true";
-  const paused = forward(
-    page,
-    async (response, route) => {
-      const data = await response.json();
-      data.reviewer.agent_pause = {
-        kind: "usage_limit",
-        resumes_at: new Date(Date.now() + 3600000).toISOString(),
-      };
-      await route.fulfill({
-        response,
-        headers: replacementHeaders(response.headers()),
-        json: data,
-      });
-    },
-    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
-  );
-  const waiting = forward(
-    page,
-    async (response, route) => {
-      const data = await response.json();
-      data.review.items.find((item) => item.id === fact.id).followup = "waiting";
-      await route.fulfill({
-        response,
-        headers: replacementHeaders(response.headers()),
-        json: data,
-      });
-    },
-    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
-  );
+  const paused = rewriteJson(page, (data) => {
+    data.reviewer.agent_pause = {
+      kind: "usage_limit",
+      resumes_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+  });
+  const waiting = rewriteJson(page, (data) => {
+    data.review.items.find((item) => item.id === fact.id).followup = "waiting";
+  });
   await page.route(agentStatus, paused);
   await page.route(draftsList, waiting);
   try {
@@ -330,8 +324,7 @@ export async function runWeeklyReviewIssue({
   assert.deepEqual(Object.keys(confirmationResponse.request().postDataJSON()), ["confirm"]);
   await expect(factCard.getByText("1 finding closed", { exact: true })).toBeVisible();
   record("weekly-review-confirmation-closes-without-an-edit-or-agent");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const prepared = await control("weekly-review-issue", { prepared: true });
   await go("queue/?review_issue_id=" + prepared.id);
   const options = page.getByRole("article", { name: "Review item" });
@@ -352,8 +345,7 @@ export async function runWeeklyReviewIssue({
   await expect(options.getByText("1 finding closed", { exact: true })).toBeVisible();
   await expect(options.getByRole("button", { name: "Save option 2 and close" })).toHaveCount(0);
   record("weekly-review-prepared-choice-saves-without-a-reply");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   // Only Asha has the shared purchase, repayment and receipt used by recent-doubts.
   if (persona === "asha") {
     await control("recent-doubts", { structured: true });
@@ -377,10 +369,8 @@ export async function runWeeklyReviewIssue({
     await page.getByRole("button", { name: "Change history" }).click();
     await expect(page.getByText(/Only the components differ by one minor unit/)).toBeVisible();
     record("repayment-match-and-rounding-history");
-    await quiesce();
-    await control("reset-review", {});
+    await resetReview();
   }
-  if (process.env.BROWSER_FOCUS === "prepared") return;
   const manual = await control("weekly-review-issue", { confirmation: true });
   await go("queue/?review_issue_id=" + manual.id);
   const confirmation = page.getByRole("article", { name: "Review item" });
@@ -409,8 +399,7 @@ export async function runWeeklyReviewIssue({
     page.getByRole("article", { name: "Edit entry" }).getByLabel("Description", { exact: true }),
   ).toHaveValue(manual.saved);
   record("weekly-review-manual-confirmation-wraps-choices-and-opens-entry");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const direct = await control("weekly-review-issue", { with_notes: true, legacy_text: true });
   await go("queue/?review_issue_id=" + direct.id);
   const directCard = page.getByRole("article", { name: "Review item" });
@@ -456,8 +445,7 @@ export async function runWeeklyReviewIssue({
   });
   await expect(directCard.getByText("1 finding closed", { exact: true })).toBeVisible();
   record("weekly-review-shows-and-applies-exactly-the-description-and-note-changes");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const hidden = await control("weekly-review-issue", { move_evidence: true });
   await go("queue/?review_issue_id=" + hidden.id);
   await expect(directCard.getByText(/Changing the date can move filed evidence/)).toBeVisible();
@@ -487,8 +475,7 @@ export async function runWeeklyReviewIssue({
   assert.equal(refused.status(), 409, await refused.text());
   assert.match((await refused.json()).detail, /Changing the date can move filed evidence/);
   record("weekly-review-requires-the-editor-for-a-change-with-unshown-evidence-effects");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const stale = await control("weekly-review-issue", { carried: true, notes_only: true });
   await go("queue/?review_issue_id=" + stale.id);
   const stalePath = `**/api/entries/${stale.entry_id}/corrections/*`;
@@ -544,21 +531,11 @@ export async function runWeeklyReviewIssue({
   const replyError = "The reviewer's reply couldn't be used";
   let replyId,
     failure = replyError;
-  const failedReply = forward(
-    page,
-    async (response, route) => {
-      const data = await response.json(),
-        item = data.review.items.find((item) => item.id === stale.id);
-      replyId = item.reply_id;
-      if (failure) Object.assign(item, { followup: "failed", reason: failure });
-      await route.fulfill({
-        response,
-        headers: replacementHeaders(response.headers()),
-        json: data,
-      });
-    },
-    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
-  );
+  const failedReply = rewriteJson(page, (data) => {
+    const item = data.review.items.find((candidate) => candidate.id === stale.id);
+    replyId = item.reply_id;
+    if (failure) Object.assign(item, { followup: "failed", reason: failure });
+  });
   await page.route(queue, failedReply);
   try {
     const row = page.locator(`a.draft-row[href$="?review_issue_id=${stale.id}"]`);
@@ -600,8 +577,7 @@ export async function runWeeklyReviewIssue({
     await page.unroute(queue, failedReply);
   }
   record("weekly-review-stale-apply-explain-more-and-failed-reply-retry");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const grouped = await control("weekly-review-issue", { duplicate: true, with_notes: true });
   await go("queue/");
   const queueLinks = page.locator('a[href*="?review_issue_id="]');
@@ -724,8 +700,7 @@ export async function runWeeklyReviewIssue({
   assert.equal(message.actor, "user");
   assert.equal(message.text, "Keep the recorded shop");
   record("weekly-review-choice-sends-owner-answer");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const pair = await control("weekly-review-issue", { duplicate: true, same_edit: true });
   await go("queue/?review_issue_id=" + pair.id);
   const both = first.getByRole("checkbox", { name: /Also close/ });
@@ -741,8 +716,7 @@ export async function runWeeklyReviewIssue({
   assert.match(closed.request().postDataJSON().covered_by, /^[a-f0-9]{32}$/);
   await expect(first).toHaveCount(0);
   record("weekly-review-one-checked-correction-closes-matching-pair-by-choice");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const bulk = await control("weekly-review-issue", { duplicate: true });
   await go("queue/?review_issue_id=" + bulk.id);
   const bulkKeep = card.getByRole("button", { name: "Keep all as is", exact: true });
@@ -779,8 +753,7 @@ export async function runWeeklyReviewIssue({
   } finally {
     await page.unroute(bulkRoute, interrupted);
   }
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const rule = await control("weekly-review-issue", { rule: true });
   await go("queue/?review_issue_id=" + rule.id);
   await card.getByRole("button", { name: "Edit first", exact: true }).click();
@@ -801,41 +774,30 @@ export async function runWeeklyReviewIssue({
   assert.equal(ruleBody.review_suggestion_id, rule.suggestion_id);
   await expect(card.getByText("1 finding closed", { exact: true })).toBeVisible();
   record("weekly-review-rule-edit-first-opens-the-prefilled-banner-and-apply-closes");
-  await quiesce();
-  await control("reset-review", {});
+  await resetReview();
   const seed = await control("weekly-review-issue", { carried: true, with_notes: true });
   const url = "queue/?review_issue_id=" + seed.id;
   const issue = page.getByRole("article", { name: "Review item" });
-  const cappedQueue = forward(
-    page,
-    async (response, route) => {
-      const payload = await response.json();
-      const item = payload.review.items.find((row) => row.id === seed.id);
-      if (item) {
-        item.followup = "capped";
-        item.latest_reply =
-          "The receipt shows the workshop name. " +
-          "The invoice confirms the same shop and date. ".repeat(10) +
-          "The payment stays unchanged.";
-        item.finding_title = "Shop name needs confirmation";
-        item.points = ["The shop name on the receipt is unclear."];
-        item.evidence = [
-          { path: "Bills/workshop-receipt.jpg", href: base + "bills/workshop-receipt.jpg" },
-          { path: "Bills/missing.csv", href: base + "bills/missing.csv" },
-          {
-            path: "Bills/CardStatement-2026-10-31.pdf",
-            href: base + "bills/CardStatement-2026-10-31.pdf#page=2",
-          },
-        ];
-      }
-      await route.fulfill({
-        response,
-        headers: replacementHeaders(response.headers()),
-        json: payload,
-      });
-    },
-    { fetch: (request) => ({ headers: fullBodyRequestHeaders(request.headers()) }) },
-  );
+  const cappedQueue = rewriteJson(page, (data) => {
+    const item = data.review.items.find((row) => row.id === seed.id);
+    if (item) {
+      item.followup = "capped";
+      item.latest_reply =
+        "The receipt shows the workshop name. " +
+        "The invoice confirms the same shop and date. ".repeat(10) +
+        "The payment stays unchanged.";
+      item.finding_title = "Shop name needs confirmation";
+      item.points = ["The shop name on the receipt is unclear."];
+      item.evidence = [
+        { path: "Bills/workshop-receipt.jpg", href: base + "bills/workshop-receipt.jpg" },
+        { path: "Bills/missing.csv", href: base + "bills/missing.csv" },
+        {
+          path: "Bills/CardStatement-2026-10-31.pdf",
+          href: base + "bills/CardStatement-2026-10-31.pdf#page=2",
+        },
+      ];
+    }
+  });
   try {
     // This queue response invents its own evidence. Supply the matching HEAD
     // responses too, and let the real missing file go through to the server.
@@ -941,8 +903,7 @@ export async function runWeeklyReviewIssue({
     await expect(issue.getByText(/Supporting file attached/)).toBeVisible();
     await expect(issue.getByRole("button", { name: "Keep the recorded shop" })).toHaveCount(0);
     await expect(issue.getByRole("button", { name: "Approve and save" })).toHaveCount(0);
-    await quiesce();
-    await control("reset-review", {});
+    await resetReview();
     const fresh = await control("weekly-review-issue", { carried: true, with_notes: true });
     await go("queue/?review_issue_id=" + fresh.id);
     await issue.getByRole("button", { name: "Edit first", exact: true }).click();
@@ -963,8 +924,7 @@ export async function runWeeklyReviewIssue({
     await expect(page.getByText("Correction saved", { exact: true })).toBeVisible();
     record("weekly-review-issue-editor-and-attachment");
 
-    await quiesce();
-    await control("reset-review", {});
+    await resetReview();
     const bank = await control("confirmed-balances", { review_link: true });
     const bankFinding = await control("weekly-review-issue", {
       entry_id: bank.entry_id,
@@ -985,7 +945,6 @@ export async function runWeeklyReviewIssue({
     );
     record("weekly-review-opens-the-matched-row-of-an-uncited-statement");
   } finally {
-    await quiesce();
-    await control("reset-review", {});
+    await resetReview();
   }
 }

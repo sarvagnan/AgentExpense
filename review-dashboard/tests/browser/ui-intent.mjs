@@ -1,3 +1,5 @@
+import { holdWrite } from "./immediate-actions.mjs";
+import { apiGet } from "./idle.mjs";
 import assert from "node:assert/strict";
 import { hold } from "./held.mjs";
 import { readFile } from "node:fs/promises";
@@ -20,16 +22,7 @@ export async function runUiIntent({
   quiesce,
   resetDrafts,
 }) {
-  if (process.env.UI_INTENT_NO_NAVIGATION_TIMING === "1")
-    await page.addInitScript(() => {
-      const read = performance.getEntriesByType.bind(performance);
-      performance.getEntriesByType = (type) => (type === "navigation" ? [] : read(type));
-    });
-  const get = async (path) => {
-    const r = await fetch(base + "api/" + path);
-    assert.ok(r.ok, await r.clone().text());
-    return r.json();
-  };
+  const get = apiGet(base);
   await quiesce();
   await control("reset-review", {});
   await resetDrafts({ persona, empty: true });
@@ -70,25 +63,17 @@ export async function runUiIntent({
   await question.getByRole("button", { name: "Keep editing", exact: true }).click();
   await expect(form.getByLabel("Description", { exact: true })).toHaveValue("Willow changed lunch");
   // Hold the actual autosave while Cancel is chosen; it must finish before removal.
-  let release,
-    started = false;
-  const held = new Promise((r) => {
-    release = r;
-  });
-  const handler = async (route) => {
-    started = true;
-    await held;
-    await route.continue().catch(() => {});
-  };
-  await page.route("**/api/drafts/*/hand-form", handler);
-  await form.getByLabel("Notes", { exact: true }).fill("Kept during held autosave");
-  await expect.poll(() => started).toBe(true);
-  await form.getByRole("button", { name: "Cancel", exact: true }).click();
-  question = page.getByRole("alertdialog", { name: "Discard changes?", exact: true });
-  await question.getByRole("button", { name: "Discard changes", exact: true }).click();
-  await expect(question).toBeVisible();
-  release();
-  await page.unroute("**/api/drafts/*/hand-form", handler);
+  const autosave = await holdWrite(page, "**/api/drafts/*/hand-form");
+  try {
+    await form.getByLabel("Notes", { exact: true }).fill("Kept during held autosave");
+    await autosave.ready;
+    await form.getByRole("button", { name: "Cancel", exact: true }).click();
+    question = page.getByRole("alertdialog", { name: "Discard changes?", exact: true });
+    await question.getByRole("button", { name: "Discard changes", exact: true }).click();
+    await expect(question).toBeVisible();
+  } finally {
+    await autosave.release();
+  }
   await expect(inspector).toBeVisible();
   assert.equal((await get("drafts")).filter((d) => d.correction).length, 0);
   assert.equal((await fetch(base + "api/drafts/" + changedId)).status, 404);
@@ -108,13 +93,10 @@ export async function runUiIntent({
   await expect(inspector).toBeVisible();
   await go("queue/");
   await expect(form).toHaveCount(0);
-  if (width > 760) {
+  if (width > 760)
     await expect(page.getByRole("heading", { name: "Choose an item", exact: true })).toBeVisible();
-    await snap("intent-queue-choose");
-  } else {
-    await expect(page.locator(".draft-detail-wrap")).toBeHidden();
-    await snap("intent-queue-choose");
-  }
+  else await expect(page.locator(".draft-detail-wrap")).toBeHidden();
+  await snap("intent-queue-choose");
   const edit = (await get("drafts")).find((d) => d.correction?.entry_id === entry);
   assert.ok(edit);
   await go("queue/?item=" + edit.id);
