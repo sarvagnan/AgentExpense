@@ -1,4 +1,4 @@
-import { modelSelection, openPanel, settingsArea } from "./settings.mjs";
+import { openPanel, runOwnerSettings } from "./settings.mjs";
 import { runWeeklyReview, runWeeklyReviewIssue } from "./weekly-review.mjs";
 import { runChartSizing } from "./chart-sizing.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
@@ -33,6 +33,57 @@ import { runReview } from "./review.mjs";
 import { runQueueProgress, runWorkflows } from "./workflows.mjs";
 import { gzipSync } from "node:zlib";
 import { networkIdle, trackRequests } from "./idle.mjs";
+
+export function validateBrowserFocus(focus) {
+  if (!focus) return;
+  const supported = [
+    "account-groups",
+    "account-totals",
+    "add",
+    "area-c",
+    "attachments",
+    "attachments-deadlines",
+    "attachments-queue",
+    "change-sets",
+    "chart-sizing",
+    "cleanup",
+    "clear-intent",
+    "confirmed-balances",
+    "corrections",
+    "finish",
+    "first-run",
+    "fix-in-words",
+    "immediate",
+    "investment-rules",
+    "ledger-check",
+    "light-save",
+    "owner-settings",
+    "part-c-details",
+    "post-add",
+    "post-direct",
+    "post-ledger-check",
+    "prepared",
+    "queue-progress",
+    "readers",
+    "retention",
+    "review",
+    "rules",
+    "shell",
+    "statement-poll",
+    "store-saves",
+    "ui-intent",
+    "update-notice",
+    "varying",
+    "view-timing",
+    "views",
+    "weekly-review",
+    "workflows",
+  ];
+  assert.ok(
+    supported.includes(focus),
+    `Unknown BROWSER_FOCUS ${JSON.stringify(focus)}. Choose one of: ${supported.join(", ")}`,
+  );
+}
 
 const routes = [
   "add",
@@ -321,6 +372,21 @@ export async function runSuite({
         await expect(page.getByRole("dialog")).toHaveCount(0);
       };
       try {
+        if (
+          (!process.env.BROWSER_FOCUS || process.env.BROWSER_FOCUS === "shell") &&
+          engine === "chromium" &&
+          width <= 760
+        ) {
+          await go("add/");
+          await page.emulateMedia({ forcedColors: "active" });
+          try {
+            const active = page.locator(".phone-live-nav [aria-current=page]");
+            await expect(active).toHaveCSS("border-top-style", "solid");
+            await expect(active).toHaveCSS("border-top-width", "3px");
+          } finally {
+            await page.emulateMedia({ forcedColors: "none" });
+          }
+        }
         if (process.env.BROWSER_FOCUS === "statement-poll") {
           await runStatementPoll({ page, base, stage, expect, control, go, record, quiesce });
           assert.deepEqual(errors, []);
@@ -611,120 +677,13 @@ export async function runSuite({
           await checkpoint();
           continue;
         }
-        if (process.env.BROWSER_FOCUS === "owner-settings") {
-          await go("explorer/");
-          await openPanel(page);
-          const form = page.locator(".owner-settings");
-          const nav = page.locator("#settings-navigation");
-          if (await nav.isHidden()) await page.locator(".settings-menu").click();
-          await expect(nav.locator("button[data-section]")).toHaveCount(12);
-          const search = nav.getByRole("searchbox");
-          await search.fill("trash");
-          await expect(nav.locator("[data-section]")).toHaveCount(1);
-          await search.press("Enter");
-          await expect(page.getByLabel("Keep in Trash", { exact: true })).toBeEnabled();
-          await settingsArea(page, "ledger");
-          const name = page.locator("#settings-name");
-          await name.fill("Unsaved name");
-          await settingsArea(page, "agents");
-          await page.getByText("Keep editing", { exact: true }).click();
-          await expect(name).toHaveValue("Unsaved name");
-          await expect(page.locator("#setting-heading")).toBeFocused();
-          await settingsArea(page, "agents");
-          await page.locator(".settings-guard").getByText("Discard changes").click();
-          await expect(form.locator(".model-card")).toHaveCount(2);
-          await expect(page.locator(".settings-tasks")).toHaveCount(0);
-          const tasks = {
-            ledger: ["locale"],
-            agents: [],
-            instructions: ["history"],
-            account: ["create", "category", "opening"],
-            reader: [],
-            exclude: ["backfill", "catch-up"],
-            investments: ["fund", "price", "refresh"],
-            extension: ["fuel"],
-            diagnostics: ["journal"],
-            system: [],
-          };
-          const selectTask = async (area) => {
-            const [id] = Object.entries(tasks).find(
-              ([nameKey, sub]) => nameKey === area || sub.includes(area),
-            );
-            await settingsArea(page, id);
-            if (id !== area) await page.locator('[data-task="' + area + '"]').click();
-          };
-          for (const area of Object.entries(tasks)
-            .flatMap(([id, sub]) => [id].concat(sub))
-            .filter((id) => id !== "ledger")) {
-            await selectTask(area);
-            await expect(form.locator("fieldset")).toBeVisible();
-            assert.ok(
-              await form.evaluate(
-                (el) =>
-                  el.scrollWidth <= el.clientWidth + 1 &&
-                  el.querySelector(".settings-body").scrollWidth <=
-                    el.querySelector(".settings-body").clientWidth + 1,
-              ),
-              area + " overflows Settings",
-            );
-            await snap("owner-" + area);
-          }
-          await selectTask("locale");
-          const field = form.locator('input[name="locale"]');
-          const before = await field.inputValue();
-          const next = before === "en-GB" ? "en-US" : "en-GB";
-          await field.fill(next);
-          await form.getByRole("button", { name: "Preview" }).click();
-          await expect(field).toBeDisabled();
-          await form.getByRole("button", { name: "Edit", exact: true }).click();
-          await expect(field).toHaveValue(next);
-          for (const value of [next, before]) {
-            await field.fill(value);
-            await form.getByRole("button", { name: "Preview" }).click();
-            const saved = page.waitForResponse(
-              (res) =>
-                res.url().endsWith("/api/settings/owner") &&
-                res.request().postDataJSON()?.action === "locale",
-            );
-            await form.getByRole("button", { name: "Confirm changes" }).click();
-            const result = await saved;
-            assert.ok(result.ok(), await result.text());
-            await expect(field).toBeEnabled();
-            await form.getByRole("button", { name: "Reload", exact: true }).click();
-            await expect(field).toBeEnabled();
-            await expect(field).toHaveValue(value);
-          }
-          await selectTask("extension");
-          await form.getByRole("button", { name: "Preview fuel setup" }).click();
-          await expect(form.getByText(/Entries needing an empty fuel group/)).toBeVisible();
-          await settingsArea(page, "ledger");
-          await expect(page.locator("#settings-name")).toBeVisible();
-          if (await nav.isHidden()) await page.locator(".settings-menu").click();
-          await search.fill("starting balances");
-          await search.press("Enter");
-          await expect(page.locator('[data-task="opening"]')).toHaveAttribute(
-            "aria-current",
-            "page",
+        if (!process.env.BROWSER_FOCUS && theme === "light" && width === 1440) {
+          await timed("runOwnerSettings", () =>
+            runOwnerSettings({ page, persona, expect, go, snap, record }),
           );
-          await settingsArea(page, "account");
-          if (persona === "asha") {
-            const picker = form.locator('select[name="account"]');
-            await picker.selectOption({ index: 1 });
-            await expect(form.getByRole("button", { name: "Reload" })).toBeVisible();
-            await form.getByLabel("Display name").fill("Fixture account");
-            await expect(picker).toBeDisabled();
-            await page.locator('[data-task="currency"]').click();
-            await page.locator(".settings-guard").getByText("Discard changes").click();
-          } else await page.locator('[data-task="currency"]').click();
-          if (persona !== "empty") {
-            await expect(page.locator(".account-details-facts").first()).toBeVisible();
-            await expect(
-              page.locator("[data-fixed-currency], [aria-labelledby=account-currency-label]"),
-            ).toHaveCount(1);
-          }
-          await page.locator(".settings-return").click();
-          await modelSelection(page, expect, snap);
-          record("Owner settings and reversible preview");
+        }
+        if (process.env.BROWSER_FOCUS === "owner-settings") {
+          await runOwnerSettings({ page, persona, expect, go, snap, record });
           assert.deepEqual(errors, []);
           await context.tracing.stop();
           await context.close();
@@ -3048,6 +3007,15 @@ export async function runSuite({
               money,
             }),
           );
+          if (
+            !process.env.BROWSER_FOCUS &&
+            persona === "asha" &&
+            theme === "light" &&
+            width === 1440
+          )
+            await timed("runAccountTotals", () =>
+              runAccountTotals({ page, go, expect, money, record }),
+            );
           await timed("runVarying", () =>
             runVarying({
               page,

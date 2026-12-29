@@ -336,9 +336,12 @@ export default function Trash() {
               ? null
               : current,
           );
+        const action = result.unlinked_rules
+          ? "restore-unlinked"
+          : (body as { action: string }).action;
         const receipts = {
           ...completedRef.current,
-          ...Object.fromEntries(ids.map((id) => [id, (body as { action: string }).action])),
+          ...Object.fromEntries(ids.map((id) => [id, action])),
         };
         completedRef.current = receipts;
         setCompleted(receipts);
@@ -427,6 +430,8 @@ export default function Trash() {
                 {completed[item.id] ? (
                   completed[item.id] === "remove" ? (
                     "Removed for good."
+                  ) : completed[item.id] === "restore-unlinked" ? (
+                    "Restored. A rule it was linked to has been deleted, so that link was cleared."
                   ) : (
                     "Restored."
                   )

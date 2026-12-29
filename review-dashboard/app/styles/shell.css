@@ -2296,7 +2296,7 @@ body:has(.dialog-layer) .data-refresh-notice {
 }
 @media (forced-colors: active) {
   .phone-live-nav [aria-current="page"] {
-    border-color: Highlight;
+    border-top: 3px solid Highlight;
   }
 }
 

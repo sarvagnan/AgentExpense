@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
@@ -1869,7 +1870,7 @@ def varying_rules(body: dict):
 @app.post("/__test/retention")
 def retention_fixture(body: dict):
     """Wholly fictional retention cases; no source fixture is changed."""
-    from store import entries
+    from ledger_manifest import SQLITE_DATABASE
     from outcomes import draft_event
 
     root = settings.ledger
@@ -1941,12 +1942,13 @@ def retention_fixture(body: dict):
             posting("Equity:Opening Balances", "0.00", code),
         ],
     )
+    unknown = entry(90, "Willow first-commit payment", "2026-10-19")
     rows = docs[root / "data/expenses/2026.json"]
-    rows.extend([plain, shared, old, locked, assertion, member, opening])
+    rows.extend([plain, shared, old, locked, assertion, member, opening, unknown])
     rows.sort(key=lambda e: e["date"])
     lines = []
     added = []
-    for row in (plain, shared, old, locked, member):
+    for row in (plain, shared, old, locked, member, unknown):
         d = app.state.drafts.create(row["description"])
         d.update(
             state="added",
@@ -1988,23 +1990,34 @@ def retention_fixture(body: dict):
         files=files,
         events=lines,
     )
-    from retention_service import coverage
-
-    unknown = next(
-        (
-            e
-            for e in entries(docs)
-            if e["id"] in app.state.retention.history.initial
-            and not any(
-                p["account"] == "Equity:Opening Balances" for p in e["postings"]
-            )
-            and not coverage(docs, root, e)
-        ),
-        None,
+    # Native SQLite fixture saves have no first Git revision. Seed the origin of
+    # an imported entry in the disposable database, as the conversion would. A second
+    # SQLite library in this process would drop the server's file locks when it closes.
+    seed_origin = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=30)
+revision = "6fc" + "0" * 37
+with db:
+    db.execute(
+        "INSERT INTO legacy_revisions VALUES (?,0,NULL,'2026-10-20T00:00:00Z','Fictional import',1)"
+        " ON CONFLICT(commit_id) DO NOTHING",
+        (revision,),
     )
+    db.execute(
+        "UPDATE entry_origins SET first_root=1, first_revision=?, addition_time=NULL,"
+        " addition_change=NULL WHERE entry_id=?",
+        (revision, sys.argv[2]),
+    )
+db.close()
+"""
+    with ledger_lock(root):
+        subprocess.run(
+            [sys.executable, "-c", seed_origin, root / SQLITE_DATABASE, unknown["id"]],
+            check=True,
+        )
     return dict(
-        unknown=unknown["id"] if unknown else None,
-        unknown_month=unknown["date"][:7] if unknown else None,
+        unknown=unknown["id"],
+        unknown_month=unknown["date"][:7],
         currency=code,
         plain=plain["id"],
         shared=shared["id"],

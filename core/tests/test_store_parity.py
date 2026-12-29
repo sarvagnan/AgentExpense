@@ -982,10 +982,11 @@ class RefusalParityTests(unittest.TestCase):
                     r"ledger format",
                 ),
                 ("old format", "format", set_field(["format"], 1), r"0\.3\.17"),
+                ("SQLite format", "format", set_field(["format"], 3), r"in SQLite"),
                 (
                     "new format",
                     "format",
-                    set_field(["format"], 3),
+                    set_field(["format"], 4),
                     r"newer AgentExpense",
                 ),
                 ("uuid", "id", set_field(["id"], "not a uuid"), r"ledger\.json\.id"),

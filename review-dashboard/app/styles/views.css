@@ -671,11 +671,6 @@
     display: none;
   }
 }
-@media (max-width: 760px) {
-  .journal-table th:nth-child(3) {
-    display: none;
-  }
-}
 
 /* Review */
 .review {
@@ -2148,12 +2143,6 @@ main.loading-state > div {
   overflow-wrap: anywhere;
 }
 @media (max-width: 760px) {
-  .journal-table td.journal-route {
-    display: block;
-    grid-column: 1 / -1;
-    grid-row: 3;
-    color: var(--text-secondary);
-  }
   /* The merchant's metadata already includes the category and payment account. */
   .entries-table,
   .entries-table thead,
@@ -2205,6 +2194,9 @@ main.loading-state > div {
 /* Phone Journal rows read like Explorer's: title, category and route stacked on the left, the
    amount on the right of the first line; the header keeps sorting with Amount over the amounts. */
 @media (max-width: 600px) {
+  .journal-table thead th[aria-label="From → To"] {
+    display: none;
+  }
   .journal-table thead tr {
     justify-content: space-between;
     padding: 4px var(--space-4);
@@ -2239,6 +2231,7 @@ main.loading-state > div {
     line-height: 18px;
   }
   .journal-table td.journal-route {
+    display: block;
     grid-column: 1 / -1;
     grid-row: 2;
     margin-top: 2px;

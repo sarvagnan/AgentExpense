@@ -201,9 +201,12 @@ with (root / "lock").open("a") as lock:
                 item["guest"] = {"state": "running"}
                 counters["guest_starts"] = counters.get("guest_starts", 0) + 1
                 item["ordinal"] = counters["guest_starts"]
-                (root / "entered.json").write_text(
+                marker = root / "entered.json"
+                temporary = marker.with_suffix(".next")
+                temporary.write_text(
                     json.dumps({"pid": os.getpid(), "container": args[1]})
                 )
+                temporary.replace(marker)
             if os.environ.get("BOX_DROP_EXEC") and not (root / "dropped").exists():
                 (root / "dropped").touch()
                 drop = True

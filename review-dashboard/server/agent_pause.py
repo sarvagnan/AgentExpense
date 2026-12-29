@@ -156,6 +156,11 @@ class AgentPause:
             return {}
         if not self.primary.available_profiles:
             return {**get_gate(self.primary).status(), **status_details(self.primary)}
+        from settings import profile_display
+
+        if profiles is None:
+            profiles = self.primary.profile_snapshot().available_profiles
+        display = profile_display(profiles)
         choices = self.routes(selection, profiles)
         available = next((c for c, limit in choices if not limit), None)
         primary = choices[0][0]
@@ -168,9 +173,7 @@ class AgentPause:
             **effective,
             routing=[
                 dict(
-                    adapter=c.adapter,
-                    model=c.model,
-                    effort=c.effort,
+                    **display(vars(c)),
                     until=limit["resumes_at"] if limit else None,
                     active=c == available,
                     state=get_gate(c).status()["state"],

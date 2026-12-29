@@ -341,6 +341,26 @@ def parse_profile(agent, *, environ=None):
     )
 
 
+def profile_display(profiles):
+    # Two accounts on the same API can offer identical model names. Never send
+    # endpoint URLs, credential selectors or any transport configuration to the page.
+    connections = {}
+    for profile in profiles:
+        p = dict(profile)
+        if p["adapter"] in ("openai", "anthropic"):
+            group = connections.setdefault(p["adapter"], {})
+            group.setdefault(p["api_options"], len(group) + 1)
+
+    def display(p):
+        result = {k: p[k] for k in ("adapter", "model", "effort")}
+        group = connections.get(p["adapter"], {})
+        if len(group) > 1 and p["api_options"] in group:
+            result["connection"] = group[p["api_options"]]
+        return result
+
+    return display
+
+
 def profile_ids(profiles):
     return [
         hashlib.sha256(json.dumps(p, sort_keys=True).encode()).hexdigest()

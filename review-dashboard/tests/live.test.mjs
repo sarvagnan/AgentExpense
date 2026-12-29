@@ -2,6 +2,7 @@ import { bank, card, wallet, metadata } from "./metadata-fixture.mjs";
 import "./test-isolation.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { moneySettings, setMoneySettings } from "../scripts/formatting.mjs";
 import { createTestServer as createServer } from "./test-isolation.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -118,7 +119,7 @@ test("dates, payment hints, merchant text and word boundaries handle edge cases"
   assert.equal(build("petrol 200 today").fields.date.value, "2026-10-30");
   assert.equal(build("petrol 2026-09-03 200").fields.amount.value, "200");
   assert.equal(build("petrol 5 November 200").fields.date.value, "2026-11-05");
-  assert.equal(build("petrol 2026-02-30 200").fields.date.value, "2026-10-30");
+  assert.equal(build("petrol 2026-02-30 200").fields.date.value, "");
   for (const [hint, pay] of [
     ["card", PAYS.card],
     ["checking", bank],
@@ -779,4 +780,113 @@ test("one combined debit appears once in each rule history while its link is cur
   };
   const [, after] = await history(combined, detached);
   assert.ok(!after.payments.some((p) => p.rule?.id === lessons));
+});
+
+test("Add infers a recent year for a day and month while preserving an explicit year", () => {
+  for (const [text, today, expected] of [
+    ["dinner 45 on 28 dec", "2027-01-03", "2026-12-28"],
+    ["dinner 45 on 28 Dec 2027", "2027-01-03", "2027-12-28"],
+    ["dinner 45 on 8 Jan", "2026-12-29", "2026-01-08"],
+    ["dinner 45 on 28 JAN", "2027-01-03", "2027-01-28"],
+    ["dinner 45 on 29 Feb", "2025-01-01", "2024-02-29"],
+  ]) {
+    const { date, amount } = buildSentence(text, data, {}, false, today).fields;
+    assert.equal(date.value, expected, text);
+    assert.equal(date.source, "typed");
+    assert.equal(amount.value, "45");
+  }
+});
+
+test("Add keeps ordinary words beside amounts and recognises typed currency codes", () => {
+  for (const [text, description, amount] of [
+    ["hair gel 45", "hair gel", "45"],
+    ["mop 300", "mop", "300"],
+    ["book cup 120", "book cup", "120"],
+    ["45 try", "try", "45"],
+  ]) {
+    const fields = build(text).fields;
+    assert.equal(fields.what.value, description, text);
+    assert.equal(fields.amount.value, amount);
+    assert.equal(fields.currency.source, "usual");
+  }
+  for (const [text, currency] of [
+    ["hair gel 45 USD", "USD"],
+    ["hair gel 45 GEL", "GEL"],
+    ["hair gel 45 usd", "USD"],
+    ["hair gel 45 inr", "INR"],
+    ["hair gel InR 45", "INR"],
+  ]) {
+    const fields = build(text).fields;
+    assert.equal(fields.what.value, "hair gel", text);
+    assert.equal(fields.amount.value, "45");
+    assert.equal(fields.currency.value, currency);
+    assert.equal(fields.currency.source, "typed");
+  }
+});
+
+test("Add reads complete, locale-formatted amounts without taking any fragment of an invalid one", () => {
+  const previous = moneySettings();
+  try {
+    for (const [locale, number, expected] of [
+      ["de-DE", "1.234,50", "1234.50"],
+      ["de-DE", "1234", "1234"],
+      ["de-DE", "12.34,50", ""],
+      ["de-DE", "1.234,50.6", ""],
+      ["de-DE", "19.99", "19.99"],
+      ["de-DE", "1,234", ""],
+      ["it-IT", "1.234", "1234"],
+      ["fr-FR", "1\u202f234,50", "1234.50"],
+      ["fr-FR", "1 234,50", "1234.50"],
+      ["en-IN", "1,23,456.50", "123456.50"],
+      ["en-US", "123,456.50", "123456.50"],
+      ["en-US", "45.50", "45.50"],
+      ["en-US", "lunch, 45", "45"],
+    ]) {
+      setMoneySettings({ locale, defaultCurrency: "INR" });
+      for (const text of [`dinner ${number} INR`, `dinner ${number}`])
+        assert.equal(build(text).fields.amount.value, expected, locale + ": " + text);
+      assert.equal(build(`dinner ${number} EUR`).fields.currency.value, "EUR", number);
+    }
+  } finally {
+    setMoneySettings(previous);
+  }
+});
+
+test("Add reads both named month orders and a comma before a typed year", () => {
+  for (const [text, date] of [
+    ["Dec 28, 2026", "2026-12-28"],
+    ["Dec 28,2026", "2026-12-28"],
+    ["28 Dec, 2026", "2026-12-28"],
+    ["Dec 28", "2027-12-28"],
+    ["29 Feb 2025", ""],
+    ["31 apr", ""],
+  ]) {
+    const fields = buildSentence(`on ${text} paid 700 INR`, data, {}, false, "2028-01-03").fields;
+    assert.equal(fields.date.value, date, text);
+    assert.equal(fields.amount.value, "700", text);
+  }
+  for (const [text, date, amount] of [
+    ["dinner Dec 28 1500", "2027-12-28", "1500"],
+    ["petrol 28 dec, 2000", "2027-12-28", "2000"],
+    ["dinner on Dec 28", "2027-12-28", ""],
+    ["paid June 20 for lunch", "2028-01-03", "20"],
+    ["dinner 1200 may 3 of us", "2028-01-03", "1200"],
+    ["gave jan 50 for dinner", "2028-01-03", "50"],
+    ["paid on may 50", "2028-01-03", "50"],
+  ]) {
+    const { fields } = buildSentence(text, data, {}, false, "2028-01-03");
+    assert.deepEqual([fields.date.value, fields.amount.value], [date, amount], text);
+  }
+});
+
+test("Add infers a leap year even when Date.parse rejects an impossible day", () => {
+  const parse = Date.parse;
+  Date.parse = (day) => (day === "2025-02-29" ? NaN : parse(day));
+  try {
+    const fields = buildSentence("coffee on 29 Feb", data, {}, false, "2025-01-01").fields;
+    assert.equal(fields.date.value, "2024-02-29");
+    assert.equal(fields.date.source, "typed");
+  } finally {
+    Date.parse = parse;
+  }
 });

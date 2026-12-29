@@ -390,9 +390,13 @@ def source_files(root):
     for item in raw.split(b"\0"):
         if not item:
             continue
-        tagged = len(item) > 2 and item[1:2] == b" " and item[:1] in (b"H", b"?")
-        name = os.fsdecode(item[2:] if tagged else item)
-        listed[name] = listed.get(name, False) or (tagged and item[:1] == b"H")
+        tag, path = item.split(b" ", 1)
+        name = os.fsdecode(path)
+        if tag == b"M":
+            raise BoxError(
+                f"Resolve the merge conflict in {name!r} before packing the checkout"
+            )
+        listed[name] = listed.get(name, False) or tag != b"?"
     names = sorted(listed)
     files = []
     for name in names:

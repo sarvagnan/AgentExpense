@@ -318,6 +318,8 @@ test("A committed retention result with stale dashboard data waits for an idempo
 test("Settings submits every edited field into the FIFO before a later action can overtake it", async () => {
   const held = deferred(),
     sent = [],
+    changes = [],
+    closed = [],
     limits = { delete_days: 7, trash_days: 7, saved_hours: 24 };
   const h = component("../app/settings-dialog.tsx", "BasicSettings", {
     "./owner-settings": { OwnerSettings: () => null },
@@ -357,7 +359,13 @@ test("Settings submits every edited field into the FIFO before a later action ca
     },
   });
   try {
-    h.render({ area: "ledger", onDirty() {}, onClose() {}, agent: { state: "ready" } });
+    const props = {
+      area: "ledger",
+      onDirty: (dirty) => changes.push(dirty),
+      onClose: () => closed.push(true),
+      agent: { state: "ready" },
+    };
+    h.render(props);
     await h.settle();
     h.all()
       .find((n) => n.type === "input" && n.props.id === "settings-name")
@@ -366,15 +374,20 @@ test("Settings submits every edited field into the FIFO before a later action ca
       .find((n) => n.type === "select" && n.props["aria-labelledby"] === "settings-currency-label")
       .props.onChange({ target: { value: "EUR" } });
     await h.settle();
-    h.all()
-      .find((n) => n.type === "form")
-      .props.onSubmit({ preventDefault() {} });
+    const form = h.all().find((n) => n.type === "form");
+    form.props.onChange();
+    form.props.onSubmit({ preventDefault() {} });
     await h.settle();
     assert.deepEqual(
       sent,
       ["settings/name", "settings/default-currency"],
       "Both requests must enter the shared FIFO while the first reply is held",
     );
+    h.window.dispatchEvent(new Event("pointerdown"));
+    held.resolve({});
+    await h.settle();
+    assert.deepEqual(changes, [true, false], "Saved settings clear the section's unsaved flag");
+    assert.deepEqual(closed, [], "Interacting during the save keeps Settings open");
   } finally {
     held.resolve({});
     await h.settle();

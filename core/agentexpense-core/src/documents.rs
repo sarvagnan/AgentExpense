@@ -600,16 +600,24 @@ pub fn simple_payment(rule: &Rule, accounts: &IndexMap<AccountName, Account>) ->
         .is_zero()
 }
 
-fn ancillary(tail: &str) -> bool {
+pub fn ancillary(tail: &str) -> bool {
     use crate::unicode::{decimal_digit, letter};
-    tail.split(|c: char| !(letter(c) || c.is_numeric()) || decimal_digit(c))
+    fold_case(tail)
+        .split(|c: char| !(letter(c) || c.is_numeric()) || decimal_digit(c))
         .any(|word| {
-            let folded = word.to_lowercase().replace('ſ', "s");
             matches!(
-                folded.as_str(),
+                word,
                 "fee" | "fees" | "tax" | "taxes" | "discount" | "discounts" | "rounding"
             )
         })
+}
+
+/// A text without its case, so that STRASSE matches Straße as with Python's `casefold`.
+pub fn fold_case(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 pub fn declared_points(accounts: &Accounts) -> IndexSet<&str> {

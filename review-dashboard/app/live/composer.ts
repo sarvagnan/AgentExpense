@@ -3,7 +3,6 @@ import { rememberResults } from "./add-visit";
 import type { StatementSession } from "./statements-api";
 import { clientTime } from "../date-time";
 import { dashboard } from "../data";
-import { paymentAccounts } from "../../scripts/account-metadata.mjs";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { fetchAddPatterns } from "./add-patterns";
 import { announce } from "../ui";
@@ -143,7 +142,7 @@ export function useComposer(active: boolean) {
   }
   const { accounts, ledger } = dashboard.meta;
   const patternData = useMemo(
-    () => ({ ...patterns, extensions: ledger.extensions, payments: paymentAccounts(accounts) }),
+    () => ({ ...patterns, extensions: ledger.extensions, payments: accounts }),
     [patterns, ledger.extensions, accounts],
   );
   const previewText = useDeferredValue(form.text),

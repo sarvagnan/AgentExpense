@@ -1,5 +1,6 @@
 import calendars from "../../schema/recurring-locales.json" with { type: "json" };
 import { pointsCodes } from "./account-metadata.mjs";
+import { isCurrency, isTypedCurrencyCode } from "./formatting.mjs";
 // Instant display only. The live matcher and checked server own every decision.
 const generic = new Set([
   "subscription",
@@ -137,7 +138,7 @@ export function ruleAmounts(rule, accounts = {}) {
   return totals;
 }
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-export function textAmounts(text, locale = "en", calendar) {
+export function stripAmountDates(text, locale = "en", calendar) {
   calendar ||= calendars[locale.split("-")[0]] || calendars.en;
   text = text
     .replace(/\b\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b/g, " ")
@@ -164,18 +165,30 @@ export function textAmounts(text, locale = "en", calendar) {
     .sort((a, b) => b.length - a.length)
     .map(escape)
     .join("|");
-  text = text
-    .replace(
+  if (names)
+    text = text.replace(
       new RegExp(
         `(?<![\\p{L}\\p{N}_])(?:\\d{1,2}[.\\s-]+(?:${names})\\.?|(?:${names})\\.?[\\s-]+\\d{1,2})(?:[,\\s-]+\\d{4})?(?![\\p{L}\\p{N}_])`,
         "giu",
       ),
       " ",
-    )
-    .replace(/\d{4}年\d{1,2}月\d{1,2}日/g, " ");
-  const parts = new Intl.NumberFormat(locale).formatToParts(1234.5),
-    decimal = calendar?.decimal || parts.find((p) => p.type === "decimal")?.value,
-    group = calendar?.group ?? parts.find((p) => p.type === "group")?.value;
+    );
+  return text.replace(/\d{4}年\d{1,2}月\d{1,2}日/g, " ");
+}
+export function amountSeparators(
+  locale = "en",
+  calendar = calendars[locale.split("-")[0]] || calendars.en,
+) {
+  const parts = new Intl.NumberFormat(locale).formatToParts(1234.5);
+  return {
+    decimal: calendar?.decimal || parts.find((part) => part.type === "decimal")?.value,
+    group: calendar?.group ?? parts.find((part) => part.type === "group")?.value,
+  };
+}
+export function textAmounts(text, locale = "en", calendar) {
+  calendar ||= calendars[locale.split("-")[0]] || calendars.en;
+  text = stripAmountDates(text, locale, calendar);
+  const { decimal, group } = amountSeparators(locale, calendar);
   if (decimal === ",") {
     if (group) text = text.replaceAll(group, "");
     return (text.match(/(?<![\p{L}\p{N}_./-])\d+(?:,\d+)?(?![\p{L}\p{N}_./-])/gu) || []).map((n) =>
@@ -211,16 +224,20 @@ const categoryWords = (rules, accounts) =>
           .flatMap((segment) => [...tokens(segment)]),
       ),
   );
+export function explicitCurrencies(text, accounts, ruleCodes = new Set()) {
+  const ledgerCodes = new Set(Object.values(accounts).map((meta) => meta.currency));
+  return new Set(
+    (text.match(/\b[A-Za-z]{3}\b/g) || [])
+      .filter((token) => isTypedCurrencyCode(token, ledgerCodes))
+      .map((token) => token.toUpperCase())
+      .filter((code) => isCurrency(code) || ledgerCodes.has(code) || ruleCodes.has(code)),
+  );
+}
 export function matchRules(rules, text, accounts, today, currency, locale = "en", calendar) {
   const words = tokens(text),
     quantities = textAmounts(text, locale, calendar),
-    codes = new Set([
-      ...Intl.supportedValuesOf("currency"),
-      ...rules.flatMap((r) => r.postings.map((p) => p.commodity)),
-    ]);
-  const explicit = new Set(
-    (text.match(/\b[A-Za-z]{3}\b/g) || []).map((c) => c.toUpperCase()).filter((c) => codes.has(c)),
-  );
+    codes = new Set(rules.flatMap((r) => r.postings.map((p) => p.commodity)));
+  const explicit = explicitCurrencies(text, accounts, codes);
   const paymentWords = new Set(
     Object.values(accounts)
       .filter((m) => ["bank", "card", "cash", "wallet"].includes(m.kind))

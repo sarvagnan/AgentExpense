@@ -572,12 +572,12 @@ test("The hand form autosaves 500ms after a change and serializes a held save be
   }
 });
 
-function statementHarness() {
+function statementHarness(query = {}) {
   const lists = [],
     applies = [],
     stored = new Map(),
     reloads = { count: 0, events: 0 };
-  let selectedSession = "s".repeat(32);
+  let selectedSession = query.filed ? "" : "s".repeat(32);
   const row = {
     serial: "S1",
     date: "2026-11-02",
@@ -672,7 +672,7 @@ function statementHarness() {
                   selectedSession = value;
                 },
               ]
-            : [initial, () => {}],
+            : [query[name] ?? initial, () => {}],
       },
       "../data": {
         dashboard: { meta: { accounts: {} } },
@@ -709,7 +709,7 @@ function statementHarness() {
       : Array.isArray(node)
         ? node.flatMap(nodes)
         : [node, ...nodes(node.props?.children)];
-  h.render((m) => m.default({ initialId: "s".repeat(32) }));
+  h.render((m) => m.default({ initialId: query.filed ? "" : "s".repeat(32) }));
   const list = (s) => ({ sessions: [s], filed: [], accounts: [] });
   h.events.addEventListener("drafts-changed", () => reloads.events++);
   return {
@@ -725,6 +725,31 @@ function statementHarness() {
       nodes(h.current).find((n) => n.type === "button" && n.props.children === text),
   };
 }
+
+test("statement history marks only the selected account on a shared end date", async () => {
+  const end = "2026-11-30";
+  const account = "Liabilities:Cards:North";
+  for (const [selectedAccount, accounts, current] of [
+    [account, [account, "Liabilities:Cards:South"], 1],
+    ["", [account, "Liabilities:Cards:South"], 0],
+    ["", [account], 1],
+  ]) {
+    const g = statementHarness({ filed: end, account: selectedAccount });
+    try {
+      g.lists[0].resolve({
+        sessions: [],
+        accounts: [],
+        filed: accounts.map((name) => ({ end, account: name, rows: 1 })),
+      });
+      await g.h.settle();
+      const selected = g.nodes().filter((node) => node.props["aria-current"] === "page");
+      assert.equal(selected.length, current);
+      if (current) assert.match(JSON.stringify(selected[0].props.children), /North.*Current/);
+    } finally {
+      g.h.close();
+    }
+  }
+});
 
 test("Statements poll every 1.5 seconds, skip while a read is held, and stop on pagehide", async () => {
   const g = statementHarness();

@@ -114,8 +114,9 @@ addition time and cannot be deleted, even when an import retained audit lines.
 
 Delete moves the entry and exclusively cited evidence into ledger-local Trash.
 Restore retains its ID, postings and original evidence paths, and marks a linked
-rule paid again. Refuse Restore when a statement filed since removal covers the
-payment date without the entry. The audit records deletions, restores, refusals,
+rule paid again if it still exists. If a rule was deleted, Restore clears that
+link and records the rule ID in the saved message. Refuse Restore when a
+statement filed since removal covers the payment date without the entry. The audit records deletions, restores, refusals,
 permanent removals and changes to the shared time limits. Edit again to reverse
 an edit. A saved bill remains unpaid until a payment is recorded.
 

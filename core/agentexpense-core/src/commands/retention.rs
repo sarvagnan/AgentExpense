@@ -848,6 +848,24 @@ fn restore(
         check_file(&facts.files, &file.path)?;
     }
 
+    // A rule can be deleted while its payment is in Trash. The entry keeps a link to a rule
+    // that still exists: its own, or the second one of a combined payment.
+    let (mut links, mut unlinked) = (vec![], vec![]);
+    for link in std::iter::once(link).chain(&facts.paired_rule) {
+        if link.is_null() {
+        } else if rules(documents)?
+            .iter()
+            .any(|rule| rule["id"] == link["id"])
+        {
+            links.push(link.clone());
+        } else {
+            unlinked.push(text(&link["id"])?);
+        }
+    }
+    let mut restored_entry = entry.clone();
+    if !links.contains(link) {
+        restored_entry["rule"] = links.first().cloned().unwrap_or_default();
+    }
     let rows = list_mut(
         documents
             .entry(year_path(entry)?)
@@ -863,7 +881,7 @@ fn restore(
             .iter()
             .take_while(|row| row["date"] == *date)
             .count();
-    rows.insert(item.index.clamp(first, last), entry.clone());
+    rows.insert(item.index.clamp(first, last), restored_entry.clone());
 
     let live = entries(documents)
         .map(|row| text(&row["id"]).map(str::to_owned))
@@ -883,13 +901,17 @@ fn restore(
     }
 
     let mut rule_changes = vec![];
-    let mut rule_date = "none".to_owned();
-    for (link, bill, estimate) in std::iter::once((link, facts.paid_bill, facts.estimate))
-        .chain(facts.paired_rule.as_ref().map(|other| (other, None, None)))
-    {
-        if link.is_null() {
-            continue;
-        }
+    let mut rule_dates: Vec<String> = unlinked
+        .iter()
+        .map(|id| format!("unlinked missing rule {id}"))
+        .collect();
+    let (mut paid_bill, mut estimate) = (facts.paid_bill, facts.estimate);
+    for link in &links {
+        let (bill, estimate) = if link == &entry["rule"] {
+            (paid_bill.take(), estimate.take())
+        } else {
+            (None, None)
+        };
         let through = entries(documents)
             .filter(|row| row["rule"]["id"] == link["id"])
             .filter_map(|row| row["rule"]["occurrence"].as_str())
@@ -897,8 +919,6 @@ fn restore(
             .max()
             .ok_or_else(missing_facts)?
             .to_owned();
-        // An old Trash record can outlive its rule. Let the reference path
-        // handle this case with its existing missing-rule behavior.
         let rule = rule_mut(documents, link)?.ok_or_else(missing_facts)?;
         let before = rule.clone();
         if bill.as_ref() == Some(&rule["bill"]) {
@@ -921,8 +941,8 @@ fn restore(
             advance(rule, &through)?;
         }
         apply_estimate(rule, estimate)?;
-        if link == &entry["rule"] {
-            rule_date = text(&rule["date"])?.into();
+        if link == &restored_entry["rule"] {
+            rule_dates.insert(0, text(&rule["date"])?.into());
         }
         if before != *rule {
             rule_changes.push(RuleChange {
@@ -943,11 +963,14 @@ fn restore(
         "restored",
         format!("Restore {description} via dashboard"),
         vec![item.id.clone()],
-        json!({"entry": entry, "files_restored": restored, "rule_changes": rule_changes}),
+        json!({"entry": restored_entry, "files_restored": restored, "rule_changes": rule_changes}),
         json!({"entry_id": identity, "description": description, "item_id": item.id}),
     );
+    if !unlinked.is_empty() {
+        outcome.result["unlinked_rules"] = json!(unlinked);
+    }
     outcome.trailer = vec![
-        format!("Rule: {rule_date}"),
+        format!("Rule: {}", or_none(&rule_dates.join("; "))),
         format!("Files restored: {}", or_none(&restored.join(", "))),
     ];
     outcome.evidence = evidence;

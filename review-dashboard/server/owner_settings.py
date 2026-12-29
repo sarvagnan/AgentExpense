@@ -33,7 +33,7 @@ from settings import APPLICATION
 from store import commodity_symbol, read_json, write_text, load
 from ledger_lock import ledger_lock
 from ledger_manifest import old_ledger_path, module_settings, price_source
-from settings import profile_ids, profile_selection, profile_allowed
+from settings import profile_ids, profile_selection, profile_allowed, profile_display
 from prices.fetch_fund_navs import parse_directives, publish_download
 
 MANIFEST = "ledger.json"
@@ -350,22 +350,7 @@ def service_view(settings, root, ledger):
     settings = settings.profile_snapshot()
     profiles = settings.available_profiles
     chosen, chains = profile_selection(settings.ledger, profiles)
-    # Two accounts on the same API can offer identical model names. Never send
-    # endpoint URLs, credential selectors or any transport configuration to the page.
-    connections = {}
-    for profile in profiles:
-        p = dict(profile)
-        if p["adapter"] in ("openai", "anthropic"):
-            group = connections.setdefault(p["adapter"], {})
-            group.setdefault(p["api_options"], len(group) + 1)
-
-    def display(p):
-        result = {k: p[k] for k in ("adapter", "model", "effort")}
-        group = connections.get(p["adapter"], {})
-        if len(group) > 1:
-            result["connection"] = group[p["api_options"]]
-        return result
-
+    display = profile_display(profiles)
     choices = [
         dict(
             index=i,

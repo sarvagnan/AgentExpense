@@ -1,0 +1,145 @@
+{
+  "account": "Liabilities:Credit Cards:Mosaic Card",
+  "accountLabel": "Mosaic Card",
+  "currency": "INR",
+  "card_last4": "1234",
+  "periodStart": "2026-06-01",
+  "periodEnd": "2026-10-28",
+  "previousBalance": "0.00",
+  "purchasesCharges": "4818.00",
+  "paymentsCredits": "2000.00",
+  "totalDue": "2818.00",
+  "source": "Bills/2026-10-28/mosaic-statement.pdf",
+  "rows": [
+    {
+      "serial": "MC-001",
+      "date": "2026-06-06",
+      "description": "Orchid Market groceries",
+      "direction": "Debit",
+      "amount": "778.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-002",
+      "date": "2026-06-14",
+      "description": "Paper Lantern subscription",
+      "direction": "Debit",
+      "amount": "90.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-003",
+      "date": "2026-06-25",
+      "description": "Card bill payment",
+      "direction": "Credit",
+      "amount": "500.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-004",
+      "date": "2026-07-06",
+      "description": "Orchid Market groceries",
+      "direction": "Debit",
+      "amount": "781.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-005",
+      "date": "2026-07-14",
+      "description": "Paper Lantern subscription",
+      "direction": "Debit",
+      "amount": "90.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-006",
+      "date": "2026-07-25",
+      "description": "Card bill payment",
+      "direction": "Credit",
+      "amount": "500.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-007",
+      "date": "2026-08-06",
+      "description": "Orchid Market groceries",
+      "direction": "Debit",
+      "amount": "784.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-008",
+      "date": "2026-08-14",
+      "description": "Paper Lantern subscription",
+      "direction": "Debit",
+      "amount": "90.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-009",
+      "date": "2026-08-25",
+      "description": "Card bill payment",
+      "direction": "Credit",
+      "amount": "500.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-010",
+      "date": "2026-09-06",
+      "description": "Orchid Market groceries",
+      "direction": "Debit",
+      "amount": "787.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-011",
+      "date": "2026-09-14",
+      "description": "Paper Lantern subscription",
+      "direction": "Debit",
+      "amount": "90.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-012",
+      "date": "2026-09-25",
+      "description": "Card bill payment",
+      "direction": "Credit",
+      "amount": "500.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    },
+    {
+      "serial": "MC-013",
+      "date": "2026-10-28",
+      "description": "Tamarind Pantry",
+      "direction": "Debit",
+      "amount": "1328.00",
+      "foreignAmount": null,
+      "foreignCurrency": null,
+      "page": 1
+    }
+  ]
+}

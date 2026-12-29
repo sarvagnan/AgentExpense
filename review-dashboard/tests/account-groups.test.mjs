@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { groupView, toMinor } from "../app/account-groups.ts";
 import { buildLedger } from "./build-data.mjs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createTestServer } from "./test-isolation.mjs";
 import * as store from "./store-fixtures.mjs";
 import * as formatting from "../scripts/formatting.mjs";
 import { setCurrentAccounts } from "../scripts/account-metadata.mjs";
@@ -473,4 +476,51 @@ test("list amounts in another currency carry the code after the amount", () => {
   assert.equal(moneyCode(-0.001, "EUR"), "0.00 EUR");
   setMoneySettings({ locale: "de-DE" }, { EUR: 2 });
   assert.equal(moneyCode(1234.5, "EUR"), "1.234,50 EUR");
+});
+
+test("Accounts reports amounts owed with no cards and excludes receivables from net worth", async (t) => {
+  const account = "Assets:Bank:Alder";
+  const expense = "Expenses:Food";
+  const person = "Assets:People:Robin";
+  const data = await buildLedger(
+    {
+      defaultCurrency: "USD",
+      accounts: {
+        [account]: metadata[account],
+        [expense]: metadata[expense],
+        [person]: metadata[person],
+      },
+      entries: [
+        store.entry({
+          date: "2026-10-01",
+          description: "Fictional lunch",
+          postings: [
+            store.posting(expense, "10.00", "USD"),
+            store.posting(account, "-10.00", "USD"),
+          ],
+        }),
+        store.entry({
+          id: "0000000000000002",
+          date: "2026-10-02",
+          description: "Fictional shared purchase",
+          postings: [
+            store.posting(person, "30.00", "USD"),
+            store.posting(account, "-30.00", "USD"),
+          ],
+        }),
+      ],
+    },
+    { today: "2026-10-02" },
+  );
+  const server = await createTestServer({
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: "custom",
+  });
+  t.after(() => server.close());
+  (await server.ssrLoadModule("/app/data.ts")).setData(data);
+  const { default: Accounts } = await server.ssrLoadModule("/app/account-summary.tsx");
+  const html = renderToStaticMarkup(createElement(Accounts));
+  assert.match(html, /Owed on cards/);
+  assert.doesNotMatch(html, /Credit on cards/);
+  assert.match(html.match(/<h2>Net worth<\/h2>.*?<\/section>/s)?.[0] ?? "", /−\$40\.00/);
 });

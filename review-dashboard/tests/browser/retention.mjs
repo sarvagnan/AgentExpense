@@ -120,13 +120,16 @@ export async function runRetention({
     await snap("retention-lock-" + name);
     await inspector.getByRole("button", { name: "Close details" }).click();
   }
-  if (seed.unknown) {
-    await go("explorer/?month=" + seed.unknown_month + "&entry=" + seed.unknown);
-    await expect(inspector.locator(".retention-control")).toContainText("first ledger commit");
-    await inspector.locator(".retention-control").scrollIntoViewIfNeeded();
-    await snap("retention-lock-first-commit");
-    await inspector.getByRole("button", { name: "Close details" }).click();
-  }
+  assert.ok(
+    seed.unknown && seed.unknown_month,
+    "The fixture must include an entry from the first commit",
+  );
+  await go("explorer/?month=" + seed.unknown_month + "&entry=" + seed.unknown);
+  await expect(inspector.locator(".retention-control")).toContainText("first ledger commit");
+  await expect(inspector.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+  await inspector.locator(".retention-control").scrollIntoViewIfNeeded();
+  await snap("retention-lock-first-commit");
+  await inspector.getByRole("button", { name: "Close details" }).click();
   record("6f C card membership, bank balance and time-window Delete locks");
   await go("explorer/?month=2026-11&q=willow&entry=" + seed.plain);
   const rows = await page.locator(".entries-panel tbody tr").allTextContents();

@@ -47,21 +47,23 @@ class BrowserBoxTests(unittest.TestCase):
         path.write_text(text)
         return path
 
-    def listing(self, names):
+    def listing(self, names, *, tracked=()):
+        tagged = [*(f"? {name}" for name in names), *tracked]
         return patch.object(
             box.subprocess,
             "check_output",
             side_effect=[
                 str(self.root) + "\n",
-                b"\0".join(os.fsencode(name) for name in names) + b"\0",
+                b"\0".join(os.fsencode(name) for name in tagged) + b"\0",
             ],
         )
 
     def test_tracked_and_untracked_working_files_deleted_files_and_git_command(self):
         self.write("scripts/ledger/store.py", "uncommitted edit")
         self.write("new.py", "untracked")
-        names = ["scripts/ledger/store.py", "new.py", "deleted.py", "new.py"]
-        with self.listing(names) as command:
+        with self.listing(
+            ["new.py", "new.py"], tracked=["H scripts/ledger/store.py", "H deleted.py"]
+        ) as command:
             files = box.pack_source(self.root, self.root / "source.tar.gz")
         self.assertEqual(files, ["new.py", "scripts/ledger/store.py"])
         self.assertEqual(
@@ -73,6 +75,61 @@ class BrowserBoxTests(unittest.TestCase):
                 archive.extractfile("scripts/ledger/store.py").read(),
                 b"uncommitted edit",
             )
+
+    def test_conflicted_source_is_refused(self):
+        self.write("scripts/conflicted.py")
+        with (
+            self.listing([], tracked=["M scripts/conflicted.py"] * 3),
+            self.assertRaisesRegex(
+                box.BoxError, "merge conflict.*scripts/conflicted.py"
+            ),
+        ):
+            box.source_files(self.root)
+
+    def test_present_skip_worktree_file_is_packed(self):
+        self.write("scripts/hidden.py")
+        with self.listing([], tracked=["S scripts/hidden.py"]):
+            self.assertEqual(box.source_files(self.root), ["scripts/hidden.py"])
+
+    def test_fake_guest_publishes_its_entry_marker_atomically(self):
+        from contextlib import redirect_stdout
+        from runpy import run_path
+
+        marker = self.root / "entered.json"
+        (self.root / "instances.json").write_text('{"case": {}}')
+        replace = Path.replace
+        published = []
+
+        def observe(path, target):
+            if target == marker:
+                self.assertFalse(marker.exists())
+                published.append(json.loads(path.read_text()))
+            return replace(path, target)
+
+        with (
+            patch.dict(os.environ, {"BOX_FAKE_HOME": str(self.root)}),
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "incus",
+                    "--project",
+                    "agentexpense-ci",
+                    "exec",
+                    "configured:case",
+                    "--",
+                    "/opt/browser-box/guest_case.py",
+                    "launch",
+                ],
+            ),
+            patch.object(Path, "replace", observe),
+            redirect_stdout(io.StringIO()),
+        ):
+            run_path(str(Path(__file__).with_name("browser_box_fake.py")))
+        self.assertEqual(
+            published, [dict(pid=os.getpid(), container="configured:case")]
+        )
+        self.assertEqual(json.loads(marker.read_text()), published[0])
 
     def test_private_paths_fail_closed(self):
         names = [

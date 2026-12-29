@@ -129,6 +129,32 @@ export async function runReview({
     assert.deepEqual((await get()).entries[saved.id].postings, saved.postings);
     record("Confirmed doubts offer evidence, same-day entries, full editing and acknowledgement");
     await reset();
+    await control("recent-doubts", { structured: true });
+    await go("review/");
+    const repaymentCard = page
+      .locator(".review-card")
+      .filter({ has: page.getByRole("button", { name: /Add details|It was for something else/ }) });
+    await repaymentCard
+      .getByRole("button", { name: /Add details|It was for something else/ })
+      .click();
+    const notes = repaymentCard.getByRole("textbox", { name: "What did this payment cover?" });
+    assert.equal(
+      await notes.evaluate((node) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.setData("text/plain", "Fictional shared supplies");
+        return node.dispatchEvent(
+          new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }),
+        );
+      }),
+      true,
+      "Review leaves a native text drop uncancelled",
+    );
+    await notes.fill("Fictional shared supplies");
+    await act(repaymentCard.getByRole("button", { name: "Send details for review" }));
+    await expect(page.locator(".review-notice.live-success")).toContainText(
+      "Details saved for the next weekly review.",
+    );
+    await reset();
     const device = await browser.newContext({ viewport: { width, height }, colorScheme: theme });
     const second = await device.newPage();
     const secondErrors = [];

@@ -1,7 +1,7 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hookHarness, stubImports } from "./hook-harness.mjs";
+import { deferred, hookHarness, stubImports } from "./hook-harness.mjs";
 import {
   LABELS,
   SOURCES,
@@ -11,7 +11,7 @@ import {
 } from "../app/live/builder.ts";
 import { commodityAmount } from "../scripts/formatting.mjs";
 
-test("Queue previews and sends the same fuel pieces as Add", async () => {
+function savedDraftHarness(api, onAction = async () => {}) {
   const file = "../app/live/drafts.tsx";
   const deps = stubImports(file);
   const nodes = (n) =>
@@ -23,49 +23,200 @@ test("Queue previews and sends the same fuel pieces as Add", async () => {
   const element = (type, props) => ({ type, props });
   const patterns = { patterns: {}, people: [], accounts: [] };
   const extensions = { fuel: {} };
-  const words = "petrol 8.5l 875.25";
-  const expected = draftPieces(buildSentence(words, { ...patterns, extensions }), {});
-  let patched;
   Object.assign(deps, {
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
     "../data": {
       dashboard: { meta: { ledger: { extensions, defaultCurrency: "INR" }, accounts: {} } },
     },
-    "../ui": { money: (value) => String(value), plural: () => "" },
+    "../ui": { money: (value) => String(value), plural: () => "", announce() {} },
     "../date-time": { formatTimestamp: () => "", formatCalendarDate: (value) => value },
     "./add-patterns": { fetchAddPatterns: async () => patterns },
-    "./answers": { useAnswer: () => ({}) },
-    "./direct-writes": { subscribeWrites: () => () => {} },
-    "./write-completion": { useCommittedError: () => ["", () => {}] },
+    "./answers": { useAnswer: () => ({ flush: async () => {}, clear() {} }) },
+    "./direct-writes": { subscribeWrites: () => () => {}, writeSnapshot: () => [] },
     "./edit-recovery": { editSaveReason: () => null },
     "./builder": { LABELS, SOURCES, buildDraftPieces },
     "../../scripts/formatting.mjs": { commodityAmount },
-    "./api": { api: { edit: async (_id, _text, pieces) => (patched = pieces) } },
+    "./api": { api },
   });
+  delete deps["./write-completion"];
   const h = hookHarness(file, deps);
-  try {
+  const open = (id = "a".repeat(32), server = {}) => {
+    h.close();
     h.render(({ DraftDetail }) =>
       DraftDetail({
-        draft: { id: "a".repeat(32), state: "editing", text: "petrol", files: [], questions: [] },
-        onAction: async () => {},
+        draft: { id, state: "editing", text: "petrol", files: [], questions: [], ...server },
+        onAction,
       }),
     );
+  };
+  open();
+  return { h, open, find: (predicate) => nodes(h.current).find(predicate), patterns, extensions };
+}
+
+test("Queue previews and sends the same fuel pieces as Add", async () => {
+  let patched;
+  const { h, find, patterns, extensions } = savedDraftHarness({
+    edit: async (_id, _text, pieces) => (patched = pieces),
+  });
+  const words = "petrol 8.5l 875.25";
+  const expected = draftPieces(buildSentence(words, { ...patterns, extensions }), {});
+  try {
     await h.settle();
-    nodes(h.current)
-      .find((node) => node.type === "textarea")
-      .props.onChange({ target: { value: words } });
+    find((node) => node.type === "textarea").props.onChange({ target: { value: words } });
     await h.settle();
     assert.deepEqual(patched, expected);
     assert.equal(patched.pattern, "fuel");
     assert.equal(patched.fields.amount.value, "875.25");
     assert.equal(patched.fields.litres.value, "8.5");
-    const preview = nodes(h.current).find((node) => node.props?.className === "queue-pieces");
+    const preview = find((node) => node.props?.className === "queue-pieces");
     assert.match(JSON.stringify(preview), /875\.25/);
     assert.match(JSON.stringify(preview), /Litres/);
   } finally {
     h.close();
   }
 });
+
+for (const [button, expected] of [
+  ["Send to the agent", ["edit", "edit", "save"]],
+  ["Discard", ["edit", "discard"]],
+]) {
+  test("A failed Queue autosave does not block " + button, async () => {
+    const calls = [];
+    let online = false;
+    const words = "petrol 8.5l 875.25";
+    const { h, open, find } = savedDraftHarness({
+      edit: async (_id, value, pieces) => {
+        calls.push("edit");
+        assert.equal(value, words);
+        assert.equal(pieces.fields.litres.value, "8.5");
+        if (!online) throw Error("Offline");
+      },
+      save: async () => calls.push("save"),
+      discard: async () => calls.push("discard"),
+    });
+    try {
+      const textarea = find((node) => node.type === "textarea");
+      textarea.props.onChange({ target: { value: words } });
+      textarea.props.onBlur();
+      await h.settle();
+      assert.equal(
+        find((node) => node.props?.className === "live-error")?.props.children,
+        "Offline",
+      );
+      online = true;
+      open();
+      assert.equal(find((node) => node.type === "textarea").props.value, words);
+      find((node) => node.type === "button" && node.props.children === button).props.onClick();
+      await h.settle();
+      assert.deepEqual(calls, expected);
+      assert.equal(
+        find((node) => node.props?.className === "live-error"),
+        undefined,
+      );
+    } finally {
+      h.close();
+    }
+  });
+}
+
+test("A reopened Queue item shows newer words from the server over its own saved ones", async () => {
+  const { h, open, find } = savedDraftHarness({
+    edit: async () => ({ updated_at: "2026-12-29T10:00:05" }),
+  });
+  const words = () => find((node) => node.type === "textarea").props;
+  try {
+    words().onChange({ target: { value: "petrol 25" } });
+    await h.settle();
+    open("a".repeat(32), { updated_at: "2026-12-29T10:00:00" });
+    assert.equal(words().value, "petrol 25");
+    open("a".repeat(32), { text: "petrol 30", updated_at: "2026-12-29T10:00:09" });
+    assert.equal(words().value, "petrol 30");
+  } finally {
+    h.close();
+  }
+});
+
+test("Reopened Queue items keep their latest words and separate autosave chains", async () => {
+  const first = "a".repeat(32),
+    second = "b".repeat(32);
+  const held = deferred(),
+    calls = [];
+  const { h, open, find } = savedDraftHarness({
+    edit: async (id, value) => {
+      calls.push(["edit", id, value]);
+      if (value === "petrol 25") await held.promise;
+    },
+    save: async (id) => calls.push(["save", id]),
+    discard: async (id) => calls.push(["discard", id]),
+  });
+  const textarea = () => find((node) => node.type === "textarea").props;
+  const click = (label) =>
+    find((node) => node.type === "button" && node.props.children === label).props.onClick();
+  try {
+    textarea().onChange({ target: { value: "petrol 25" } });
+    await h.settle();
+    open(second);
+    textarea().onChange({ target: { value: "second item 30" } });
+    await h.settle();
+    open(first);
+    assert.equal(textarea().value, "petrol 25");
+    textarea().onChange({ target: { value: "petrol 40" } });
+    await h.settle();
+    click("Send to the agent");
+    await h.settle();
+    assert.deepEqual(calls, [
+      ["edit", first, "petrol 25"],
+      ["edit", second, "second item 30"],
+    ]);
+    held.resolve();
+    await h.settle();
+    assert.deepEqual(calls.slice(2), [
+      ["edit", first, "petrol 40"],
+      ["save", first],
+    ]);
+    open(second);
+    assert.equal(textarea().value, "second item 30");
+    click("Discard");
+    await h.settle();
+    assert.deepEqual(calls.at(-1), ["discard", second]);
+    open(second);
+    assert.equal(textarea().value, "petrol");
+  } finally {
+    held.resolve();
+    await h.settle();
+    h.close();
+  }
+});
+
+for (const action of ["Send to the agent", "Discard"]) {
+  test("Reopened Queue " + action + " waits for an outstanding edit", async () => {
+    const held = deferred(),
+      calls = [];
+    const { h, open, find } = savedDraftHarness({
+      edit: async () => {
+        calls.push("edit");
+        await held.promise;
+      },
+      save: async () => calls.push("action"),
+      discard: async () => calls.push("action"),
+    });
+    try {
+      find((node) => node.type === "textarea").props.onChange({ target: { value: "latest" } });
+      await h.settle();
+      open();
+      find((node) => node.type === "button" && node.props.children === action).props.onClick();
+      await h.settle();
+      assert.deepEqual(calls, ["edit"]);
+      held.resolve();
+      await h.settle();
+      assert.deepEqual(calls, ["edit", "action"]);
+    } finally {
+      held.resolve();
+      await h.settle();
+      h.close();
+    }
+  });
+}
 
 test("A failed receipt reading returns its saved payment to Needs you without pretending the payment failed", () => {
   const dependencies = stubImports("../app/live/drafts.tsx");

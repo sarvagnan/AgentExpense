@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use agentexpense_core::documents::{
     Bill, Frequency, Lifecycle, Line, Rule, RuleAmount, Schedule, Status,
 };
+use agentexpense_core::documents::{ancillary, fold_case};
 use agentexpense_core::unicode::letter;
 use serde_json::Value;
 
@@ -29,15 +30,6 @@ const GENERIC: [&str; 13] = [
     "by",
     "on",
     "for",
-];
-const ANCILLARY: [&str; 7] = [
-    "fee",
-    "fees",
-    "tax",
-    "taxes",
-    "discount",
-    "discounts",
-    "rounding",
 ];
 const PAYER_KINDS: [&str; 4] = ["bank", "card", "cash", "wallet"];
 
@@ -276,22 +268,13 @@ impl<'a> Recurring<'a> {
     }
 }
 
-/// The words of a text: runs of letters without their case, so that STRASSE matches Straße
-/// here as it does in `recurring.py`.
+/// The words of a text: runs of letters without their case, as in `recurring.py`.
 pub fn tokens(text: &str) -> HashSet<String> {
-    text.chars()
-        .flat_map(char::to_uppercase)
-        .flat_map(char::to_lowercase)
-        .collect::<String>()
+    fold_case(text)
         .split(|c| !letter(c))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-fn ancillary(name: &str) -> bool {
-    name.split(|c| !letter(c))
-        .any(|word| ANCILLARY.iter().any(|part| word.eq_ignore_ascii_case(part)))
 }
 
 /// The postings that say what was paid for, by place in the entry.
@@ -418,9 +401,9 @@ impl<'t> History<'t> {
     /// A varying rule's payments, latest first: those linked to it, and those between its
     /// accounts whose description shares a word with the rule's.
     pub fn payments(&self, recurring: &Recurring<'_>, book: &Book<'_>) -> Vec<Payment<'t>> {
-        let (_, main) = main_postings(&recurring.postings, book)
-            .next()
-            .expect("a varying rule pays for one thing");
+        let Some((_, main)) = main_postings(&recurring.postings, book).next() else {
+            return Vec::new();
+        };
         let mut result: Vec<_> = self
             .linked
             .get(&*recurring.rule.id)

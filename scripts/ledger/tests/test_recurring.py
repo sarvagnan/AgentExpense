@@ -288,6 +288,28 @@ class RecurringTests(unittest.TestCase):
             [],
         )
 
+    def test_a_small_letter_code_counts_unless_it_is_a_word(self):
+        def score(text, commodity):
+            item = rule()
+            item["description"] = "Willow club"
+            for posting in item["postings"]:
+                posting["commodity"] = commodity
+            found = match_text([item], text, ACCOUNTS, "2026-10-15", "EUR")
+            return (found["matches"] + found["suggestions"])[0]["score"]
+
+        for commodity, code, counts in (
+            ("USD", "usd", True),
+            ("USD", "USD", True),
+            ("CUP", "cup", False),
+            ("CUP", "CUP", True),
+        ):
+            with self.subTest(code=code):
+                compare = self.assertGreater if counts else self.assertEqual
+                compare(
+                    score(f"Willow 20 {code}", commodity),
+                    score("Willow 20", commodity),
+                )
+
     def test_one_shared_word_is_only_a_suggestion(self):
         """A lone shared word never proposes a rule; two distinctive words, or one with the amount, do."""
 

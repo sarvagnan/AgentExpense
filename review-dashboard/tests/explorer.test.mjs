@@ -23,7 +23,7 @@ try {
     assert.match(html, /Your spending starts here\./);
     assert.match(html, /Add your first expense/);
     assert.match(html, /See opening balances/);
-    assert.doesNotMatch(html, /class="metrics"|class="spending-trend"/);
+    assert.doesNotMatch(html, /class="metrics"|\bspending-trend\b/);
   }
   const count = (body.match(/<tr\b/g) || []).length;
   const expected = hasExpenses
@@ -40,7 +40,7 @@ try {
     );
     if (!hasExpenses) {
       assert.match(markup, /Your spending starts here\./);
-      assert.doesNotMatch(markup, /<tbody>|class="metrics"|class="spending-trend"/);
+      assert.doesNotMatch(markup, /<tbody>|class="metrics"|\bspending-trend\b/);
       continue;
     }
     if (!month.currency) {

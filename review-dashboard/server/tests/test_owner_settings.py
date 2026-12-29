@@ -469,6 +469,51 @@ class OwnerTests(Fixture):
                 self.assertEqual(gate.call_count, 2)
                 self.assertEqual(selected_profiles(self.ledger, choices), [0, 1])
 
+    def test_fallback_status_identifies_the_same_connection_as_settings(self):
+        from unittest.mock import patch
+        from adapters.base import AdapterError
+        from settings import parse_profile
+
+        profiles = tuple(
+            tuple(
+                parse_profile(
+                    dict(
+                        adapter="openai",
+                        model="shared",
+                        api=dict(baseUrl=f"https://{name}.invalid"),
+                    )
+                ).items()
+            )
+            for name in ("one", "two")
+        )
+        with (
+            self.client(
+                worker=False, available_profiles=profiles, **dict(profiles[0])
+            ) as c,
+            patch("agent_gate.AgentGate.require_ready"),
+        ):
+            self.save_setting(
+                c,
+                action="agents",
+                add=0,
+                review=0,
+                addFallbacks=[1],
+                profileVersion=self.view_settings(c)["profileVersion"],
+            )
+            pause = c.app.state.worker.pause
+            pause.select()
+            pause.reject(AdapterError("fictional quota", kind="usage_limit"))
+            choices = self.view_settings(c)["choices"]
+            response = c.get("/api/agent-status")
+            routes = response.json()["routing"]
+            self.assertEqual(
+                [r.get("connection") for r in routes],
+                [p["connection"] for p in choices],
+            )
+            self.assertIsNotNone(routes[0]["until"])
+            self.assertTrue(routes[1]["active"])
+            self.assertNotIn(".invalid", response.text)
+
     def test_fallback_order_approval_shared_limits_and_restart(self):
         from unittest.mock import patch
         from datetime import datetime, timedelta, timezone

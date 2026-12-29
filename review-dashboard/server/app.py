@@ -3764,7 +3764,12 @@ def create_app(
             summary = matches[0] if matches else None
             if not summary:
                 raise HTTPException(404, "Unknown filed statement")
-            return filed_details(root, documents, summary)
+            try:
+                return filed_details(root, documents, summary)
+            except FileNotFoundError:
+                raise HTTPException(
+                    404, "This filed statement has no stored rows."
+                ) from None
 
     @app.post("/api/statements", status_code=201)
     def create_statement(
@@ -3804,15 +3809,27 @@ def create_app(
     @app.post("/api/statements/{identity}/unlock")
     async def unlock_statement(identity: str, request: Request):
         # Do not use a validation model whose error response could echo a secret.
-        statement_get(identity)
         try:
             data = await request.json()
-            password = data.get("password") if isinstance(data, dict) else None
-            if not isinstance(password, str) or len(password) > 1000:
-                raise ValueError("Enter the PDF password.")
-            session = statements.unlock(identity, password)
+        except ValueError:
+            raise HTTPException(422, "Enter the PDF password.") from None
+        password = data.get("password") if isinstance(data, dict) else None
+        if not isinstance(password, str) or len(password) > 1000:
+            raise HTTPException(422, "Enter the PDF password.")
+
+        def unlock():
+            statement_get(identity)
+            return statements.unlock(identity, password)
+
+        try:
+            session = await run_in_threadpool(unlock)
+        except OSError:
+            raise HTTPException(
+                507,
+                "Statement storage could not finish unlocking the file. Check storage and retry.",
+            ) from None
         except ValueError as exc:
-            raise HTTPException(422, str(exc))
+            raise HTTPException(422, str(exc)) from None
         worker.wake.set()
         return session
 

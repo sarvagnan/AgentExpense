@@ -34,6 +34,17 @@ that fails and keep its output.
 - Atlas shows the right month for a currency without spending in the selected month, and the right currency on the daily chart.
 - The reason typed for one deleted entry no longer carries over to the next, and the words dialogs stay open while a request is sent.
 - A ledger folder named `expenses` saves normally.
+- An entry can be restored from Trash after its rule was deleted. Restore says that the link was cleared, and keeps the other rule of a combined payment.
+- Everyday words beside an amount, such as "hair gel", are no longer read as a currency. A date typed without a year means last year when this year's date is more than a month ahead, dates such as "Dec 28, 2026" keep their year, and an impossible one such as "31 Apr" is asked for instead of becoming today.
+- Add and the usual-payment card read amounts the way your locale writes them, such as `1.234,50`, and ask when one is unclear. The card offers a new amount only in the rule's own currency.
+- Words edited in **Queue** while the connection is down are tried again before **Send**, also after you leave the item and come back. **Discard** works after a failed edit.
+- A settings page no longer counts as unsaved after a successful save.
+- Unlocking a card statement no longer holds up the rest of the server. A full disk and a damaged PDF each get their own message instead of "wrong password", and a filed statement without stored rows says so.
+- Past statements marks only the statement you opened. Accounts says "Owed on cards" in a ledger without cards, refund bars are marked in mixed-currency categories, and a dropped piece of text lands in the Review field under it.
+- **Time limits** no longer starts lower than the other Settings pages, Journal's headings stand over their columns at medium widths, and high-contrast mode marks the current phone tab.
+- Agents reached through two connections show which one is paused or standing in.
+- **Ask the agent to fix it** shows the provider's message when it refuses the answer format.
+- The history command runs directly, commands for JSON files say so on a SQLite ledger, and a private check that times out shows all of its output.
 - The weekly Python and uv upgrade check builds the Rust core before its suites, which need it since every test ledger is SQLite.
 
 ### Upgrade notes

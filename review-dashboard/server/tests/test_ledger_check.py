@@ -962,6 +962,47 @@ class LedgerCheckTests(Fixture):
     # Ask the agent to fix it, offline: the fake agent proposes, the person approves.
 
     @needs_hledger
+    def test_fix_reports_invalid_schema_and_does_not_pause_agent(self):
+        from agent import AgentFailure, now
+
+        self.enterContext(
+            patch.object(
+                LedgerCheck, "run_snapshot", staticmethod(self.drinks_undeclared())
+            )
+        )
+        self.commit([lunch("1" * 16)])
+        self.commit(
+            [lunch("1" * 16), lunch("2" * 16, account="Expenses:Drinks")],
+            "Fictional broken account",
+        )
+        message = "The provider rejected the app's response format."
+        failure = AgentFailure(
+            message,
+            dict(
+                failure_kind="invalid_schema",
+                start=now(),
+                end=now(),
+                model="fictional",
+                effort="high",
+                outcome="failed",
+                error=message,
+                doubts=[],
+                usage={},
+                lookups=[],
+            ),
+        )
+        with self.client(ledger_check=True) as client:
+            self.assertTrue(client.app.state.ledger_check.wait_idle(120))
+            with patch("agent.run", side_effect=failure):
+                created = client.post("/api/ledger-check/fix")
+                self.assertEqual(created.status_code, 201, created.text)
+                draft = self.wait(client, created.json()["id"], "failed")
+            self.assertEqual(draft["error"], message)
+            self.assertEqual(draft["ledger_fix"]["state"], "failed")
+            self.assertEqual(draft["ledger_fix"]["message"], message)
+            self.assertIsNone(client.get("/api/health").json()["agent_pause"])
+
+    @needs_hledger
     def test_three_fix_timeouts_fail_without_changing_entry_and_retry_resets(self):
         from test_attachment_timeouts import timeout
 

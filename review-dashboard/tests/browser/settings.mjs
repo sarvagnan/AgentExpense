@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { forward, fullBodyRequestHeaders, replacementHeaders } from "./held.mjs";
 
 export async function settingsArea(page, area) {
@@ -9,6 +10,128 @@ export async function openPanel(page, area = "ledger") {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.locator("#settings-navigation").waitFor();
   if (area !== "ledger" || page.viewportSize().width <= 760) await settingsArea(page, area);
+}
+
+export async function runOwnerSettings({ page, persona, expect, go, snap, record }) {
+  await go("explorer/");
+  await openPanel(page);
+  const form = page.locator(".owner-settings");
+  const nav = page.locator("#settings-navigation");
+  if (await nav.isHidden()) await page.locator(".settings-menu").click();
+  await expect(nav.locator("button[data-section]")).toHaveCount(12);
+  const search = nav.getByRole("searchbox");
+  await search.fill("trash");
+  await expect(nav.locator("[data-section]")).toHaveCount(1);
+  await search.press("Enter");
+  await expect(page.getByLabel("Keep in Trash", { exact: true })).toBeEnabled();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const position = () =>
+    settings.evaluate((node) => {
+      const { top, bottom } = node.getBoundingClientRect();
+      return { top, bottom };
+    });
+  const limitsPosition = await position();
+  await settingsArea(page, "ledger");
+  const name = page.locator("#settings-name");
+  await expect(name).toBeVisible();
+  assert.deepEqual(limitsPosition, await position(), "Time limits fills the same Settings page");
+  await name.fill("Unsaved name");
+  await settingsArea(page, "agents");
+  await page.getByText("Keep editing", { exact: true }).click();
+  await expect(name).toHaveValue("Unsaved name");
+  await expect(page.locator("#setting-heading")).toBeFocused();
+  await settingsArea(page, "agents");
+  await page.locator(".settings-guard").getByText("Discard changes").click();
+  await expect(form.locator(".model-card")).toHaveCount(2);
+  await expect(page.locator(".settings-tasks")).toHaveCount(0);
+  const tasks = {
+    ledger: ["locale"],
+    agents: [],
+    instructions: ["history"],
+    account: ["create", "category", "opening"],
+    reader: [],
+    exclude: ["backfill", "catch-up"],
+    investments: ["fund", "price", "refresh"],
+    extension: ["fuel"],
+    diagnostics: ["journal"],
+    system: [],
+  };
+  const selectTask = async (area) => {
+    const [id] = Object.entries(tasks).find(
+      ([nameKey, sub]) => nameKey === area || sub.includes(area),
+    );
+    await settingsArea(page, id);
+    if (id !== area) await page.locator('[data-task="' + area + '"]').click();
+  };
+  for (const area of Object.entries(tasks)
+    .flatMap(([id, sub]) => [id].concat(sub))
+    .filter((id) => id !== "ledger")) {
+    await selectTask(area);
+    await expect(form.locator("fieldset")).toBeVisible();
+    assert.ok(
+      await form.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth + 1 &&
+          el.querySelector(".settings-body").scrollWidth <=
+            el.querySelector(".settings-body").clientWidth + 1,
+      ),
+      area + " overflows Settings",
+    );
+    await snap("owner-" + area);
+  }
+  await selectTask("locale");
+  const field = form.locator('input[name="locale"]');
+  const before = await field.inputValue();
+  const next = before === "en-GB" ? "en-US" : "en-GB";
+  await field.fill(next);
+  await form.getByRole("button", { name: "Preview" }).click();
+  await expect(field).toBeDisabled();
+  await form.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(field).toHaveValue(next);
+  for (const value of [next, before]) {
+    await field.fill(value);
+    await form.getByRole("button", { name: "Preview" }).click();
+    const saved = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/api/settings/owner") &&
+        res.request().postDataJSON()?.action === "locale",
+    );
+    await form.getByRole("button", { name: "Confirm changes" }).click();
+    const result = await saved;
+    assert.ok(result.ok(), await result.text());
+    await expect(field).toBeEnabled();
+    await form.getByRole("button", { name: "Reload", exact: true }).click();
+    await expect(field).toBeEnabled();
+    await expect(field).toHaveValue(value);
+  }
+  await selectTask("extension");
+  await form.getByRole("button", { name: "Preview fuel setup" }).click();
+  await expect(form.getByText(/Entries needing an empty fuel group/)).toBeVisible();
+  await settingsArea(page, "ledger");
+  await expect(page.locator("#settings-name")).toBeVisible();
+  if (await nav.isHidden()) await page.locator(".settings-menu").click();
+  await search.fill("starting balances");
+  await search.press("Enter");
+  await expect(page.locator('[data-task="opening"]')).toHaveAttribute("aria-current", "page");
+  await settingsArea(page, "account");
+  if (persona === "asha") {
+    const picker = form.locator('select[name="account"]');
+    await picker.selectOption({ index: 1 });
+    await expect(form.getByRole("button", { name: "Reload" })).toBeVisible();
+    await form.getByLabel("Display name").fill("Fixture account");
+    await expect(picker).toBeDisabled();
+    await page.locator('[data-task="currency"]').click();
+    await page.locator(".settings-guard").getByText("Discard changes").click();
+  } else await page.locator('[data-task="currency"]').click();
+  if (persona !== "empty") {
+    await expect(page.locator(".account-details-facts").first()).toBeVisible();
+    await expect(
+      page.locator("[data-fixed-currency], [aria-labelledby=account-currency-label]"),
+    ).toHaveCount(1);
+  }
+  await page.locator(".settings-return").click();
+  await modelSelection(page, expect, snap);
+  record("Owner settings and reversible preview");
 }
 
 // The host approves profiles. Exercise the browser boundary with no provider calls.

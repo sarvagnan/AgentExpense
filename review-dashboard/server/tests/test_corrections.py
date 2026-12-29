@@ -348,7 +348,7 @@ class CorrectionTests(Fixture):
         e = self.seed()
         drafts = Drafts(self.ledger)
         with self.client(worker=False) as client:
-            for fix in (False,):
+            for fix in (True, False):
                 with self.subTest(fix=fix):
                     d = open_form(self.settings, drafts, e["id"])
                     if fix:

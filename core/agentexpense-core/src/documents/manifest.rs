@@ -39,6 +39,12 @@ impl Decode for Manifest {
             ))
             .at("format"));
         }
+        if version == Some(3) {
+            return Err(FieldError::new(
+                "This ledger is in SQLite. Use this command on an export or hand edit.",
+            )
+            .at("format"));
+        }
         if version != Some(FORMAT) {
             let reason = if format.as_str().starts_with('-') {
                 "Invalid ledger format.".to_owned()

@@ -104,6 +104,12 @@ class ReaderContract(unittest.TestCase):
                 opening=dict(date="2026-01-01", balance="100.00"),
             )
 
+    def test_first_statement_names_blank_running_balance(self):
+        self.csv.write_bytes(CSV.replace(b",90.00,", b",,"))
+        statement = Registry().get("generic-csv").read(self.csv, META)
+        with self.assertRaisesRegex(ValueError, "Running balance is missing at row-2"):
+            check_statement(statement, account=META)
+
     def test_csv_encoding_separators_headers_skip_and_debit_positive(self):
         text = "Invented export\nWhen;Payee;Value;Balance\n02/01/2026;Fable Café;1.234,50;8.765,50\nFooter;ignored;;\n"
         self.csv.write_bytes(text.encode("cp1252"))
