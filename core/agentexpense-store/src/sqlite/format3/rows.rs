@@ -174,35 +174,14 @@ pub(super) fn replace_file(
                 let parsed = std::str::from_utf8(raw)
                     .map_err(Into::into)
                     .and_then(|line| price_key(line.trim()));
-                match parsed {
-                    Ok(Some((day, [instrument, quote, amount]))) => {
-                        insert
-                            .execute(params![path, index, raw, day, instrument, quote, amount])?;
-                    }
-                    Ok(None) => {
-                        insert.execute(params![
-                            path,
-                            index,
-                            raw,
-                            None::<String>,
-                            None::<String>,
-                            None::<String>,
-                            None::<String>
-                        ])?;
-                    }
-                    Err(_) if !prices_active => {
-                        insert.execute(params![
-                            path,
-                            index,
-                            raw,
-                            None::<String>,
-                            None::<String>,
-                            None::<String>,
-                            None::<String>
-                        ])?;
-                    }
-                    Err(error) => return Err(error),
-                }
+                let key = match parsed {
+                    Err(error) if prices_active => return Err(error),
+                    key => key.ok().flatten(),
+                };
+                let (day, fields) = key.unzip();
+                let [instrument, quote, amount] =
+                    fields.map_or([None; 3], |fields| fields.map(Some));
+                insert.execute(params![path, index, raw, day, instrument, quote, amount])?;
             }
             return Ok(());
         }
