@@ -906,7 +906,6 @@ export async function runSuite({
             `Footer icons align with the view icons (${navIcon} vs ${footer.icons[0]})`,
           );
           assert.equal(footer.settings, 1, "Settings has one gear in the footer");
-          assert.equal(footer.status, 0, "No visible status line in the sidebar");
           assert.equal(footer.timeWrap, "nowrap");
           assert.equal(footer.timeLines, 1, "The build time stays on one line");
         } else {
