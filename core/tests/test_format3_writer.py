@@ -62,7 +62,6 @@ def request_for(snapshot, sequence=1):
         dict(
             versions={"ledger": versions["ledger"]},
             documents={MANIFEST: documents[MANIFEST]},
-            setup=dict(change_id="", canonical_manifest=True),
         ),
         dict(
             time=NOW.isoformat(),

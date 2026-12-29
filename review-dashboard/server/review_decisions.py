@@ -1604,7 +1604,7 @@ def attribute(settings, commit, actor):
     stale = "This commit is no longer waiting for attribution"
     if not re.fullmatch("[0-9a-f]{40}", commit) or actor not in ("user", "agent"):
         raise ValueError(stale)
-    from review_write import audit_key, save_format3
+    from review_write import save_format3
 
     key = digest(["attribute", commit])[:32]
     with review_writer(settings).session() as session:
@@ -1616,10 +1616,8 @@ def attribute(settings, commit, actor):
         if commit not in waiting:
             raise ValueError(stale)
         _, change_id, message = waiting[commit]
-        row = audit.event("change")
-        change = dict(
-            key=audit_key(row),
-            position=0,
+        row = audit.event(
+            "change",
             actor=actor,
             message=message.rstrip("\n"),
             change_id=change_id or "",
@@ -1631,7 +1629,13 @@ def attribute(settings, commit, actor):
         )
         result = save_format3(
             session,
-            dict(action="record", changes=[change]),
+            dict(
+                action="decided",
+                documents={},
+                record=row,
+                message="Record earlier hand changes in the audit log",
+                result=dict(audit_ids=[row["id"]]),
+            ),
             key=key,
             operation=key,
             row=row,

@@ -68,13 +68,20 @@ class OutcomeTransaction(Transaction):
         identity = self.record["id"]
         if prior := session.prior(identity, identity):
             return session.committed(prior)
+        outcome = self.record["outcome"]
+        draft = self.draft["id"]
+        message = (
+            f"Record dashboard draft outcome: {outcome}\n\nAudit: {identity}"
+            f"\nDraft: {draft}\nAdded-by: dashboard audit recorder"
+        )
         return session.plan(
             "review",
             dict(
-                action="outcome",
-                draft=self.draft["id"],
-                outcome=self.record["outcome"],
+                action="decided",
+                documents={},
                 record=self.record,
+                message=message,
+                result=dict(audit_id=identity),
             ),
             lambda: dict(versions=session.versions("ledger"), documents={}, review={}),
             lambda: dict(

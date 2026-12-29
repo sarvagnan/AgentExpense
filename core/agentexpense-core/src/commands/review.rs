@@ -55,16 +55,8 @@ pub enum Command {
         marker: Finish,
         summary: Option<Summary>,
     },
-    Record {
-        changes: Vec<RecordedChange>,
-    },
-    Outcome {
-        draft: String,
-        outcome: Outcome,
-        record: Map<String, Value>,
-    },
-    /// Format 3: a Review decision the Python service computed and checked (pending
-    /// confirmations have no native planner). The store still verifies the documents.
+    /// A decision or audit record prepared by the Python service. The store
+    /// verifies the documents and audit row.
     Decided {
         documents: Map<String, Value>,
         record: Map<String, Value>,
@@ -79,14 +71,6 @@ pub struct Upload {
     size: u64,
     digest: String,
     source: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Outcome {
-    Failed,
-    NotExpense,
-    Discarded,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,20 +170,6 @@ struct Carry {
     review_issue_id: String,
     decide: String,
     prior_turns: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RecordedChange {
-    key: Key,
-    position: usize,
-    actor: super::Actor,
-    message: String,
-    change_id: String,
-    commit: String,
-    entries: Value,
-    rules: Value,
-    paths: Vec<Value>,
-    note: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -343,12 +313,6 @@ pub(super) fn plan(
             audit.push(Value::Object(row));
             (audit, "Finish weekly review".into())
         }
-        Command::Record { mut changes } => {
-            changes.sort_by_key(|change| change.position);
-            let audit: Vec<_> = changes.into_iter().map(record_change).collect();
-            result = json!({"audit_ids": audit.iter().map(|r| &r["id"]).collect::<Vec<_>>()});
-            (audit, "Record earlier hand changes in the audit log".into())
-        }
         Command::Decided {
             documents: decided,
             record,
@@ -359,24 +323,6 @@ pub(super) fn plan(
             result = decided_result;
             (vec![Value::Object(record)], message)
         }
-        Command::Outcome {
-            draft,
-            outcome,
-            record,
-        } => {
-            let outcome = match outcome {
-                Outcome::Failed => "failed",
-                Outcome::NotExpense => "not_expense",
-                Outcome::Discarded => "discarded",
-            };
-            // The pending record survives retries. Keep its exact fields for
-            // validation and equality checks when it is retried.
-            let message = format!(
-                "Record dashboard draft outcome: {outcome}\n\nAudit: {}\nDraft: {draft}\nAdded-by: dashboard audit recorder",
-                context.audit_id
-            );
-            (vec![Value::Object(record)], message)
-        }
     };
     let mut plan = Plan::new(snapshot.versions, &context, result);
     plan.documents = documents;
@@ -384,23 +330,6 @@ pub(super) fn plan(
     plan.message = Some(message);
     plan.evidence = evidence;
     Ok(plan)
-}
-
-fn record_change(change: RecordedChange) -> Value {
-    let mut row = change.key.row("change");
-    row.extend([
-        ("actor".into(), json!(change.actor)),
-        ("message".into(), json!(change.message)),
-        ("change_id".into(), json!(change.change_id)),
-        ("commit".into(), json!(change.commit)),
-        ("entries".into(), change.entries),
-        ("rules".into(), change.rules),
-        ("paths".into(), json!(change.paths)),
-    ]);
-    if let Some(note) = change.note {
-        row.insert("note".into(), json!(note));
-    }
-    Value::Object(row)
 }
 
 fn plan_verdicts(

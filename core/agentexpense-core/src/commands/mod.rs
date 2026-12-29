@@ -35,7 +35,6 @@ pub struct Snapshot {
     pub retention: Option<retention::State>,
     pub review: Option<review::State>,
     pub rules: Option<rules::State>,
-    pub setup: Option<setup::State>,
     pub statements: Option<statements::State>,
 }
 

@@ -81,7 +81,6 @@ def update_name(settings, name):
             lambda: dict(
                 versions=session.versions("ledger"),
                 documents=documents,
-                setup=dict(change_id="", canonical_manifest=True),
             ),
             lambda: dict(
                 time=stamp(),

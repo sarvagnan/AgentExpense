@@ -203,7 +203,6 @@ def main(argv=None):
                     lambda: dict(
                         versions=session.versions("ledger"),
                         documents=session.documents("ledger.json"),
-                        setup=dict(change_id="", canonical_manifest=True),
                     ),
                     lambda: dict(
                         time=stamp(),
