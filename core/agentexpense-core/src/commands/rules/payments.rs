@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{Object, Refusal, string};
 use crate::{
-    documents::{ancillary, day_parts, month_len},
+    documents::{day_parts, month_len},
     money::{DEFAULT_PRECISION, Decimal},
 };
 
@@ -60,6 +60,15 @@ pub struct Correction {
 }
 
 pub const PAYING_KINDS: &[&str] = &["bank", "card", "cash", "wallet"];
+const ANCILLARY: &[&str] = &[
+    "fee",
+    "fees",
+    "tax",
+    "taxes",
+    "discount",
+    "discounts",
+    "rounding",
+];
 pub const GENERIC: &[&str] = &[
     "subscription",
     "membership",
@@ -129,9 +138,12 @@ impl Ledger {
             number(&p["amount"]).is_positive()
                 && (self.kind(&p["account"]) == "investment"
                     || account == "Expenses"
-                    || account
-                        .strip_prefix("Expenses:")
-                        .is_some_and(|tail| !ancillary(tail)))
+                    || account.strip_prefix("Expenses:").is_some_and(|tail| {
+                        !self
+                            .words(tail)
+                            .iter()
+                            .any(|word| ANCILLARY.contains(&word.as_str()))
+                    }))
         })
     }
 

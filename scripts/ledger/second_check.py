@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ENV = "EXPENSES_HLEDGER_CHECK"
 COMMAND = ("check", "-s", "ordereddates")
@@ -384,7 +385,10 @@ def check_committed(
     from time import perf_counter
 
     start = perf_counter()
-    target = Path(connect(root).publish(work / "export", include_evidence=False))
+    work.mkdir(parents=True, exist_ok=True)
+    # A new folder each time: publishing again into one trusts the export already there.
+    output = tempfile.mkdtemp(prefix="export-", dir=work)
+    target = Path(connect(root).publish(Path(output), include_evidence=False))
     journal = target / JOURNAL
     ok, output = (
         hledger_result(journal, journal.read_text())

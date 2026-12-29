@@ -249,6 +249,22 @@ class LedgerCheckTests(Fixture):
         self.assertNotIn("In Progress", journal)
         self.assertNotIn("2222222222222222", journal)
 
+    def test_a_second_check_in_the_same_folder_exports_the_journal_again(self):
+        self.commit([lunch("1" * 16)])
+        journals = []
+
+        def result(path, text):
+            journals.append(text)
+            path.write_text("; Not the journal\n")
+            return True, ""
+
+        for _ in range(2):
+            second_check.check_committed(
+                self.ledger, None, "hledger", self.base / "work", hledger_result=result
+            )
+        self.assertIn("Cafe — lunch — cash", journals[0])
+        self.assertEqual(journals[0], journals[1])
+
     # Results and the item.
 
     @needs_hledger

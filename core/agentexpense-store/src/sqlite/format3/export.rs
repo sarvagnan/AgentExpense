@@ -166,6 +166,19 @@ impl Drop for Staging {
     }
 }
 
+fn staging(output: &Path) -> Result<Staging> {
+    static STAGES: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let number = STAGES.fetch_add(1, Ordering::Relaxed);
+        let path = output.join(format!(".stage-{}-{number}", std::process::id()));
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(Staging(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 pub(super) fn publish(
     store: &Format3<impl Compatibility>,
     output: &Path,
@@ -239,16 +252,7 @@ pub(super) fn publish(
             return Ok(generation);
         }
     }
-    static STAGES: AtomicU64 = AtomicU64::new(0);
-    let stage = loop {
-        let number = STAGES.fetch_add(1, Ordering::Relaxed);
-        let path = output.join(format!(".stage-{}-{number}", std::process::id()));
-        match DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => break Staging(path),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error.into()),
-        }
-    };
+    let stage = staging(output)?;
     let (evidence_files, review_objects) = if include_evidence {
         (
             evidence::export_files(&read)?,
@@ -348,11 +352,9 @@ pub(super) fn publish(
             Err(error) => return Err(error.into()),
         }
         // A crash between the two renames leaves no generation, and the next read publishes one.
-        let mut damaged = stage.0.clone().into_os_string();
-        damaged.push("-damaged");
-        fs::rename(&generation, &damaged)?;
+        let damaged = staging(output)?;
+        fs::rename(&generation, &damaged.0)?;
         fs::rename(&stage.0, &generation)?;
-        fs::remove_dir_all(&damaged)?;
     } else {
         fs::rename(&stage.0, &generation)?;
     }
