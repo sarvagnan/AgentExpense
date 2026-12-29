@@ -26,6 +26,26 @@ export const deferred = () => {
   });
   return { promise, resolve, reject };
 };
+function loadModule(file, scope) {
+  const exports = {};
+  const source = ts.transpileModule(
+    readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
+      "import.meta.env.BASE_URL",
+      JSON.stringify("/expenses/"),
+    ),
+    {
+      fileName: file,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    },
+  ).outputText;
+  vm.runInNewContext(source, { ...scope, exports });
+  return exports;
+}
+
 export function hookHarness(file, dependencies = {}, globals = {}) {
   const effects = [],
     timers = new Map();
@@ -124,23 +144,7 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
   const events = new EventTarget(),
     document = new EventTarget();
   document.hidden = false;
-  const exports = {},
-    source = ts.transpileModule(
-      readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
-        "import.meta.env.BASE_URL",
-        JSON.stringify("/expenses/"),
-      ),
-      {
-        fileName: file,
-        compilerOptions: {
-          module: ts.ModuleKind.CommonJS,
-          target: ts.ScriptTarget.ES2022,
-          jsx: ts.JsxEmit.ReactJSX,
-        },
-      },
-    ).outputText;
-  vm.runInNewContext(source, {
-    exports,
+  const exports = loadModule(file, {
     URLSearchParams,
     location: { search: "" },
     AbortController,
@@ -161,13 +165,7 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
       if (name === "react") return hooks;
       if (name.endsWith(".css") && !(name in dependencies)) return {};
       if (name.endsWith("/first-run-state") && !(name in dependencies)) {
-        const result = {};
-        const code = ts.transpileModule(
-          readFileSync(new URL("../app/first-run-state.ts", import.meta.url), "utf8"),
-          { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-        ).outputText;
-        vm.runInNewContext(code, {
-          exports: result,
+        return loadModule("../app/first-run-state.ts", {
           window: globals.window || events,
           localStorage: globals.localStorage,
           URLSearchParams,
@@ -178,22 +176,12 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
                 }
               : requireModule(dep),
         });
-        return result;
       }
       if (
         name.endsWith("/entry-links") &&
         (!(name in dependencies) || !Object.keys(dependencies[name] || {}).length)
       ) {
-        const result = {};
-        const code = ts.transpileModule(
-          readFileSync(new URL("../app/entry-links.ts", import.meta.url), "utf8").replaceAll(
-            "import.meta.env.BASE_URL",
-            JSON.stringify("/expenses/"),
-          ),
-          { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-        ).outputText;
-        vm.runInNewContext(code, {
-          exports: result,
+        return loadModule("../app/entry-links.ts", {
           require: (dep) => {
             if (dep === "./data")
               return (
@@ -210,25 +198,9 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
             return requireModule(dep);
           },
         });
-        return result;
       }
       if (name.endsWith("/ledger-check-banner") && !(name in dependencies)) {
-        const result = {};
-        const code = ts.transpileModule(
-          readFileSync(
-            new URL("../app/live/ledger-check-banner.tsx", import.meta.url),
-            "utf8",
-          ).replaceAll("import.meta.env.BASE_URL", JSON.stringify("/expenses/")),
-          {
-            compilerOptions: {
-              module: ts.ModuleKind.CommonJS,
-              target: ts.ScriptTarget.ES2022,
-              jsx: ts.JsxEmit.ReactJSX,
-            },
-          },
-        ).outputText;
-        vm.runInNewContext(code, {
-          exports: result,
+        return loadModule("../app/live/ledger-check-banner.tsx", {
           require: (dep) =>
             dep === "../ui"
               ? Object.entries(dependencies).find(([key]) => key.endsWith("/ui"))?.[1] || {
@@ -236,28 +208,12 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
                 }
               : requireModule(dep),
         });
-        return result;
       }
       if (
         name.endsWith("/retention-notice") &&
         (!(name in dependencies) || !Object.keys(dependencies[name] || {}).length)
       ) {
-        const result = {};
-        const code = ts.transpileModule(
-          readFileSync(
-            new URL("../app/live/retention-notice.tsx", import.meta.url),
-            "utf8",
-          ).replaceAll("import.meta.env.BASE_URL", JSON.stringify("/expenses/")),
-          {
-            compilerOptions: {
-              module: ts.ModuleKind.CommonJS,
-              target: ts.ScriptTarget.ES2022,
-              jsx: ts.JsxEmit.ReactJSX,
-            },
-          },
-        ).outputText;
-        vm.runInNewContext(code, {
-          exports: result,
+        return loadModule("../app/live/retention-notice.tsx", {
           window: events,
           Event,
           CustomEvent,
@@ -281,16 +237,9 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
             return requireModule(dep);
           },
         });
-        return result;
       }
       if (name.endsWith("/write-completion") && !(name in dependencies)) {
-        const completion = {};
-        const code = ts.transpileModule(
-          readFileSync(new URL("../app/live/write-completion.ts", import.meta.url), "utf8"),
-          { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-        ).outputText;
-        vm.runInNewContext(code, {
-          exports: completion,
+        return loadModule("../app/live/write-completion.ts", {
           require: (name) =>
             name === "react"
               ? hooks
@@ -299,8 +248,12 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
                 )?.[1] || { writeSnapshot: () => [] },
           window: events,
         });
-        return completion;
       }
+      if (name.endsWith("/interaction") && dependencies[name] === "actual")
+        return loadModule("../app/live/interaction.ts", {
+          document: globals.document ?? document,
+          require: requireModule,
+        });
       if (name.endsWith("/direct-writes") && !(name in dependencies))
         return {
           subscribeWrites: () => () => {},
@@ -315,34 +268,20 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
         name.endsWith("/edit-recovery") &&
         (!(name in dependencies) || dependencies[name] === "actual")
       ) {
-        const result = {};
-        const code = ts.transpileModule(
-          readFileSync(new URL("../app/live/edit-recovery.ts", import.meta.url), "utf8"),
-          { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-        ).outputText;
-        vm.runInNewContext(code, {
-          exports: result,
+        return loadModule("../app/live/edit-recovery.ts", {
           sessionStorage: globals.sessionStorage,
           crypto: globalThis.crypto,
           require: requireModule,
         });
-        return result;
       }
       if (name.endsWith("/retained-state") && dependencies[name] === "actual") {
-        const retained = {};
-        const code = ts.transpileModule(
-          readFileSync(new URL("../app/live/retained-state.ts", import.meta.url), "utf8"),
-          { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-        ).outputText;
-        vm.runInNewContext(code, {
-          exports: retained,
+        return loadModule("../app/live/retained-state.ts", {
           sessionStorage: globals.sessionStorage,
           window: events,
           setTimeout: (fn, delay) => schedule(fn, delay),
           clearTimeout: (id) => timers.delete(id),
           require: (name) => (name === "react" ? hooks : dependencies["../data"]),
         });
-        return retained;
       }
       if (name.endsWith("/retained-state") && !(name in dependencies))
         return {
@@ -405,4 +344,41 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
       dirty = false;
     },
   };
+}
+
+export const jsx = (type, props) => ({ type, props });
+
+export function nodes(node) {
+  if (!node || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap(nodes);
+  return [node, ...nodes(node.props?.children)];
+}
+
+export function storageOf(values = new Map()) {
+  return {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+}
+
+export function apiClient(fetch, directWrites) {
+  return hookHarness(
+    "../app/live/api.ts",
+    {
+      "../date-time": { clientTime: () => ({}) },
+      ...(directWrites === undefined ? {} : { "./direct-writes": directWrites }),
+    },
+    { Date, Error, fetch },
+  );
+}
+
+export function rulesHarness(api) {
+  return hookHarness("../app/live/rules-api.ts", {
+    "../data": { reloadData: async () => {} },
+    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
+    "../date-time": { clientTime: () => ({}) },
+    "./use-drafts": { draftsChanged() {} },
+    "./api": api,
+  });
 }

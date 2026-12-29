@@ -1,12 +1,11 @@
-import "./test-isolation.mjs";
-import test from "node:test";
-import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createTestServer, sourceApplication } from "./test-isolation.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
 import { hookHarness } from "./hook-harness.mjs";
 import { loadPublishedData } from "./load-data.mjs";
 import { buildData, buildLedger } from "./build-data.mjs";
@@ -35,6 +34,42 @@ const rule = (changes = {}) =>
     postings: [posting("Expenses:Club", "20.00", "EUR"), posting("Assets:Purse", "-20.00", "EUR")],
     ...changes,
   });
+function compareMatchers(rules, declarations, texts, locales = ["en-GB"]) {
+  const today = "2026-11-02",
+    currency = "EUR";
+  const cases = locales.flatMap((locale) =>
+    texts.map((text) => ({ rules, accounts: declarations, text, today, currency, locale })),
+  );
+  assert.ok(cases.length > 0);
+  const expected = JSON.parse(
+    execFileSync(
+      process.env.VIRTUAL_ENV ? process.env.VIRTUAL_ENV + "/bin/python" : "python3",
+      [
+        "-c",
+        "import json,sys;sys.path.insert(0,'scripts/ledger');from recurring import match_text; print(json.dumps([match_text(**case) for case in json.load(sys.stdin)]))",
+      ],
+      { cwd: new URL("../../", import.meta.url), input: JSON.stringify(cases), encoding: "utf8" },
+    ),
+  );
+  const normalizeMatches = (matches) =>
+    matches.map((match) => ({
+      ...match,
+      matched_amounts: match.matched_amounts.map((amount) => ({
+        ...amount,
+        amount: Number(amount.amount),
+      })),
+    }));
+  const normalize = (result) => ({
+    ...result,
+    matches: normalizeMatches(result.matches),
+    suggestions: normalizeMatches(result.suggestions),
+  });
+  for (const [i, { text, locale }] of cases.entries()) {
+    const actual = matchRules(rules, text, declarations, today, currency, locale);
+    assert.deepEqual(normalize(actual), normalize(expected[i]), locale + " " + text);
+  }
+}
+
 test("instant matching agrees with the authoritative matcher across names, dates, ranking, currencies and lifecycles", () => {
   const rules = [
     rule(),
@@ -64,41 +99,15 @@ test("instant matching agrees with the authoritative matcher across names, dates
     "club 1 November 2026",
     "Willow 1. November 2026 20,50 EUR",
   ];
-  const cases = ["en-IN", "en-US", "en-GB", "de-DE", "ja-JP", "ko-KR", "vi-VN"].flatMap((locale) =>
-    examples.map((text) => ({
-      rules,
-      text,
-      accounts,
-      today: "2026-11-02",
-      currency: "EUR",
-      locale,
-    })),
-  );
-  const expected = JSON.parse(
-    execFileSync(
-      process.env.VIRTUAL_ENV ? process.env.VIRTUAL_ENV + "/bin/python" : "python3",
-      [
-        "-c",
-        "import json,sys;sys.path.insert(0,'scripts/ledger');from recurring import match_text; print(json.dumps([match_text(**case) for case in json.load(sys.stdin)]))",
-      ],
-      {
-        cwd: new URL("../../", import.meta.url),
-        input: JSON.stringify(cases),
-        encoding: "utf8",
-      },
-    ),
-  );
-  const normalize = (x) => ({
-    ...x,
-    matches: x.matches.map((m) => ({
-      ...m,
-      matched_amounts: m.matched_amounts.map((a) => ({ ...a, amount: Number(a.amount) })),
-    })),
-  });
-  for (const [i, { text, today, currency, locale }] of cases.entries()) {
-    const actual = matchRules(rules, text, accounts, today, currency, locale);
-    assert.deepEqual(normalize(actual), normalize(expected[i]), locale + ": " + text);
-  }
+  compareMatchers(rules, accounts, examples, [
+    "en-IN",
+    "en-US",
+    "en-GB",
+    "de-DE",
+    "ja-JP",
+    "ko-KR",
+    "vi-VN",
+  ]);
 });
 test("only ledger currencies can be typed in mixed or lower case in a rule match", () => {
   for (const text of ["Willow mop 20", "Willow 20 eUr", "Willow 1 Jan 2027 20"]) {
@@ -168,48 +177,13 @@ test("instant matching agrees on distinctive words: category groups, account kin
     usual("f000000000000016", "Car insurance", "Expenses:Insurance:Car", "90.00"),
     usual("f000000000000017", "Insurance", "Expenses:Insurance:Home", "120.00"),
   ];
-  const cases = [
-    ...examples.map((text) => [rules, groups, text]),
-    ...["Car insurance 90", "car insurance", "Juniper car 90", "Juniper Insurance Brokers 120"].map(
-      (text) => [wholeRules, wholeGroups, text],
-    ),
-  ];
-  for (const [rules, groups, text] of cases) {
-    const expected = JSON.parse(
-      execFileSync(
-        process.env.VIRTUAL_ENV ? process.env.VIRTUAL_ENV + "/bin/python" : "python3",
-        [
-          "-c",
-          "import json,sys;sys.path.insert(0,'scripts/ledger');from recurring import match_text; print(json.dumps(match_text(**json.loads(sys.stdin.read()))))",
-        ],
-        {
-          cwd: new URL("../../", import.meta.url),
-          input: JSON.stringify({
-            rules,
-            text,
-            accounts: groups,
-            today: "2026-11-02",
-            currency: "EUR",
-            locale: "en-GB",
-          }),
-          encoding: "utf8",
-        },
-      ),
-    );
-    const actual = matchRules(rules, text, groups, "2026-11-02", "EUR", "en-GB");
-    const normalize = (x) => ({
-      ...x,
-      matches: x.matches.map((m) => ({
-        ...m,
-        matched_amounts: m.matched_amounts.map((a) => ({ ...a, amount: Number(a.amount) })),
-      })),
-      suggestions: x.suggestions.map((m) => ({
-        ...m,
-        matched_amounts: m.matched_amounts.map((a) => ({ ...a, amount: Number(a.amount) })),
-      })),
-    });
-    assert.deepEqual(normalize(actual), normalize(expected), text);
-  }
+  compareMatchers(rules, groups, examples);
+  compareMatchers(wholeRules, wholeGroups, [
+    "Car insurance 90",
+    "car insurance",
+    "Juniper car 90",
+    "Juniper Insurance Brokers 120",
+  ]);
   const quiet = matchRules(rules, "Quill insurance", groups, "2026-11-02", "EUR", "en-GB");
   assert.deepEqual(
     [quiet.matches.length, quiet.suggestions.map((m) => m.matched_words)],
@@ -358,10 +332,7 @@ test("the browser and the forecast agree on every occurrence of a schedule", asy
   }
 });
 test("guess card renders payment choices, duplicate entry link, missing payer and read-only planned conversions", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const data = await loadPublishedData(server);
     data.dashboard.meta.ledger.locale = "en-GB";
@@ -557,10 +528,7 @@ test("Rules reads transactions at most once and stops when all payments are foun
 });
 
 test("Rules rows render lifecycle controls, native facts, review proposals and offline disabled controls", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const data = await loadPublishedData(server);
     data.dashboard.meta.ledger.locale = "en-GB";

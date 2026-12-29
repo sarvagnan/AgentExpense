@@ -46,12 +46,14 @@ test("formatting caches invalidate completely on setMoneySettings", (t) => {
   setMoneySettings({ locale: "en-US", defaultCurrency: "USD" }, { USD: 3, EUR: 0 });
   assert.equal(currencyNumberFormat("USD").resolvedOptions().minimumFractionDigits, 3);
   assert.equal(money(12.345, "USD"), "$12.345");
+  assert.equal(money(1234.5, "USD", 2), "$1,234.50");
   assert.equal(money(12.34, "EUR"), "€12");
   assert.equal(compactMoney(150000, "USD"), "$150K");
   assert.equal(axisMoney(50000, 150000, "USD"), "$50K");
 
   // Switch to en-GB / GBP (lowercase k suffix vs en-US uppercase K)
   setMoneySettings({ locale: "en-GB", defaultCurrency: "GBP" });
+  assert.equal(money(1234.5, "GBP"), "£1,234.50");
   assert.equal(compactMoney(150000, "GBP"), "£150k");
   assert.equal(axisMoney(50000, 150000, "GBP"), "£50k");
   assert.equal(currencySymbol("USD"), "US$");
@@ -159,6 +161,8 @@ test("sortTransactions matches reference localeCompare ordering across all keys 
     },
   ];
 
+  const initialOrder = rows.map((row) => row.id);
+  assert.deepEqual(sortTransactions([], "amount", "asc"), []);
   const referenceSort = (items, key, direction, valueOf) => {
     const factor = direction === "asc" ? 1 : -1;
     return [...items].sort((a, b) => {
@@ -180,6 +184,11 @@ test("sortTransactions matches reference localeCompare ordering across all keys 
         sortTransactions(rows, key, dir).map((r) => r.id),
         referenceSort(rows, key, dir).map((r) => r.id),
         `${key} ${dir}`,
+      );
+      assert.deepEqual(
+        rows.map((row) => row.id),
+        initialOrder,
+        "Sorting preserves the source order",
       );
       if (key !== "amount") {
         const valueOf = (r) => `${r[key]}-${r.sequence}`;

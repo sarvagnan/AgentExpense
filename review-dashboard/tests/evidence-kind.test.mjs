@@ -1,12 +1,8 @@
-import "./test-isolation.mjs";
+import { createTestServer as createServer } from "./test-isolation.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTestServer as createServer } from "./test-isolation.mjs";
 
-const server = await createServer({
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: "custom",
-});
+const server = await createServer();
 let evidenceKind, evidenceAction, isFileReference, rowTitle;
 try {
   (await server.ssrLoadModule("/app/data.ts")).setData({

@@ -1,9 +1,19 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deferred, hookHarness, stubImports } from "./hook-harness.mjs";
+import { apiClient, rulesHarness, deferred, hookHarness, stubImports } from "./hook-harness.mjs";
 import ruleCardRefusals from "../server/tests/fixtures/rule-card-refusals.json" with { type: "json" };
 
+function resultsHarness(overrides) {
+  const file = "../app/live/add-results.tsx";
+  return hookHarness(file, {
+    ...stubImports(file),
+    "react/jsx-runtime": {},
+    "../data": { dashboard: { transactions: [] } },
+    "../ui": { announce() {} },
+    ...overrides,
+  });
+}
 const id = "a".repeat(32),
   file = {
     id: "receipt",
@@ -376,9 +386,7 @@ test("Just added ignores held lookups after a newer visit or removal", async () 
   let ids = [{ id, type: "draft" }],
     removed = false;
   const requests = [];
-  const h = hookHarness("../app/live/add-results.tsx", {
-    "../data": { dashboard: { transactions: [] } },
-    "../ui": { announce() {} },
+  const h = resultsHarness({
     "./api": {
       json,
       isRemoved: () => removed,
@@ -390,15 +398,7 @@ test("Just added ignores held lookups after a newer visit or removal", async () 
         },
       },
     },
-    "./statements-api": {},
     "./add-visit": { readVisit: () => ids },
-    "./rule-saved": {},
-    "../payment-match": {},
-    "./receipt-reading": {},
-    "../dashboard": {},
-    "../first-run": {},
-    "../rules": {},
-    "react/jsx-runtime": {},
   });
   const live = { drafts: [], statements: [] };
   const render = () => h.render((m) => m.useAddResults(live));
@@ -432,19 +432,9 @@ test("A saved usual payment receipt stays visible while Queue and draft reads st
     };
   const read = deferred(),
     live = { drafts: [working], statements: [] };
-  const h = hookHarness("../app/live/add-results.tsx", {
-    "../data": { dashboard: { transactions: [] } },
-    "../ui": { announce() {} },
+  const h = resultsHarness({
     "./api": { isRemoved: () => false, api: { get: () => read.promise } },
-    "./statements-api": {},
     "./add-visit": { readVisit: () => [{ id, type: "draft" }] },
-    "./rule-saved": {},
-    "../payment-match": {},
-    "./receipt-reading": {},
-    "../dashboard": {},
-    "../first-run": {},
-    "../rules": {},
-    "react/jsx-runtime": {},
   });
   try {
     h.render((m) => m.useAddResults(live));
@@ -474,18 +464,12 @@ test("A saved usual payment receipt stays visible while Queue and draft reads st
 
 test("Just added rule actions keep operation identity while held and reject duplicate submission", async () => {
   const requests = [],
-    h = hookHarness("../app/live/rules-api.ts", {
-      "../data": { reloadData: async () => {} },
-      "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
-      "../date-time": { clientTime: () => ({}) },
-      "./use-drafts": { draftsChanged() {} },
-      "./api": {
-        json,
-        request: (path, options) => {
-          const hold = deferred();
-          requests.push({ path, options, ...hold });
-          return hold.promise;
-        },
+    h = rulesHarness({
+      json,
+      request: (path, options) => {
+        const hold = deferred();
+        requests.push({ path, options, ...hold });
+        return hold.promise;
       },
     });
   let refreshed = 0;
@@ -588,37 +572,24 @@ test("Server rule-card refusal wording and client handling agree", () => {
 
 test("useRules requests compact rules with If-None-Match and reuses cached data on 304", async () => {
   const calls = [];
-  const api = hookHarness(
-    "../app/live/api.ts",
-    { "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url, init) => {
-        calls.push({ url, ifNoneMatch: init.headers?.["If-None-Match"] });
-        if (calls.length === 1)
-          return Response.json(
-            { rules: [{ id: "rent", description: "Birch rent" }], suggestions: [], projection: 1 },
-            { headers: { ETag: 'W/"rules-1"' } },
-          );
-        if (calls.length === 2) return new Response(null, { status: 304 });
-        if (calls.length === 3)
-          return Response.json({
-            rules: [{ id: "rent", description: "Birch rent" }],
-            suggestions: [],
-            projection: 1,
-            fresh: false,
-          });
-        return new Response(null, { status: 304 });
-      },
-    },
-  );
-  const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { reloadData: async () => {} },
-    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
-    "../date-time": { clientTime: () => ({}) },
-    "./use-drafts": { draftsChanged() {} },
-    "./api": api.exports,
+  const api = apiClient(async (url, init) => {
+    calls.push({ url, ifNoneMatch: init.headers?.["If-None-Match"] });
+    if (calls.length === 1)
+      return Response.json(
+        { rules: [{ id: "rent", description: "Birch rent" }], suggestions: [], projection: 1 },
+        { headers: { ETag: 'W/"rules-1"' } },
+      );
+    if (calls.length === 2) return new Response(null, { status: 304 });
+    if (calls.length === 3)
+      return Response.json({
+        rules: [{ id: "rent", description: "Birch rent" }],
+        suggestions: [],
+        projection: 1,
+        fresh: false,
+      });
+    return new Response(null, { status: 304 });
   });
+  const h = rulesHarness(api.exports);
   try {
     h.render((m) => m.useRules(true));
     await h.settle();
@@ -995,12 +966,7 @@ test("Add uses a live statement caption and fetches the filed result when it lea
   };
   const live = { drafts: [], statements: [summary], online: true };
   let gets = 0;
-  const resultsFile = "../app/live/add-results.tsx";
-  const h = hookHarness(resultsFile, {
-    ...stubImports(resultsFile),
-    "react/jsx-runtime": {},
-    "../data": { dashboard: { transactions: [] } },
-    "../ui": { announce() {} },
+  const h = resultsHarness({
     "./api": { isRemoved: () => false },
     "./statements-api": {
       statementCaption: (session) => session,
@@ -1039,16 +1005,11 @@ test("Add uses a live statement caption and fetches the filed result when it lea
 });
 
 test("Add retries only failed details once on unchanged polls, then on focus, and cancels stale reads", async () => {
-  const resultsFile = "../app/live/add-results.tsx";
   const held = deferred(),
     gets = [];
   const live = { drafts: [], statements: [], online: true };
   const other = "b".repeat(32);
-  const h = hookHarness(resultsFile, {
-    ...stubImports(resultsFile),
-    "react/jsx-runtime": {},
-    "../data": { dashboard: { transactions: [] } },
-    "../ui": { announce() {} },
+  const h = resultsHarness({
     "./api": { isRemoved: () => false },
     "./statements-api": {
       statementCaption: (session) => session,

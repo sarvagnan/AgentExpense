@@ -1,52 +1,37 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
-import ts from "typescript";
 import { deferred, hookHarness } from "./hook-harness.mjs";
 
 // The app shell, its data reloads and the shared notices: each test holds the real
 // module's I/O open, acts, releases it late and checks that the newer state survives.
-const compile = (file) =>
-  ts.transpileModule(
-    readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
-      "import.meta.env.BASE_URL",
-      '"/"',
-    ),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-  ).outputText;
 const snapshot = (name) =>
   new Response(JSON.stringify({ meta: { ledger: { name } }, transactions: [] }));
 function dataModule() {
-  const reads = [],
-    exports = {};
-  vm.runInNewContext(compile("../app/data.ts"), {
-    exports,
-    Response,
-    ReadableStream,
-    Uint8Array,
-    DecompressionStream,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    fetch: (url) => {
-      if (!url.includes("dashboard")) return Promise.resolve(new Response("{}"));
-      const hold = deferred();
-      reads.push(hold);
-      return hold.promise;
+  const reads = [];
+  const { exports } = hookHarness(
+    "../app/data.ts",
+    {
+      "../scripts/ledger-modules.mjs": { moduleSettings: () => ({}), hasExtension: () => false },
+      "../scripts/account-metadata.mjs": { setCurrentAccounts() {} },
+      "../scripts/dashboard-wire.mjs": { unpackDashboard: (data) => data },
+      "../scripts/formatting.mjs": { setMoneySettings() {} },
+      "./date-time": { setDateLocale() {} },
+      "./live/api": {},
     },
-    require: (name) =>
-      name.includes("ledger-modules")
-        ? { moduleSettings: () => ({}), hasExtension: () => false }
-        : name.includes("account-metadata")
-          ? { setCurrentAccounts() {} }
-          : name.includes("dashboard-wire")
-            ? { unpackDashboard: (data) => data }
-            : name.includes("formatting")
-              ? { setMoneySettings() {} }
-              : { setDateLocale() {} },
-  });
+    {
+      Response,
+      ReadableStream,
+      Uint8Array,
+      DecompressionStream,
+      fetch: (url) => {
+        if (!url.includes("dashboard")) return Promise.resolve(new Response("{}"));
+        const hold = deferred();
+        reads.push(hold);
+        return hold.promise;
+      },
+    },
+  );
   const published = [];
   exports.subscribeData(() => published.push(exports.dashboard.meta.ledger.name));
   return { exports, reads, published };

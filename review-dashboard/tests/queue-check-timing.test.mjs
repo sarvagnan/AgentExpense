@@ -1,7 +1,7 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deferred, hookHarness, stubImports } from "./hook-harness.mjs";
+import { deferred, hookHarness, jsx, nodes, stubImports } from "./hook-harness.mjs";
 import {
   LABELS,
   SOURCES,
@@ -14,12 +14,6 @@ import { commodityAmount } from "../scripts/formatting.mjs";
 function savedDraftHarness(api, onAction = async () => {}) {
   const file = "../app/live/drafts.tsx";
   const deps = stubImports(file);
-  const nodes = (n) =>
-    !n || typeof n !== "object"
-      ? []
-      : Array.isArray(n)
-        ? n.flatMap(nodes)
-        : [n, ...nodes(n.props?.children)];
   const ErrorText = ({ children, ...props }) =>
     children ? { type: "p", props: { ...props, role: "alert", children } } : null;
   const element = (type, props) => (type === ErrorText ? ErrorText(props) : { type, props });
@@ -233,11 +227,7 @@ test("A failed receipt reading returns its saved payment to Needs you without pr
     receipt_reading: { state: "failed", message: "No receipt details changed." },
   };
   try {
-    let groups;
-    h.render((module) => {
-      groups = module.queueGroups([saved]);
-      return null;
-    });
+    let groups = h.exports.queueGroups([saved]);
     assert.deepEqual(
       JSON.parse(
         JSON.stringify(groups.map((group) => [group.name, group.items.map((item) => item.id)])),
@@ -249,19 +239,13 @@ test("A failed receipt reading returns its saved payment to Needs you without pr
       ],
     );
     assert.equal(groups[0].items[0].state, "added");
-    h.render((module) => {
-      groups = module.queueGroups([{ ...saved, receipt_reading: { state: "question" } }]);
-      return null;
-    });
+    groups = h.exports.queueGroups([{ ...saved, receipt_reading: { state: "question" } }]);
     assert.deepEqual(
       groups[0].items.map((item) => item.id),
       [saved.id],
       "A receipt that disagrees with its saved payment asks in Needs you",
     );
-    h.render((module) => {
-      groups = module.queueGroups([{ ...saved, receipt_reading: { state: "done" } }]);
-      return null;
-    });
+    groups = h.exports.queueGroups([{ ...saved, receipt_reading: { state: "done" } }]);
     assert.equal(groups.flatMap((group) => group.items).length, 0);
   } finally {
     h.close();
@@ -269,18 +253,11 @@ test("A failed receipt reading returns its saved payment to Needs you without pr
 });
 
 test("Queue excludes saved payments from its totals and shows live details while holding the list", () => {
-  const element = (type, props) => ({ type, props }),
-    nodes = (n) =>
-      !n || typeof n !== "object"
-        ? []
-        : Array.isArray(n)
-          ? n.flatMap(nodes)
-          : [n, ...nodes(n.props?.children)];
   const dependencies = stubImports("../app/live/drafts.tsx");
   let opened = "",
     heldDrafts;
   Object.assign(dependencies, {
-    "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     "../ui": {
       useQueryState: (name, initial) => [name === "draft" ? opened : initial, () => {}],
       Icon: "icon",

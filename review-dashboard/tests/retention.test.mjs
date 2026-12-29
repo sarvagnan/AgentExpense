@@ -2,8 +2,8 @@ import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import vm from "node:vm";
 import ts from "typescript";
+import { apiClient, hookHarness, stubImports } from "./hook-harness.mjs";
 
 test("the inspector gives Delete controls a different React key for each entry", () => {
   const file = new URL("../app/dashboard.tsx", import.meta.url);
@@ -26,23 +26,9 @@ test("the inspector gives Delete controls a different React key for each entry",
   assert.equal(key?.initializer?.expression?.getText(source), "transaction.id");
 });
 
-const compile = (file) =>
-  ts.transpileModule(
-    readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
-      "import.meta.env.BASE_URL",
-      '"/"',
-    ),
-    {
-      fileName: file,
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2022,
-        jsx: ts.JsxEmit.ReactJSX,
-      },
-    },
-  ).outputText;
+const resultsFile = "../app/live/add-results.tsx";
+const draftsFile = "../app/live/drafts.tsx";
 test("Discard suppresses later result GETs and stale list rows", async () => {
-  const exports = {};
   let fetched = 0;
   const d = {
     id: "a".repeat(32),
@@ -52,37 +38,30 @@ test("Discard suppresses later result GETs and stale list rows", async () => {
     trashed_at: "2026-11-04T00:00:00Z",
   };
   const run = (removed) => {
-    vm.runInNewContext(compile("../app/live/add-results.tsx"), {
-      exports,
-      AbortController,
-      window: { addEventListener() {}, removeEventListener() {} },
-      require: (name) =>
-        name === "react"
-          ? {
-              useState: (init) => [typeof init === "function" ? init() : init, () => {}],
-              useRef: (v) => ({ current: v }),
-              useEffect: (fn) => fn(),
-              useMemo: (fn) => fn(),
-              memo: (component) => component,
-            }
-          : name === "./api"
-            ? {
-                isRemoved: () => removed,
-                api: {
-                  get: async () => {
-                    fetched++;
-                    throw Error("GET 404 after Discard");
-                  },
-                },
-              }
-            : name === "./add-visit"
-              ? { readVisit: () => [{ id: d.id, type: "draft" }] }
-              : {},
+    const h = hookHarness(resultsFile, {
+      ...stubImports(resultsFile),
+      "react/jsx-runtime": {},
+      "./api": {
+        isRemoved: () => removed,
+        api: {
+          get: async () => {
+            fetched++;
+            throw Error("GET 404 after Discard");
+          },
+        },
+      },
+      "./add-visit": { readVisit: () => [{ id: d.id, type: "draft" }] },
     });
-    return exports.useAddResults({
-      drafts: [removed ? { ...d, trashed_at: null } : d],
-      statements: [],
-    });
+    try {
+      return h.render((m) =>
+        m.useAddResults({
+          drafts: [removed ? { ...d, trashed_at: null } : d],
+          statements: [],
+        }),
+      );
+    } finally {
+      h.close();
+    }
   };
   assert.equal(run(false).length, 0);
   assert.equal(run(true).length, 0);
@@ -94,17 +73,9 @@ test("Discard suppresses later result GETs and stale list rows", async () => {
   );
 });
 test("Queue groups omit added items, order worker before FIFO, and preserve Saved for later", () => {
-  const exports = {};
-  vm.runInNewContext(compile("../app/live/drafts.tsx"), {
-    exports,
-    require: (name) =>
-      name === "./direct-writes"
-        ? {
-            writeSnapshot: () => [],
-            enqueueWrite: (_path, _options, send) => send(),
-            committedResult: (_path, send) => send(),
-          }
-        : {},
+  const { exports } = hookHarness(draftsFile, {
+    ...stubImports(draftsFile),
+    "react/jsx-runtime": {},
   });
   const base = {
     created_at: "2026-11-01T00:00:00Z",
@@ -130,48 +101,28 @@ test("Queue groups omit added items, order worker before FIFO, and preserve Save
   );
 });
 test("Discard fences late reads and autosaves at the API boundary", async () => {
-  const exports = {},
-    window = new EventTarget();
   let reads = 0,
     writes = 0,
     release;
-  vm.runInNewContext(compile("../app/live/api.ts"), {
-    exports,
-    window,
-    Event,
-    Date,
-    DOMException,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    require: (name) =>
-      name === "./direct-writes"
-        ? {
-            writeSnapshot: () => [],
-            enqueueWrite: (_path, _options, send) => send(),
-            committedResult: (_path, send) => send(),
-          }
-        : { clientTime: () => ({}) },
-    fetch: async (_path, options) => {
-      if (options.method === "DELETE") {
-        writes++;
-        return new Response(null, { status: 204 });
-      }
-      reads++;
-      return new Promise((resolve) => {
-        release = () =>
-          resolve(
-            new Response(
-              JSON.stringify({
-                id: "f".repeat(32),
-                state: "editing",
-                text: "Stale words",
-                files: [],
-              }),
-            ),
-          );
-      });
-    },
+  const { exports } = apiClient(async (_path, options) => {
+    if (options.method === "DELETE") {
+      writes++;
+      return new Response(null, { status: 204 });
+    }
+    reads++;
+    return new Promise((resolve) => {
+      release = () =>
+        resolve(
+          new Response(
+            JSON.stringify({
+              id: "f".repeat(32),
+              state: "editing",
+              text: "Stale words",
+              files: [],
+            }),
+          ),
+        );
+    });
   });
   const id = "f".repeat(32),
     pending = exports.api.get(id);
@@ -188,8 +139,7 @@ test("Discard fences late reads and autosaves at the API boundary", async () => 
 });
 test("Just added follows the actual ledger after Delete and Restore", () => {
   const run = (transactions) => {
-    const exports = {},
-      id = "e".repeat(32),
+    const id = "e".repeat(32),
       entryId = "a".repeat(16),
       d = {
         id,
@@ -198,28 +148,18 @@ test("Just added follows the actual ledger after Delete and Restore", () => {
         questions: [],
         result: { outcome: "ready", entry_id: entryId },
       };
-    vm.runInNewContext(compile("../app/live/add-results.tsx"), {
-      exports,
-      AbortController,
-      window: { addEventListener() {}, removeEventListener() {} },
-      require: (name) =>
-        name === "react"
-          ? {
-              useState: (init) => [typeof init === "function" ? init() : init, () => {}],
-              useRef: (v) => ({ current: v }),
-              useEffect: (fn) => fn(),
-              useMemo: (fn) => fn(),
-              memo: (component) => component,
-            }
-          : name === "../data"
-            ? { dashboard: { transactions } }
-            : name === "./api"
-              ? { isRemoved: () => false, api: { get: async () => d } }
-              : name === "./add-visit"
-                ? { readVisit: () => [{ id, type: "draft" }] }
-                : {},
+    const h = hookHarness(resultsFile, {
+      ...stubImports(resultsFile),
+      "react/jsx-runtime": {},
+      "../data": { dashboard: { transactions } },
+      "./api": { isRemoved: () => false, api: { get: async () => d } },
+      "./add-visit": { readVisit: () => [{ id, type: "draft" }] },
     });
-    return exports.useAddResults({ drafts: [d], statements: [] });
+    try {
+      return h.render((m) => m.useAddResults({ drafts: [d], statements: [] }));
+    } finally {
+      h.close();
+    }
   };
   assert.equal(run([]).length, 0, "A retained completion cannot display a removed ledger entry");
   assert.equal(
@@ -229,26 +169,23 @@ test("Just added follows the actual ledger after Delete and Restore", () => {
   );
 });
 test("Queue totals keep an explicitly typed foreign currency without conversion", () => {
-  const exports = {};
-  vm.runInNewContext(compile("../app/live/drafts.tsx"), {
-    exports,
-    require: (name) =>
-      name === "../data"
-        ? {
-            dashboard: {
-              meta: {
-                ledger: { defaultCurrency: "EUR" },
-                accounts: { "Assets:Bank:Willow": { currency: "EUR" } },
-              },
-            },
-          }
-        : name === "../../scripts/account-metadata.mjs"
-          ? { isPointsCurrency: () => false, paymentAccounts: () => ({}) }
-          : name === "../../scripts/formatting.mjs"
-            ? { isCurrency: () => true }
-            : name === "./builder"
-              ? { mentionsPoints: () => false }
-              : {},
+  const { exports } = hookHarness(draftsFile, {
+    ...stubImports(draftsFile),
+    "react/jsx-runtime": {},
+    "../data": {
+      dashboard: {
+        meta: {
+          ledger: { defaultCurrency: "EUR" },
+          accounts: { "Assets:Bank:Willow": { currency: "EUR" } },
+        },
+      },
+    },
+    "../../scripts/account-metadata.mjs": {
+      isPointsCurrency: () => false,
+      paymentAccounts: () => ({}),
+    },
+    "../../scripts/formatting.mjs": { isCurrency: () => true },
+    "./builder": { mentionsPoints: () => false },
   });
   const pieces = {
     fields: {

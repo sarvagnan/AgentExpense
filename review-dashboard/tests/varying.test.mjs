@@ -1,9 +1,8 @@
-import "./test-isolation.mjs";
-import test from "node:test";
-import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTestServer } from "./test-isolation.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
 import { loadPublishedData } from "./load-data.mjs";
 import { buildLedger } from "./build-data.mjs";
 import {
@@ -110,10 +109,7 @@ test("forecast bill is exact once at pay-by and all following occurrences keep t
   );
 });
 test("varying Add, Rules and editor render distinct estimate, unpaid choice, bill and chart states", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const data = await loadPublishedData(server);
     Object.assign(data.dashboard.meta.ledger, { locale: "en-GB", defaultCurrency: "EUR" });

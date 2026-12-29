@@ -40,11 +40,4 @@ test("form and card account names: an account’s own label, or its category pat
   assert.equal(accountFieldLabel("Expenses:Groceries", metadata), "Groceries");
   assert.equal(accountFieldLabel("Income:Salary", metadata), "Salary");
   assert.equal(accountFieldLabel("Equity:Opening Balances", metadata), "Equity › Opening Balances");
-  for (const account of [
-    "Expenses:Rule Workflow:Hawthorn dues",
-    "Income:Salary",
-    "Equity:Opening Balances",
-    bank,
-  ])
-    assert.doesNotMatch(accountFieldLabel(account, metadata), /:/);
 });

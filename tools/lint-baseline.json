@@ -300,7 +300,6 @@
     "review-dashboard/tests/fourth-review.test.mjs:eslint(no-unused-vars):83865faf9bafeaf0f8835df8": 1,
     "review-dashboard/tests/hook-harness.mjs:eslint(no-shadow):2e96c7181ca396164849da68": 1,
     "review-dashboard/tests/hook-harness.mjs:eslint(no-shadow):7ec1a10dd67e4e734a705fc9": 1,
-    "review-dashboard/tests/investment-forecast.test.mjs:eslint(no-shadow):57e414c352e4008ead6f2749": 1,
     "review-dashboard/tests/investment-rules.test.mjs:eslint(no-shadow):3edc152c118d090f8dc18903": 2,
     "review-dashboard/tests/investment-rules.test.mjs:oxc(no-map-spread):aa0351bb19ca373a49078e9a": 1,
     "review-dashboard/tests/journal.test.mjs:eslint(no-shadow):6049b37306910d5bdd32915e": 1,
@@ -308,18 +307,11 @@
     "review-dashboard/tests/month-cutoff.test.mjs:eslint(no-shadow):712c89de800632c64e856439": 1,
     "review-dashboard/tests/month-cutoff.test.mjs:eslint(no-unused-vars):13b3d92405bca7b1455117c8": 1,
     "review-dashboard/tests/month-cutoff.test.mjs:eslint(no-unused-vars):a1fcad26395cada39881bf13": 1,
-    "review-dashboard/tests/retention-timing.test.mjs:eslint(no-shadow):2038f14d3b9c2ec1acc200d1": 1,
-    "review-dashboard/tests/retention-timing.test.mjs:eslint(no-shadow):3ded18c60309d1848a31920c": 1,
-    "review-dashboard/tests/retention-timing.test.mjs:eslint(no-shadow):5258ae482d894e78ce1ddea3": 1,
-    "review-dashboard/tests/retention-timing.test.mjs:eslint(no-shadow):928ada9a7767a6f6f9b6b976": 1,
-    "review-dashboard/tests/rules-ui.test.mjs:eslint(no-shadow):4cbe1e0b0134220bc056f81b": 1,
-    "review-dashboard/tests/rules-ui.test.mjs:eslint(no-shadow):b9c842e1e75a298722ba884b": 1,
     "review-dashboard/tests/test-isolation.test.mjs:eslint(no-unused-vars):3369bbb7e8358d994f41879d": 1,
     "review-dashboard/tests/test-isolation.test.mjs:eslint(no-unused-vars):dfa048464e8e8a2f3c756558": 1,
     "review-dashboard/tests/varying.test.mjs:oxc(no-map-spread):4ac81776372616aeb824b60e": 1,
     "review-dashboard/tests/varying.test.mjs:oxc(no-map-spread):4cca965989a897e4d6d9882d": 1,
-    "review-dashboard/tests/varying.test.mjs:oxc(no-map-spread):c792ef2907a5d68bc3404bff": 1,
-    "review-dashboard/tests/view-timing.test.mjs:eslint(no-unused-vars):0a0264243d79ce0a9aed8eba": 1
+    "review-dashboard/tests/varying.test.mjs:oxc(no-map-spread):c792ef2907a5d68bc3404bff": 1
   },
   "ruff": {
     "core/tests/bench_core_worker.py:B023:b6194cf0251946431105500a": 1,

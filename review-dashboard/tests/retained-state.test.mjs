@@ -1,7 +1,7 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hookHarness } from "./hook-harness.mjs";
+import { hookHarness, storageOf } from "./hook-harness.mjs";
 
 test("Retained setters stay stable across typing so dependent setup effects do not restart", () => {
   const storage = new Map();
@@ -9,10 +9,7 @@ test("Retained setters stay stable across typing so dependent setup effects do n
     "../app/live/retained-state.ts",
     { "../data": { dashboard: { meta: { ledger: { id: "fictional" } } } } },
     {
-      sessionStorage: {
-        getItem: (key) => storage.get(key) ?? null,
-        setItem: (key, value) => storage.set(key, value),
-      },
+      sessionStorage: storageOf(storage),
     },
   );
   try {
@@ -49,17 +46,12 @@ test("Server initialization does not retain untouched values; a submitted snapsh
     "../app/live/retained-state.ts",
     { "../data": { dashboard: { meta: { ledger: { id: "fictional" } } } } },
     {
-      sessionStorage: {
-        getItem: (key) => storage.get(key) ?? null,
-        setItem: (key, value) => storage.set(key, value),
-        removeItem: (key) => storage.delete(key),
-      },
+      sessionStorage: storageOf(storage),
       window,
     },
   );
   h.render((m) => m.useRetainedState("hand-form", null));
   assert.equal(storage.size, 0);
-  assert.equal(typeof h.current[2], "function");
   h.current[2]({ description: "Server initial" });
   h.render();
   assert.equal(storage.size, 0);

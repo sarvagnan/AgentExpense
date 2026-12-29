@@ -1,12 +1,11 @@
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
+import { createTestServer, sourceApplication, temporaryDirectory } from "./test-isolation.mjs";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createTestServer, sourceApplication, temporaryDirectory } from "./test-isolation.mjs";
+import assert from "node:assert/strict";
 import { buildData } from "./build-data.mjs";
 import { today, calendarMonths } from "../scripts/date-time.mjs";
 import * as store from "./store-fixtures.mjs";
@@ -139,10 +138,7 @@ test("Forecast renders one final variable row per currency with whole-month and 
   const { dashboard: data } = await buildData(join(sourceApplication, "fixtures/ledgers/sam"), {
     today: "2026-11-15",
   });
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const runtime = await server.ssrLoadModule("/app/data.ts");
     const { default: Forecast } = await server.ssrLoadModule("/app/forecast.tsx");

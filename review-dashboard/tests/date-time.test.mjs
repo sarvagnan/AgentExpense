@@ -1,8 +1,7 @@
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { createTestServer, sourceDashboard } from "./test-isolation.mjs";
+import assert from "node:assert/strict";
 
 test("local dates, browser context and rendered save times follow each viewer zone", () => {
   const code = `
@@ -39,7 +38,7 @@ test("local dates, browser context and rendered save times follow each viewer zo
     assert.equal(formatCalendarDate('2026-10-30'), '30. Okt. 2026');
     setDateLocale();
     assert.equal(formatTimestamp(now.toISOString()), now.toLocaleString(undefined, {day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}));
-    const server = await createTestServer({optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
+    const server = await createTestServer({optimizeDeps:{noDiscovery:true,include:[]}});
     try {
       const runtime = await server.ssrLoadModule('/app/data.ts');
       runtime.setData({dashboard:{meta:{ledger:{locale:'en-US'}},transactions:[]},review:{},fuel:{}});
@@ -63,8 +62,6 @@ test("local dates, browser context and rendered save times follow each viewer zo
 test("Add save JSON and statement multipart submissions carry current browser context", async () => {
   const server = await createTestServer({
     optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
   });
   const original = globalThis.fetch;
   try {

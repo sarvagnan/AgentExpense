@@ -1,207 +1,26 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
-import ts from "typescript";
+import { deferred, hookHarness, jsx, nodes, stubImports } from "./hook-harness.mjs";
 
-const deferred = () => {
-  let resolve, reject;
-  const promise = new Promise((r, j) => {
-    resolve = r;
-    reject = j;
+function component(file, name, dependencies) {
+  const imports = stubImports(file);
+  for (const key of Object.keys(imports))
+    if (
+      /\/(retained-state|pending-actions|direct-writes|write-completion|retention-notice)$/.test(
+        key,
+      )
+    )
+      delete imports[key];
+  const h = hookHarness(file, {
+    ...imports,
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+    ...dependencies,
   });
-  return { promise, resolve, reject };
-};
-const compile = (file) =>
-  ts.transpileModule(
-    readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
-      "import.meta.env.BASE_URL",
-      '"/"',
-    ),
-    {
-      fileName: file,
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2022,
-        jsx: ts.JsxEmit.ReactJSX,
-      },
-    },
-  ).outputText;
-function component(file, name, dependencies = {}) {
-  const slots = [],
-    effects = [];
-  let index = 0,
-    dirty = false,
-    tree,
-    props = {};
-  const timers = new Map();
-  let timer = 0;
-  const different = (a, b) =>
-    !a || !b || a.length !== b.length || a.some((v, i) => !Object.is(v, b[i]));
-  const react = {
-    useState(initial) {
-      const i = index++;
-      slots[i] ??= { value: typeof initial === "function" ? initial() : initial };
-      return [
-        slots[i].value,
-        (v) => {
-          slots[i].value = typeof v === "function" ? v(slots[i].value) : v;
-          dirty = true;
-        },
-      ];
-    },
-    useRef(initial) {
-      return (slots[index++] ??= { current: initial });
-    },
-    useCallback(fn, deps) {
-      const i = index++;
-      if (!slots[i] || different(slots[i].deps, deps)) slots[i] = { deps, value: fn };
-      return slots[i].value;
-    },
-    useEffect(fn, deps) {
-      const i = index++;
-      if (!slots[i] || different(slots[i].deps, deps)) {
-        const old = slots[i];
-        slots[i] = { deps };
-        effects.push(() => {
-          old?.cleanup?.();
-          slots[i].cleanup = fn();
-        });
-      }
-    },
-    useContext(context) {
-      return context && "value" in context ? context.value : null;
-    },
-  };
-  const window = new EventTarget(),
-    exports = {};
-  const jsx = (type, props) => ({ type, props });
-  const require = (key) => {
-    if (key === "react") return react;
-    if (key.endsWith("/write-completion")) {
-      const result = {};
-      vm.runInNewContext(compile("../app/live/write-completion.ts"), {
-        exports: result,
-        require: (key) =>
-          key === "react"
-            ? react
-            : Object.entries(dependencies).find(([key]) => key.endsWith("/direct-writes"))?.[1] || {
-                writeSnapshot: () => [],
-              },
-        window,
-      });
-      return result;
-    }
-    if (key === "react/jsx-runtime") return { jsx, jsxs: jsx, Fragment: "fragment" };
-    if (key.endsWith("/retained-state") && dependencies[key]) return dependencies[key];
-    if (key.endsWith("/retained-state"))
-      return {
-        useRetainedState: (_name, initial) => {
-          const [value, set] = react.useState(initial);
-          return [value, set, set];
-        },
-        clearRetained() {},
-        retainedSnapshot: () => ({}),
-        hasRetained: () => false,
-      };
-    if (key.endsWith("/pending-actions"))
-      return { ActionFeedback: () => null, useWriteOwner: (key) => ({ id: key, key }) };
-    if (key.endsWith("/direct-writes")) return dependencies[key] || { writeSnapshot: () => [] };
-    if (key.endsWith("/interaction")) {
-      const result = {};
-      vm.runInNewContext(compile("../app/live/interaction.ts"), {
-        exports: result,
-        require,
-        document: window,
-      });
-      return result;
-    }
-    if (key.endsWith("/retention-notice") && !(key in dependencies)) {
-      if (dependencies["./live/retention"]) return dependencies["./live/retention"];
-      const result = {};
-      vm.runInNewContext(compile("../app/live/retention-notice.tsx"), {
-        exports: result,
-        require: (dep) => {
-          if (dep === "./api")
-            return Object.entries(dependencies).find(([k]) => k.endsWith("/api"))?.[1] || {};
-          if (dep === "../date-time")
-            return (
-              Object.entries(dependencies).find(([k]) => k.endsWith("/date-time"))?.[1] || {
-                clientTime: () => ({}),
-              }
-            );
-          if (dep === "../ui")
-            return Object.entries(dependencies).find(([k]) => k.endsWith("/ui"))?.[1] || {};
-          return require(dep);
-        },
-        window,
-        Event,
-        CustomEvent,
-        crypto,
-        location: { pathname: "/" },
-      });
-      return result;
-    }
-    return dependencies[key] || {};
-  };
-  vm.runInNewContext(compile(file), {
-    exports,
-    require,
-    window,
-    Event,
-    CustomEvent,
-    AbortController,
-    location: { search: "" },
-    crypto,
-    URLSearchParams,
-    console,
-    setInterval: (fn, ms) => {
-      const id = ++timer;
-      timers.set(id, { fn, ms });
-      return id;
-    },
-    clearInterval: (id) => timers.delete(id),
-    setTimeout: (fn, ms) => {
-      const id = ++timer;
-      timers.set(id, { fn: () => (timers.delete(id), fn()), ms });
-      return id;
-    },
-    clearTimeout: (id) => timers.delete(id),
-  });
-  const render = () => {
-    index = 0;
-    dirty = false;
-    tree = exports[name](props);
-    while (effects.length) effects.shift()();
-    return tree;
-  };
-  const walk = (node) =>
-    !node || typeof node !== "object"
-      ? []
-      : Array.isArray(node)
-        ? node.flatMap((n) => walk(n))
-        : [node, ...walk(node.props?.children)];
-  const all = () => walk(tree);
   return {
-    window,
-    react,
-    exports,
-    timers,
-    render(value = props) {
-      props = value;
-      return render();
-    },
-    all,
-    async settle() {
-      for (let n = 0; n < 12; n++) {
-        await new Promise((r) => setImmediate(r));
-        if (dirty) render();
-      }
-    },
-    unmount() {
-      slots.forEach((s) => s?.cleanup?.());
-    },
+    ...h,
+    render: (props) => h.render((m) => m[name](props)),
+    all: () => nodes(h.current),
   };
 }
 const json = (method, body) => ({
@@ -234,6 +53,7 @@ test("Trash late list cannot resurrect a restored item", async () => {
   let read = 0;
   const old = deferred();
   const h = component("../app/live/retention.tsx", "default", {
+    "./interaction": "actual",
     "./api": {
       json,
       request: async (path) =>
@@ -245,7 +65,7 @@ test("Trash late list cannot resurrect a restored item", async () => {
   });
   h.render();
   await h.settle();
-  h.window.dispatchEvent(new Event("drafts-changed"));
+  h.events.dispatchEvent(new Event("drafts-changed"));
   await h.settle();
   button(h, "Restore").props.onClick();
   await h.settle();
@@ -257,12 +77,13 @@ test("Trash late list cannot resurrect a restored item", async () => {
     undefined,
     "A stale list must not overwrite the completed Restore",
   );
-  h.unmount();
+  h.close();
 });
 test("Trash Restore retries retain operation identity after a lost committed response", async () => {
   let listed = [item];
   const operations = [];
   const h = component("../app/live/retention.tsx", "default", {
+    "./interaction": "actual",
     "./api": {
       json,
       request: async (path) => {
@@ -291,7 +112,7 @@ test("Trash Restore retries retain operation identity after a lost committed res
     "The retry must replay its committed operation rather than trying to restore an item already gone",
   );
   assert.equal(button(h, "Restore"), undefined);
-  h.unmount();
+  h.close();
 });
 test("A committed retention result with stale dashboard data waits for an idempotent retry", async () => {
   let stale = true,
@@ -306,7 +127,7 @@ test("A committed retention result with stale dashboard data waits for an idempo
       },
     },
   });
-  h.window.addEventListener("drafts-changed", () => changed++);
+  h.events.addEventListener("drafts-changed", () => changed++);
   const body = { action: "delete", entry_id: "c".repeat(16) },
     id = "d".repeat(32);
   await assert.rejects(h.exports.retentionOperation(body, id), /saved.*dashboard.*refresh/i);
@@ -333,7 +154,6 @@ test("Settings submits every edited field into the FIFO before a later action ca
     closed = [],
     limits = { delete_days: 7, trash_days: 7, saved_hours: 24 };
   const h = component("../app/settings-dialog.tsx", "BasicSettings", {
-    "./owner-settings": { OwnerSettings: () => null },
     "./data": {
       dashboard: {
         meta: {
@@ -361,14 +181,9 @@ test("Settings submits every edited field into the FIFO before a later action ca
       announce() {},
       plural: (n, word) => `${n} ${word}`,
     },
-    "./live/retention": {},
+    "./live/interaction": "actual",
+    "../../schema/currencies.json": ["INR", "EUR"],
     "./live/agent-status": { AgentNotice: "notice", agentIdentity: () => "" },
-    "./live/agent-sign-in": { AgentSignIn: "sign-in", signsInHere: () => false },
-    "./live/update-notice": {
-      UpdateNotice: "update",
-      knownUpdateStatus: () => ({}),
-      refreshUpdateStatus: async () => {},
-    },
   });
   try {
     const props = {
@@ -395,7 +210,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
       ["settings/name", "settings/default-currency"],
       "Both requests must enter the shared FIFO while the first reply is held",
     );
-    h.window.dispatchEvent(new Event("pointerdown"));
+    h.document.dispatchEvent(new Event("pointerdown"));
     held.resolve({});
     await h.settle();
     assert.deepEqual(changes, [true, false], "Saved settings clear the section's unsaved flag");
@@ -403,6 +218,6 @@ test("Settings submits every edited field into the FIFO before a later action ca
   } finally {
     held.resolve({});
     await h.settle();
-    h.unmount();
+    h.close();
   }
 });

@@ -1,13 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hookHarness, stubImports } from "./hook-harness.mjs";
+import { hookHarness, jsx, nodes, storageOf, stubImports } from "./hook-harness.mjs";
 import * as navigation from "../scripts/edit-navigation.mjs";
-const nodes = (n) =>
-  !n || typeof n !== "object"
-    ? []
-    : Array.isArray(n)
-      ? n.flatMap(nodes)
-      : [n, ...nodes(n.props?.children)];
+function editRecoveryHarness(api, stored) {
+  return hookHarness(
+    "../app/live/edit-recovery.ts",
+    {
+      "./api": { api },
+      "../data": { dashboard: { meta: { ledger: { id: "fixture" } } } },
+      "./retained-state": "actual",
+    },
+    { sessionStorage: storageOf(stored) },
+  );
+}
 
 test("both words dialogs reopen after a native close during a send", async (t) => {
   const dialogProps = { records: ["fictional"], entries: ["fictional"], onSaved() {} };
@@ -152,8 +157,7 @@ test("Rule version refusals are final while uncertain writes retry the exact req
 test("Queue Discard keeps its own draft form and never imports another kept edit for the same entry", async () => {
   const stored = new Map(),
     sent = [],
-    base = { entry: { description: "Draft A server words" } },
-    ledger = { meta: { ledger: { id: "fixture" } } };
+    base = { entry: { description: "Draft A server words" } };
   for (const [name, value] of Object.entries({
     form: { entry: { description: "Draft B words" } },
     sources: ["Bills/b.png"],
@@ -169,17 +173,7 @@ test("Queue Discard keeps its own draft form and never imports another kept edit
     release: async () => {},
     discard: async () => {},
   };
-  const h = hookHarness(
-    "../app/live/edit-recovery.ts",
-    { "./api": { api }, "../data": { dashboard: ledger }, "./retained-state": "actual" },
-    {
-      sessionStorage: {
-        getItem: (k) => stored.get(k) ?? null,
-        setItem: (k, v) => stored.set(k, v),
-        removeItem: (k) => stored.delete(k),
-      },
-    },
-  );
+  const h = editRecoveryHarness(api, stored);
   await h.exports.discardEdit({
     id: "A",
     state: "question",
@@ -196,8 +190,8 @@ test("Queue only offers a person payer already used by the entry", () => {
   const deps = stubImports(path);
   Object.assign(deps, {
     "react/jsx-runtime": {
-      jsx: (type, props) => ({ type, props }),
-      jsxs: (type, props) => ({ type, props }),
+      jsx,
+      jsxs: jsx,
     },
     "../data": {
       dashboard: {
@@ -244,29 +238,12 @@ test("Queue only offers a person payer already used by the entry", () => {
 
 test("Queued fix Discard without recovery goes straight to the atomic discard endpoint", async () => {
   const calls = [],
-    stored = new Map(),
-    h = hookHarness(
-      "../app/live/edit-recovery.ts",
-      {
-        "./api": {
-          api: {
-            claim: async () => {
-              throw Error("A queued discard must not claim then release");
-            },
-            discard: async (...args) => calls.push(args),
-          },
-        },
-        "../data": { dashboard: { meta: { ledger: { id: "fixture" } } } },
-        "./retained-state": "actual",
+    h = editRecoveryHarness({
+      claim: async () => {
+        throw Error("A queued discard must not claim then release");
       },
-      {
-        sessionStorage: {
-          getItem: (k) => stored.get(k) ?? null,
-          setItem: (k, v) => stored.set(k, v),
-          removeItem: (k) => stored.delete(k),
-        },
-      },
-    );
+      discard: async (...args) => calls.push(args),
+    });
   await h.exports.discardEdit({
     id: "queued",
     state: "queued",
@@ -278,15 +255,7 @@ test("Queued fix Discard without recovery goes straight to the atomic discard en
 });
 
 test("Save-aware discard guard distinguishes this draft from other writes and known refusals", () => {
-  const h = hookHarness(
-      "../app/live/edit-recovery.ts",
-      {
-        "./api": { api: {} },
-        "../data": { dashboard: { meta: { ledger: { id: "fixture" } } } },
-        "./retained-state": "actual",
-      },
-      { sessionStorage: { getItem: () => null } },
-    ),
+  const h = editRecoveryHarness({}),
     d = { id: "draft", correction: { entry_id: "entry" } },
     path = "entries/entry/corrections/draft";
   for (const state of ["queued", "saving", "waiting", "interrupted"])
@@ -303,8 +272,7 @@ test("Save-aware discard guard distinguishes this draft from other writes and kn
 });
 
 test("Resolved notice Discard does not wait for an edit claim when there are no local edits", async () => {
-  const calls = [],
-    stored = new Map();
+  const calls = [];
   let release;
   const held = new Promise((resolve) => (release = resolve));
   const api = {
@@ -316,21 +284,7 @@ test("Resolved notice Discard does not wait for an edit claim when there are no 
     handForm: async () => calls.push("form"),
     discard: async () => calls.push("discard"),
   };
-  const h = hookHarness(
-    "../app/live/edit-recovery.ts",
-    {
-      "./api": { api },
-      "../data": { dashboard: { meta: { ledger: { id: "fixture" } } } },
-      "./retained-state": "actual",
-    },
-    {
-      sessionStorage: {
-        getItem: (k) => stored.get(k) ?? null,
-        setItem: (k, v) => stored.set(k, v),
-        removeItem: (k) => stored.delete(k),
-      },
-    },
-  );
+  const h = editRecoveryHarness(api);
   const work = h.exports.discardEdit({
     id: "resolved",
     state: "question",
@@ -384,21 +338,7 @@ test("Resolved notice Discard still keeps browser edits in Trash", async () => {
       ]);
     },
   };
-  const h = hookHarness(
-    "../app/live/edit-recovery.ts",
-    {
-      "./api": { api },
-      "../data": { dashboard: { meta: { ledger: { id: "fixture" } } } },
-      "./retained-state": "actual",
-    },
-    {
-      sessionStorage: {
-        getItem: (k) => stored.get(k) ?? null,
-        setItem: (k, v) => stored.set(k, v),
-        removeItem: (k) => stored.delete(k),
-      },
-    },
-  );
+  const h = editRecoveryHarness(api, stored);
   try {
     await h.exports.discardEdit(draft);
     assert.equal([...stored.keys()].filter((k) => k.startsWith("ledger-form")).length, 0);
@@ -409,7 +349,6 @@ test("Resolved notice Discard still keeps browser edits in Trash", async () => {
 
 function reviewCardHarness() {
   const file = "../app/review/page.tsx";
-  const jsx = (type, props) => ({ type, props });
   const decisions = [];
   const h = hookHarness(
     file,

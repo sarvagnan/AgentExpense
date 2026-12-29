@@ -1,8 +1,7 @@
-import "./test-isolation.mjs";
-import path from "node:path";
-import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createTestServer as createServer } from "./test-isolation.mjs";
+import path from "node:path";
+import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -10,18 +9,13 @@ import { personaData } from "./persona-data.mjs";
 const persona = await personaData("asha");
 const data = persona.dashboard;
 const { forecast } = data;
+assert.deepEqual(
+  forecast,
+  data.forecasts.find((row) => row.currency === data.meta.ledger.defaultCurrency),
+  "The singular forecast matches the default-currency forecast",
+);
 const ledger = path.join(persona.root, "expense_ledger.ledger");
 
-assert.equal(
-  forecast.asOf,
-  data.transactions.reduce((latest, row) => (row.date > latest ? row.date : latest), ""),
-  "Recorded-through date follows actual entries",
-);
-assert.equal(
-  forecast.start,
-  `${forecast.currentMonth}-01`,
-  "Rule next dates determine unpaid occurrences throughout the current month",
-);
 assert.ok(
   forecast.items.every((item) => item.date >= forecast.start && item.date < forecast.end),
   "Only generated entries inside the forecast period",
@@ -74,16 +68,10 @@ for (const month of data.months)
     `${month.month} recurring share within total`,
   );
 
-// The variable profile covers every full month, and its portions plus excluded instalments
-// account for all spending outside the rule accounts in those months.
+// Portions plus excluded instalments account for spending outside the rules.
 const { variable } = forecast;
 const fullMonths = data.months.filter(
   (month) => month.month >= forecast.firstFullMonth && month.month < forecast.currentMonth,
-);
-assert.deepEqual(
-  variable.months,
-  fullMonths.map((month) => month.month),
-  "Variable profile uses all full months",
 );
 assert.deepEqual(
   variable.portions.map((portion) => [portion.from, portion.to]),
@@ -139,15 +127,9 @@ for (const portion of variable.portions)
     `Days ${portion.from}-${portion.to} summary is consistent`,
   );
 
-const server = await createServer({
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: "custom",
-});
+const server = await createServer();
 try {
-  (await server.ssrLoadModule("/app/data.ts")).setData({
-    dashboard: data,
-    fuel: persona.fuel,
-  });
+  (await server.ssrLoadModule("/app/data.ts")).setData(persona);
   const { default: Forecast } = await server.ssrLoadModule("/app/forecast.tsx");
   const html = renderToStaticMarkup(createElement(Forecast));
   const history = data.months

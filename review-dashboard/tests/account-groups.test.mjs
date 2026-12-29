@@ -1,11 +1,10 @@
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
+import { createTestServer } from "./test-isolation.mjs";
 import { test } from "node:test";
 import { groupView, toMinor } from "../app/account-groups.ts";
 import { buildLedger } from "./build-data.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createTestServer } from "./test-isolation.mjs";
+import assert from "node:assert/strict";
 import * as store from "./store-fixtures.mjs";
 import * as formatting from "../scripts/formatting.mjs";
 import { setCurrentAccounts } from "../scripts/account-metadata.mjs";
@@ -136,12 +135,8 @@ test("opening and closing totals and in/out for the period, per currency", () =>
   );
   // A narrower period moves the opening forward.
   assert.equal(
-    groupView({
-      entries,
-      group: "Banks",
+    view("Banks", {
       start: "2026-10-10",
-      asOf: "2026-10-31",
-      metadata,
     }).totals.find((total) => total.currency === "USD").opening,
     1347.66,
   );
@@ -163,11 +158,7 @@ test("a commodity named like an object's own property is counted", () => {
 
 test("last used, last settled, last confirmed balance and last statement", () => {
   assert.equal(view("Prepaid").accounts[0].lastUsed, "2026-10-11");
-  assert.equal(
-    groupView({ entries, group: "Prepaid", start: "2026-10-01", asOf: "2026-10-10", metadata })
-      .accounts[0].lastUsed,
-    "2026-10-09",
-  );
+  assert.equal(view("Prepaid", { asOf: "2026-10-10" }).accounts[0].lastUsed, "2026-10-09");
   const robin = view("People").accounts[0];
   assert.deepEqual(
     {
@@ -178,11 +169,7 @@ test("last used, last settled, last confirmed balance and last statement", () =>
     },
     { balance: 5, inflow: 45, outflow: 40, lastSettled: "2026-10-14" },
   );
-  assert.equal(
-    groupView({ entries, group: "People", start: "2026-10-01", asOf: "2026-10-13", metadata })
-      .accounts[0].lastSettled,
-    null,
-  );
+  assert.equal(view("People", { asOf: "2026-10-13" }).accounts[0].lastSettled, null);
   const confirmedBalances = [
     {
       account: "Assets:Bank:Alder",
@@ -245,12 +232,8 @@ test("last used, last settled, last confirmed balance and last statement", () =>
     "None without an assertion",
   );
   assert.deepEqual(
-    groupView({
-      entries,
-      group: "Banks",
-      start: "2026-10-01",
+    view("Banks", {
       asOf: "2026-10-19",
-      metadata,
       confirmedBalances,
     }).accounts.find((row) => row.account === "Assets:Bank:Alder").lastConfirmed,
     { date: "2026-10-06", amount: 877.66 },
@@ -260,12 +243,8 @@ test("last used, last settled, last confirmed balance and last statement", () =>
     totalDue: 0,
   });
   assert.deepEqual(
-    groupView({
-      entries,
-      group: "Credit cards",
-      start: "2026-10-01",
+    view("Credit cards", {
       asOf: "2026-10-27",
-      metadata,
       cardStatements,
     }).accounts[0].lastStatement,
     { end: "2026-09-30", totalDue: 10 },
@@ -292,7 +271,7 @@ test("transfers within a group are detected only when every posting is inside an
   );
   assert.ok(!byId.opening && !byId.future, "Only the period");
   // A card's own group: a balance transfer between two cards is internal too.
-  const cards = groupView({
+  const cards = view("Credit cards", {
     entries: [
       ...entries,
       entry(
@@ -302,9 +281,6 @@ test("transfers within a group are detected only when every posting is inside an
         ["Liabilities:Card:Other", -50],
       ),
     ],
-    group: "Credit cards",
-    start: "2026-10-01",
-    asOf: "2026-10-31",
     metadata: { ...metadata, "Liabilities:Card:Other": { kind: "card", currency: "USD" } },
   });
   assert.equal(cards.activity.find((row) => row.entry.id === "balance transfer").internal, true);
@@ -320,7 +296,7 @@ test("multi-currency groups never mix their totals or rows", () => {
     "EUR points carry only EUR",
   );
   // One account holding two currencies keeps two rows.
-  const mixed = groupView({
+  const mixed = view("Banks", {
     entries: [
       entry("usd", "2026-10-02", ["Assets:Bank:Alder", 5], ["Equity:Opening Balances", -5]),
       entry(
@@ -330,10 +306,6 @@ test("multi-currency groups never mix their totals or rows", () => {
         ["Equity:Opening Balances", -7, "EUR"],
       ),
     ],
-    group: "Banks",
-    start: "2026-10-01",
-    asOf: "2026-10-31",
-    metadata,
   });
   assert.deepEqual(
     mixed.accounts.map((row) => [row.currency, row.balance]),
@@ -348,25 +320,16 @@ test("sums are exact in minor units, including zero- and three-decimal currencie
   const tenths = Array.from({ length: 10 }, (_, i) =>
     entry(`dime ${i}`, "2026-10-02", ["Assets:Wallet:Fern", 0.1], ["Expenses:Food", -0.1]),
   );
-  const prepaid = groupView({
+  const prepaid = view("Prepaid", {
     entries: tenths,
-    group: "Prepaid",
-    start: "2026-10-01",
-    asOf: "2026-10-31",
-    metadata,
   });
   assert.equal(prepaid.totals[0].closing, 1, "Ten tenths make exactly one, not 0.9999999999999999");
   assert.equal(prepaid.accounts[0].inflow, 1);
-  assert.notEqual(
-    Array.from({ length: 10 }, () => 0.1).reduce((a, b) => a + b, 0),
-    1,
-    "Floating point accumulation would drift",
-  );
   setMoneySettings({}, { USD: 2, JPY: 0, KWD: 3 });
   assert.equal(toMinor(1234, "JPY"), 1234);
   assert.equal(toMinor("1.005", "KWD"), 1005);
   assert.equal(toMinor(19.99, "USD"), 1999);
-  const yen = groupView({
+  const yen = view("Banks", {
     entries: [
       entry(
         "yen",
@@ -381,10 +344,6 @@ test("sums are exact in minor units, including zero- and three-decimal currencie
         ["Assets:Bank:Yen Box", -333, "JPY"],
       ),
     ],
-    group: "Banks",
-    start: "2026-10-01",
-    asOf: "2026-10-31",
-    metadata,
   });
   assert.deepEqual(
     yen.accounts.map((row) => [row.balance, row.inflow, row.outflow]),
@@ -526,10 +485,7 @@ test("Accounts reports amounts owed with no cards and excludes receivables from 
     },
     { today: "2026-10-02" },
   );
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   t.after(() => server.close());
   (await server.ssrLoadModule("/app/data.ts")).setData(data);
   const { default: Accounts } = await server.ssrLoadModule("/app/account-summary.tsx");

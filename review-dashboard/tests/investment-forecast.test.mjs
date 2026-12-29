@@ -49,13 +49,9 @@ test("builder publishes contribution direction, including zero for a withdrawal 
   assert.equal(items["Reserve withdrawal"].setAside, 0);
   assert.equal(items["Reserve contribution"].setAside, 500);
   assert.equal(items["Salary split"].setAside, 20);
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     (await server.ssrLoadModule("/app/data.ts")).setData({ dashboard: data, review: {}, fuel: {} });
-    const { forecastProjection } = await server.ssrLoadModule("/app/forecast-projection.ts");
     const projected = forecastProjection(
       data.forecast,
       data.months,
