@@ -387,30 +387,30 @@ def check_committed(
     start = perf_counter()
     work.mkdir(parents=True, exist_ok=True)
     # A new folder each time: publishing again into one trusts the export already there.
-    output = tempfile.mkdtemp(prefix="export-", dir=work)
-    target = Path(connect(root).publish(Path(output), include_evidence=False))
-    journal = target / JOURNAL
-    ok, output = (
-        hledger_result(journal, journal.read_text())
-        if hledger_result
-        else run_hledger(hledger, journal)
-    )
-    result = dict(
-        commit=target.name,
-        ok=ok,
-        output=output,
-        seconds=round(perf_counter() - start, 3),
-    )
-    if not ok:
-        changed = sqlite_changed_entries(target, base)
-        reason = json_check(target)
-        result.update(
-            finding=finding(output, journal.read_text(), str(journal)),
-            app_problem=reason is None,
-            changed=changed,
-            base_missing=base is not None and changed is None,
+    with tempfile.TemporaryDirectory(prefix="export-", dir=work) as export:
+        target = Path(connect(root).publish(Path(export), include_evidence=False))
+        journal = target / JOURNAL
+        ok, output = (
+            hledger_result(journal, journal.read_text())
+            if hledger_result
+            else run_hledger(hledger, journal)
         )
-    return result
+        result = dict(
+            commit=target.name,
+            ok=ok,
+            output=output,
+            seconds=round(perf_counter() - start, 3),
+        )
+        if not ok:
+            changed = sqlite_changed_entries(target, base)
+            reason = json_check(target)
+            result.update(
+                finding=finding(output, journal.read_text(), str(journal)),
+                app_problem=reason is None,
+                changed=changed,
+                base_missing=base is not None and changed is None,
+            )
+        return result
 
 
 def main(argv: list[str] | None = None) -> int:

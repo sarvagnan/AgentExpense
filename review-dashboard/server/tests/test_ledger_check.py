@@ -264,6 +264,7 @@ class LedgerCheckTests(Fixture):
             )
         self.assertIn("Cafe — lunch — cash", journals[0])
         self.assertEqual(journals[0], journals[1])
+        self.assertEqual(list((self.base / "work").iterdir()), [])
 
     # Results and the item.
 
