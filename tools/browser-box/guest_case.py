@@ -22,15 +22,12 @@ def write_json(path, value):
 
 def process_table():
     table = {}
-    if Path("/proc").is_dir():
-        for folder in Path("/proc").iterdir():
-            if not folder.name.isdigit():
-                continue
-            try:
-                fields = (folder / "stat").read_text().rpartition(") ")[2].split()
-                table[int(folder.name)] = (int(fields[1]), fields[19])
-            except (OSError, ValueError, IndexError):
-                pass
+    for folder in Path("/proc").glob("[0-9]*"):
+        try:
+            fields = (folder / "stat").read_text().rpartition(") ")[2].split()
+            table[int(folder.name)] = (int(fields[1]), fields[19])
+        except (OSError, ValueError, IndexError):
+            pass
     return table
 
 
@@ -262,7 +259,6 @@ def main(argv=None):
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
-                close_fds=True,
             )
         write_json(args.root / "started.json", {"supervisor_pid": child.pid})
         print(json.dumps({"started": True, "supervisor_pid": child.pid}))

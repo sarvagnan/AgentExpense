@@ -10,7 +10,7 @@ import unittest
 APPLICATION = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(APPLICATION / "scripts"))
 try:
-    import yaml  # noqa: F401  The server environment provides it; make puts it first on PATH.
+    import yaml  # noqa: F401  The server environment provides it.
     import check_workflows
 except ImportError:  # pragma: no cover - reported as a skip with its reason
     check_workflows = None
@@ -37,6 +37,17 @@ class WorkflowCheckTests(unittest.TestCase):
 
     def test_this_repository_passes(self):
         self.assertEqual(check_workflows.check(APPLICATION), [])
+
+    def test_persona_matrix_uses_the_checked_checkouts_fixtures(self):
+        assert check_workflows
+        fixtures = self.root / "fixtures/ledgers"
+        for persona in ("asha", "empty", "jordan", "sam", "extra"):
+            (fixtures / persona).mkdir(parents=True)
+        problems = check_workflows.check(self.root)
+        self.assertTrue(
+            any("must run for every persona" in p and "'extra'" in p for p in problems),
+            problems,
+        )
 
     def test_a_uv_version_outside_the_shared_pin_is_reported(self):
         # The weekly upgrade cannot change workflow files, so a copy there falls behind.
@@ -93,8 +104,8 @@ class WorkflowCheckTests(unittest.TestCase):
             ),
             (
                 "workflows/release.yml",
-                '          fi\n          echo "VERSION_NUMBER',
-                '          echo "VERSION_NUMBER',
+                "          fi\n      - name: Release notes",
+                "      - name: Release notes",
                 "bash -n",
             ),
             (

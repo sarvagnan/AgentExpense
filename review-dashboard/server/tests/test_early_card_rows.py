@@ -16,6 +16,7 @@ import threading
 from support import Fixture, meta, entry as store_entry, posting
 from store import dump, entries, load, is_expense_year
 from statements import Statements
+from statement_rules import plan
 from statement_fixtures import statement_pdf
 from statement_readers import check_statement
 from statement_reading import extract, verify
@@ -336,6 +337,20 @@ class EarlyCardRows(Fixture):
         docs = self.apply(sessions, february)
         self.assertEqual(len(self.check_statements()["statements"]), 2)
         self.assertEqual(self.check_statements()["unbilled"], [])
+        if personal:
+            report = plan(
+                load(self.view),
+                dict(
+                    kind="bank",
+                    sourceBalanceStyle="debt",
+                    account=CARD,
+                    periodStart=FEBRUARY[0],
+                    periodEnd=FEBRUARY[1],
+                    rows=self.reconciliation(FEBRUARY[1]),
+                ),
+                self.view,
+            )
+            return docs, late, report
         report = reconcile(
             load(self.view),
             self.reconciliation(FEBRUARY[1]),

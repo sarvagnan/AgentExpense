@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
-import stat
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -136,7 +135,6 @@ def unlock_pdf(path: Path, password: str) -> Result:
             return Result(path, "failed", "incorrect password")
 
         original_page_count = len(reader.pages)
-        original_stat = path.stat()
         writer = PdfWriter(clone_from=reader)
 
         file_descriptor, temporary_name = tempfile.mkstemp(
@@ -156,14 +154,9 @@ def unlock_pdf(path: Path, password: str) -> Result:
         if len(validation_reader.pages) != original_page_count:
             raise ValueError("validation found a page-count mismatch")
 
-        os.chmod(temporary_path, stat.S_IMODE(original_stat.st_mode))
         shutil.copystat(path, temporary_path, follow_symlinks=False)
         os.replace(temporary_path, path)
         temporary_path = None
-
-        final_reader = PdfReader(path, strict=False)
-        if final_reader.is_encrypted or len(final_reader.pages) != original_page_count:
-            raise ValueError("post-replacement verification failed")
 
         return Result(path, "unlocked")
     except Exception as error:  # Keep one bad statement from stopping the batch.

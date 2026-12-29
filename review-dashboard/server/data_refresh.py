@@ -29,7 +29,7 @@ from dashboard_data import (
     write_source,
 )
 from ledger_lock import ledger_lock
-from second_check import committed as current_commit
+from format3_store import revision as current_commit
 
 _active = {}
 LOG = logging.getLogger(__name__)

@@ -207,6 +207,17 @@ def triggers(workflow):
     return value if isinstance(value, dict) else {}
 
 
+def jobs_with(workflow, command=None):
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict):
+        return []
+    return [
+        job
+        for job in jobs.values()
+        if isinstance(job, dict) and (command is None or command in runs(job))
+    ]
+
+
 def split_rules(root):
     """Pull requests, main and releases get the scans and offline suites; slow runs wait."""
     problems = []
@@ -242,8 +253,7 @@ def split_rules(root):
         problems.append(
             "ci.yml: pull_request must not be filtered; it runs on every pull request"
         )
-    ci_jobs = ci.get("jobs") if isinstance(ci.get("jobs"), dict) else {}
-    ci_text = "\n".join(runs(job) for job in ci_jobs.values() if isinstance(job, dict))
+    ci_text = "\n".join(runs(job) for job in jobs_with(ci))
     for needed, what in (
         ("scripts/check_private.py", "the personal-data scan"),
         ("gitleaks", "the secret scan"),
@@ -254,17 +264,11 @@ def split_rules(root):
     ):
         if needed not in ci_text:
             problems.append(f"ci.yml: {what} ({needed}) must run on every pull request")
-    offline = [
-        job
-        for job in ci_jobs.values()
-        if isinstance(job, dict) and "make test-server" in runs(job)
-    ]
-    ledgers = (
-        root / "fixtures/ledgers"
-        if (root / "fixtures/ledgers").is_dir()
-        else APPLICATION / "fixtures/ledgers"
-    )
-    personas = sorted(path.name for path in ledgers.iterdir() if path.is_dir())
+    offline = jobs_with(ci, "make test-server")
+    fixtures = root / "fixtures/ledgers"
+    if not fixtures.is_dir():
+        fixtures = APPLICATION / "fixtures/ledgers"
+    personas = sorted(path.name for path in fixtures.iterdir() if path.is_dir())
     for job in offline:
         matrix = ((job.get("strategy") or {}).get("matrix") or {}).get("persona")
         if personas and sorted(matrix or []) != personas:
@@ -303,19 +307,10 @@ def split_rules(root):
         )
     ):
         problems.append("browsers.yml: schedule needs a five-field cron")
-    browser_jobs = (
-        browsers.get("jobs") if isinstance(browsers.get("jobs"), dict) else {}
-    )
-    browser_text = "\n".join(
-        runs(job) for job in browser_jobs.values() if isinstance(job, dict)
-    )
+    browser_text = "\n".join(runs(job) for job in jobs_with(browsers))
     if "make test-update" not in browser_text:
         problems.append("browsers.yml: make test-update is missing")
-    suites = [
-        job
-        for job in browser_jobs.values()
-        if isinstance(job, dict) and "make browser-tests" in runs(job)
-    ]
+    suites = jobs_with(browsers, "make browser-tests")
     if not suites:
         problems.append("browsers.yml: make browser-tests is missing")
     for job in suites:

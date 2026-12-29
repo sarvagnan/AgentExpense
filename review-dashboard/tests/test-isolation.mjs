@@ -1,5 +1,4 @@
-import { ensureTestRoot } from "../../scripts/test-run.mjs";
-ensureTestRoot();
+import "../../scripts/test-run.mjs";
 // Test-only filesystem boundary. Production builders and servers keep their normal paths.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

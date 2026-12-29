@@ -21,7 +21,6 @@ APPLICATION = Path(__file__).resolve().parents[1]
 DEFAULT_TEST_LEDGER = "fixtures/ledgers/asha"
 _configured_root = None
 _temporary_cleanup = tempfile.TemporaryDirectory._rmtree
-_temporary_archive_installed = False
 
 
 def archive_temporary_directory(name):
@@ -63,7 +62,7 @@ def select_test_ledger(environ=os.environ, application=APPLICATION):
 
 
 def configure(root):
-    global _configured_root, _temporary_archive_installed
+    global _configured_root
     select_test_ledger()
     root = Path(root).resolve()
     _configured_root = root
@@ -95,14 +94,12 @@ def configure(root):
         )
     os.environ.setdefault("DASHBOARD_DATA_DIR", str(root / "dashboard-data"))
     tempfile.tempdir = str(root / "tmp")
-    if not _temporary_archive_installed:
 
-        def archived_cleanup(cls, name, *args, **kwargs):
-            archive_temporary_directory(name)
-            return _temporary_cleanup(name, *args, **kwargs)
+    def archived_cleanup(cls, name, *args, **kwargs):
+        archive_temporary_directory(name)
+        return _temporary_cleanup(name, *args, **kwargs)
 
-        tempfile.TemporaryDirectory._rmtree = classmethod(archived_cleanup)
-        _temporary_archive_installed = True
+    tempfile.TemporaryDirectory._rmtree = classmethod(archived_cleanup)
     return root
 
 

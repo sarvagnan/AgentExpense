@@ -415,6 +415,16 @@ class SqlitePriceTests(SqliteCase):
                 self.fail(f"The price job took over 60 seconds:\n{output}")
         return job.returncode, output
 
+    def test_the_scheduled_job_reports_a_manifest_read_failure_on_one_line(self):
+        marker = self.root / "ledger.json"
+        marker.unlink()
+        marker.mkdir()
+        status, output = self.run_job("INR")
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(len(output.splitlines()), 1, output)
+        self.assertIn("Is a directory", output)
+        self.assertIn("ledger.json", output)
+
     def test_the_scheduled_job_saves_prices_and_releases_the_lock(self):
         from ledger_lock import ledger_lock
 

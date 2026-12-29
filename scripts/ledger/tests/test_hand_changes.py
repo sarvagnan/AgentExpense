@@ -75,6 +75,19 @@ class HandChangeTests(SqliteCase):
             ],
         )
 
+    def test_a_fuel_log_edit_does_not_audit_unrelated_entries_or_rules(self):
+        dump(self.root / "data/forecast.json", [rule(identity="0000000000000011")])
+        self.build()
+        fuel = self.hand_edit() / "data/fuel-log.json"
+        fuel.write_text('{"entries": []}\n')
+        self.commit("Record the fuel log", "user")
+        (line,) = self.audit()
+        self.assertEqual(line["entries"], [])
+        self.assertEqual(line["rules"], [])
+        self.assertEqual(
+            line["paths"], [dict(path="data/fuel-log.json", status="added")]
+        )
+
     def test_an_unknown_actor_is_refused(self):
         self.build()
         before = self.revision()

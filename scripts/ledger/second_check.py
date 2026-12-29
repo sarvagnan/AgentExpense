@@ -4,7 +4,7 @@ The JSON strict check (`strict_check.py`) is the gate every save waits for. hled
 optional. When it is installed it checks the exported journal a second time:
 
 - `make verify`, `make verify-data` and `make commit` run it at once (`verify` below) and
-  stop on a failure, unless EXPENSES_HLEDGER_CHECK=background;
+  stop on a failure;
 - the server checks each save in the background (`check_committed`, called by
   `review-dashboard/server/ledger_check.py`).
 
@@ -23,7 +23,6 @@ import subprocess
 import sys
 import tempfile
 
-ENV = "EXPENSES_HLEDGER_CHECK"
 COMMAND = ("check", "-s", "ordereddates")
 JOURNAL = "expense_ledger.ledger"
 # How long hledger may take on one journal before the check counts as failed.
@@ -235,12 +234,7 @@ def describe(found: dict) -> str:
 
 
 def verify(root: Path, hledger: str | None) -> int:
-    """`make verify-data`'s hledger step: run now, unless saves deferred it to the background."""
-    if os.environ.get(ENV) == "background":
-        print(
-            "hledger second check: in the background (the server checks each commit; make verify-data runs it now)"
-        )
-        return 0
+    """`make verify-data`'s hledger step: run now if hledger is installed."""
     if not hledger:
         print(
             "hledger is not installed: the second check is skipped (it is optional; see make doctor)"
@@ -308,13 +302,6 @@ def verify_store(root: Path, hledger: str | None) -> int:
         )
         check(export)
         return verify(export, hledger)
-
-
-def committed(root: Path) -> str | None:
-    """The ledger's committed revision, or None for a folder of files."""
-    from format3_store import revision
-
-    return revision(root)
 
 
 def json_check(target: Path) -> str | None:

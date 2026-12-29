@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from bisect import insort
 import json
 from pathlib import Path
 import sys
@@ -32,14 +33,7 @@ def add_entry(entry: dict, *, root: Path = ROOT, dry_run: bool = False) -> str:
         raise ValueError("Entry needs a date")
     path = root / "data/expenses" / f"{day[:4]}.json"
     items = documents.setdefault(path, [])
-    index = next(
-        (i for i, existing in enumerate(items) if existing["date"] > day), len(items)
-    )
-    items.insert(index, entry)
-    return _check_and_stage(entry, root, documents, path, dry_run, inputs)
-
-
-def _check_and_stage(entry, root, documents, path, dry_run, inputs):
+    insort(items, entry, key=lambda item: item["date"])
     check_entry(entry, root, documents)
     inputs.check()
     if not dry_run:

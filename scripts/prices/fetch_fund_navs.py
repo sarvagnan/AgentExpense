@@ -19,7 +19,7 @@ import sys
 scripts = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(scripts), str(scripts / "ledger")]
 from project_paths import ledger_root
-from ledger_manifest import read_manifest, price_source
+from ledger_manifest import module_settings, read_manifest, price_source
 
 INTERFACE_VERSION = 1
 PRICE_PATH = "data/prices/mutual-funds.prices"
@@ -122,8 +122,6 @@ def price_identity(root, manual):
     manifest = read_manifest(root)
     if not manual:
         return price_source(manifest)
-    from ledger_manifest import module_settings
-
     if module_settings(manifest)["investments"] is False:
         raise ValueError("Enable investments before adding prices.")
     return "manual"
@@ -136,6 +134,7 @@ def merge(root, identity, previous, fetched, *, post_commit=None, manual=False):
     the receipt instead of saving again. The server's tick publishes."""
     from audit import stamp
     from ledger_writer import LedgerWriter
+    from setup_writes import change_context
 
     key = sha256(json.dumps([identity, sorted(fetched.items())]).encode()).hexdigest()
     writer = LedgerWriter(root, post_commit=(post_commit,) if post_commit else ())
@@ -165,46 +164,34 @@ def merge(root, identity, previous, fetched, *, post_commit=None, manual=False):
                 fetched=list(price_rows(fetched)),
             ),
             lambda: dict(versions=session.versions("ledger"), documents={}),
-            lambda: dict(
-                time=stamp(),
-                actor="user",
-                operation_id=operation,
-                audit_id=secrets.token_hex(16),
-            ),
+            lambda: change_context("user", stamp(), operation),
             key=key,
             no_op=lambda _plan: False,
         )
         return save()
 
 
-def update(root, start=None, end=None, *, scheduled=False):
+def update(root, start=None, end=None):
     # Network retries can take minutes. Let other ledger writers proceed meanwhile.
     downloaded = download(root, start, end)
     if downloaded is None or not downloaded[2]:
         return False
-    return publish_download(root, downloaded, scheduled=scheduled)
-
-
-def publish_download(root, downloaded, *, scheduled, manual=False, post_commit=None):
-    saved = merge(root, *downloaded, manual=manual, post_commit=post_commit)
-    if saved and scheduled:
-        print("Verified the ledger with the new prices and committed them.")
-    return bool(saved)
+    return bool(merge(root, *downloaded))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--from", dest="start", type=date.fromisoformat)
     parser.add_argument("--to", dest="end", type=date.fromisoformat)
-    parser.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = ledger_root()
-    update(root, args.start, args.end, scheduled=args.scheduled)
+    if update(root, args.start, args.end):
+        print("Verified the ledger with the new prices and committed them.")
     return 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         sys.exit(str(error))

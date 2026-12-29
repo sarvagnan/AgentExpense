@@ -33,6 +33,7 @@ from store import (
     ROOT,
     commodities,
     commodity_directive,
+    currency_codes,
     entries as store_entries,
     load,
     new_id,
@@ -57,10 +58,6 @@ PARENTS = {
 OWED = ("card", "loan")  # amounts typed as owed; the ledger holds them as negative
 OPENING = "Equity:Opening Balances"
 ROOTS = ("Assets", "Liabilities", "Equity", "Income", "Expenses")
-
-
-def currencies():
-    return set(json.loads((APPLICATION_ROOT / "schema/currencies.json").read_text()))
 
 
 def minor_units(code):
@@ -139,7 +136,7 @@ def account_changes(
             check_points_code(currency)
         elif kind != "investment":
             currency = currency.upper()
-            if currency not in currencies():
+            if currency not in currency_codes():
                 raise ValueError(
                     f"--currency must be an ISO 4217 code such as USD; {currency!r} is not one."
                 )
@@ -297,7 +294,7 @@ def opening_changes(
             raise ValueError(f"{name} already has an opening balance.")
         seen.add(name)
         currency = meta["currency"]
-        if meta["kind"] == "investment" and currency not in currencies():
+        if meta["kind"] == "investment" and currency not in currency_codes():
             raise ValueError(
                 f"{name} holds units of {currency}; record its holdings as a purchase with their cost."
             )
@@ -308,7 +305,6 @@ def opening_changes(
         text = amount_text(str(number), currency, points=points)[1]
         negated = amount_text(str(-number), currency, points=points)[1]
         identity = new_id(used)
-        used.add(identity)
         prepared.append(
             dict(
                 id=identity, account=name, currency=currency, held=text, equity=negated
@@ -399,7 +395,7 @@ def correct_opening(root, account, previous, value, *, documents, session=None):
     return changes
 
 
-def first_run_changes(root, start, accounts, *, name=None, currency=None, session=None):
+def first_run_changes(root, start, accounts, *, session=None):
     """Every change for the first-run "Start from today" screen, validated, not yet written.
 
     `accounts` holds dicts with kind, label, currency and balance (as the person
@@ -410,10 +406,6 @@ def first_run_changes(root, start, accounts, *, name=None, currency=None, sessio
     manifest = deepcopy(
         documents[root / "ledger.json"] if session else read_json(root / "ledger.json")
     )
-    if name is not None:
-        manifest["name"] = name
-    if currency is not None:
-        manifest["defaultCurrency"] = currency
     if not accounts:
         raise ValueError("Add at least one account.")
     balances = []

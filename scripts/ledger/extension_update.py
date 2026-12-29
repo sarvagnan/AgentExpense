@@ -62,7 +62,6 @@ def plan(root: Path, name: str, *, actor=None):
         fields=fields if name in definitions else None,
     )
     summary = planned["receipt"]["result"]
-    summary.update(added=set(summary["added"]), removed=set(summary["removed"]))
     return documents_at(root, planned), summary, planned["message"]
 
 

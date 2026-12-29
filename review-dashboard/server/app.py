@@ -1150,9 +1150,9 @@ def create_app(
             if not burst["readers"]:
                 burst["failures"] = 0
 
-    def check_format(transient=False):
+    def check_format():
         root = settings.ledger
-        if not sqlite_identity(root, transient_manifest=transient):
+        if not sqlite_identity(root):
             raise ValueError("The ledger format changed. Restart the dashboard server.")
 
     @app.middleware("http")
@@ -1215,11 +1215,10 @@ def create_app(
             or endpoint.startswith("/api/data/")
         ):
             return await call_next(request)
-        match_route = request.method == "GET" and endpoint == "/api/rules/match"
         rules_route = request.method == "GET" and endpoint == "/api/rules"
         at = rules_clock() if rules_route else None
         try:
-            check_format(match_route)
+            check_format()
             failed = at is not None and warm_failed(rules_cache, at.date().isoformat())
         except (ValueError, OSError) as exc:
             if endpoint == "/api/add/interpret" and isinstance(

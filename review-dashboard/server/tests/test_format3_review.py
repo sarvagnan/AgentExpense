@@ -138,7 +138,7 @@ class Format3ReviewTests(WriterFixture):
         )
 
     def test_who_made_an_imported_change_is_recorded_without_its_diff(self):
-        from format3_review import parent_diff, revision_info
+        from format3_store import connect
         from review_decisions import WITHOUT_DIFF
 
         _, hand, _, _ = self.seed_review()
@@ -171,8 +171,9 @@ class Format3ReviewTests(WriterFixture):
             (change["actor"], change["note"], change["paths"]),
             ("user", WITHOUT_DIFF, []),
         )
-        self.assertEqual(revision_info(self.ledger, change["id"])["commit"], hand)
-        self.assertIsNone(parent_diff(self.ledger, change["id"], 0))
+        store = connect(self.ledger)
+        self.assertEqual(store.review_revision(change["id"])["commit"], hand)
+        self.assertIsNone(store.review_diff(change["id"], 0))
 
     def change_messages(self):
         tables = json.loads((self.view / "ledger-format3.json").read_bytes())["tables"]

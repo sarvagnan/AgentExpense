@@ -73,6 +73,14 @@ def amount(value, options):
     )
 
 
+def _parse_day(value, date_format):
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    return datetime.strptime(str(value).strip(), date_format).date().isoformat()
+
+
 def mapped_rows(table, account, *, sheet):
     options = (account.get("statement") or {}).get("options") or {}
     columns = options.get("columns")
@@ -121,18 +129,7 @@ def mapped_rows(table, account, *, sheet):
 
         raw_date = cell("date")
         try:
-            if isinstance(raw_date, datetime):
-                day = raw_date.date().isoformat()
-            elif isinstance(raw_date, date):
-                day = raw_date.isoformat()
-            else:
-                day = (
-                    datetime.strptime(
-                        str(raw_date).strip(), options.get("date_format", "%Y-%m-%d")
-                    )
-                    .date()
-                    .isoformat()
-                )
+            day = _parse_day(raw_date, options.get("date_format", "%Y-%m-%d"))
         except (TypeError, ValueError):
             raise ValueError(f"Invalid date at {sheet} row {source_row}") from None
         description = str(cell("description") or "").strip()
@@ -215,54 +212,36 @@ def mapped_rows(table, account, *, sheet):
     summary = options.get("summary", {})
     if not isinstance(summary, dict):
         raise ValueError("summary must be an object of exact decimal strings")
-    # Summary mapping is explicit operator configuration, not invented printed
-    # totals. Values may be numeric cell references {row, column} in this sheet.
-    values = {}
-    for key in ("openingBalance", "closingBalance", "debits", "credits"):
-        if key not in summary:
-            continue
-        value = summary[key]
-        if isinstance(value, dict):
-            r, c = (
-                integer(value.get("row"), "summary row"),
-                integer(value.get("column"), "summary column"),
-            )
-            try:
-                value = table[r - 1][c - 1]
-            except IndexError:
-                raise ValueError("Summary cell is outside the sheet") from None
-        values[key] = amount(value, options)
 
-    def source_cell(value):
+    def source_cell(value, label="source"):
         if not isinstance(value, dict):
             return value
         r, c = (
-            integer(value.get("row"), "source row"),
-            integer(value.get("column"), "source column"),
+            integer(value.get("row"), f"{label} row"),
+            integer(value.get("column"), f"{label} column"),
         )
         try:
             value = table[r - 1][c - 1]
         except IndexError:
-            raise ValueError("Source cell is outside the sheet") from None
-        if isinstance(value, str) and value.startswith("="):
+            raise ValueError(
+                f"{label.capitalize()} cell is outside the sheet"
+            ) from None
+        if label == "source" and isinstance(value, str) and value.startswith("="):
             raise ValueError("Formula cells cannot supply statement values")
         return value
 
+    # Summary values may be numeric cell references {row, column} in this sheet.
+    values = {
+        key: amount(source_cell(summary[key], "summary"), options)
+        for key in ("openingBalance", "closingBalance", "debits", "credits")
+        if key in summary
+    }
+
     def period_date(value):
         value = source_cell(value)
-        if isinstance(value, datetime):
-            return value.date().isoformat()
-        if isinstance(value, date):
-            return value.isoformat()
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value).strip()):
             return date.fromisoformat(str(value).strip()).isoformat()
-        return (
-            datetime.strptime(
-                str(value).strip(), options.get("date_format", "%Y-%m-%d")
-            )
-            .date()
-            .isoformat()
-        )
+        return _parse_day(value, options.get("date_format", "%Y-%m-%d"))
 
     period = options.get("period", {})
     currency = next(

@@ -92,10 +92,12 @@ class VersionTests(unittest.TestCase):
             [str(v) for v in releases.releases(tags, pre=True)],
             ["0.3.0-rc.2", "0.3.0-rc.1", "0.2.0", "0.1.0"],
         )
-        self.assertEqual([str(v) for v in releases.newer(tags, "0.1.0")], ["0.2.0"])
-        self.assertEqual(releases.newer(tags, "0.2.0"), [])
         self.assertEqual(
-            [str(v) for v in releases.newer(tags, "0.2.0", pre=True)],
+            [str(v) for v in releases.newer(tags, releases.Version("0.1.0"))], ["0.2.0"]
+        )
+        self.assertEqual(releases.newer(tags, releases.Version("0.2.0")), [])
+        self.assertEqual(
+            [str(v) for v in releases.newer(tags, releases.Version("0.2.0"), pre=True)],
             ["0.3.0-rc.2", "0.3.0-rc.1"],
         )
 
@@ -104,7 +106,9 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(releases.ls_remote_tags(output), ["v0.1.0", "v0.2.0"])
 
     def test_changelog_sections_between_versions(self):
-        sections = releases.changelog_sections(CHANGELOG, "0.1.0", "0.2.0")
+        sections = releases.changelog_sections(
+            CHANGELOG, releases.Version("0.1.0"), releases.Version("0.2.0")
+        )
         self.assertTrue(sections.startswith("## [0.2.0] - 2026-11-20"))
         self.assertIn("1. Run make update.", sections)
         self.assertIn("## [0.1.1] - 2026-11-10", sections)
@@ -116,9 +120,17 @@ class VersionTests(unittest.TestCase):
         ):
             self.assertNotIn(absent, sections)
         self.assertIn(
-            "0.3.0-rc.1", releases.changelog_sections(CHANGELOG, "0.2.0", "0.3.0-rc.1")
+            "0.3.0-rc.1",
+            releases.changelog_sections(
+                CHANGELOG, releases.Version("0.2.0"), releases.Version("0.3.0-rc.1")
+            ),
         )
-        self.assertEqual(releases.changelog_sections(CHANGELOG, "0.2.0", "0.2.0"), "")
+        self.assertEqual(
+            releases.changelog_sections(
+                CHANGELOG, releases.Version("0.2.0"), releases.Version("0.2.0")
+            ),
+            "",
+        )
 
     def test_release_notes_for_one_version(self):
         self.assertEqual(
@@ -138,9 +150,9 @@ class VersionTests(unittest.TestCase):
         self.assertIn(f"## [{version}]", text)
         previous = releases.Version(version)
         self.assertEqual(
-            releases.changelog_sections(text, "0.0.0", previous).count(
-                f"## [{version}]"
-            ),
+            releases.changelog_sections(
+                text, releases.Version("0.0.0"), previous
+            ).count(f"## [{version}]"),
             1,
         )
 

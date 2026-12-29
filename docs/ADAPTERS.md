@@ -133,8 +133,7 @@ OpenAI-compatible uses Chat Completions (`/chat/completions`), with function too
       "maxTurns": 12,
       "maxTools": 40,
       "maxTokens": 100000,
-      "maxOutputTokens": 8192,
-      "retries": 2
+      "maxOutputTokens": 8192
     }
   }
 }

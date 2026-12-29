@@ -449,10 +449,8 @@ class SettingsWrites(SetupCase):
                     ):
                         if fail:
                             with failure:
-                                price_job.update(settings.ledger, scheduled=True)
-                        return dict(
-                            changed=price_job.update(settings.ledger, scheduled=True)
-                        )
+                                price_job.update(settings.ledger)
+                        return dict(changed=price_job.update(settings.ledger))
 
                 observed = self.write(run, refusals=True if fail else None)
                 if fail:

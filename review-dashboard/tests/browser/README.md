@@ -176,7 +176,7 @@ records the actions; ordinary runs never prune images.
 
 The networked build container installs Node from `.node-version` through fnm
 1.39.0, uv 0.12.13, Python 3.14.7 with the server's locked dependencies, hledger
-2.0.2, jj 0.47.1, and Playwright 1.64.1 with Chromium's headless shell, Firefox,
+2.0.2 and Playwright 1.64.1 with Chromium's headless shell, Firefox,
 WebKit and their system dependencies. Distribution sources are Debian, the
 tools' official releases, Node's distribution, Playwright's distribution and the
 npm/PyPI registries required by the package locks. Application package lifecycle
@@ -190,7 +190,7 @@ package dependencies remain at stable absolute paths in the image.
 The image holds the pinned Rust toolchain, maturin and the locked crates. Each case
 builds the Rust core from its own source, offline, before its tests start (about a minute).
 
-The fnm, uv, jj and rustup downloads are checked before use against SHA-256 values
+The fnm, uv and rustup downloads are checked before use against SHA-256 values
 pinned beside the tool versions, as hledger already is. Pin/installer changes
 change the image hash; unchanged inputs still reuse the image.
 
@@ -263,9 +263,7 @@ visible without changing the frozen test result.
 `make test-browser-box` covers packaging/refusals, image hash, case parsing,
 two-worker scheduling, retries, detached sessions, caller/controller signals,
 stale ownership, capacity waits, explicit pruning, project scoping and safe
-cleanup. Fault-injecting local Incus doubles exercise dropped exec responses,
-transient list/pull errors, lost containers, deferred cleanup and repeated stop
-during launch or collection. Shell-only guest tests exercise detached output,
+cleanup. A local Incus double exercises detached controller signals and cleanup. Shell-only guest tests exercise detached output,
 idempotent launch, independent watchdog expiry and partial logs; no local
 browser runs. `make test` runs only the quick packaging, refusal, image-hash and
 parsing tests (`make test-browser-box-quick`); run `make test-browser-box`, which takes
@@ -390,10 +388,9 @@ The harness refuses any other package version. It never launches a desktop brows
 Each run copies application sources and each selected fixture to a unique
 `/tmp/agentexpense-5-browser-*` directory. Package links reuse installed Node
 dependencies, while Vite caches and builds stay in the private copy. The installed
-server virtual environment supplies Python dependencies. Each fixture becomes its
-own jj-colocated repository with an isolated jj configuration. Settings and account
-currency tests make real locked, verified commits only there. No source fixture or
-application repository is committed.
+server virtual environment supplies Python dependencies. Each fixture becomes a
+separate SQLite ledger. Settings and account currency tests make real locked,
+verified saves in that ledger.
 
 The fixture host `serve.py` wraps the real production app and FIFO worker. Its
 `/__test/*` controls exist only in that host: they configure the offline fake CLI,

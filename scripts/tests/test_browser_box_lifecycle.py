@@ -77,24 +77,12 @@ class LifecycleTests(unittest.TestCase):
         except FileNotFoundError:
             return None
 
-    def start_fake(
-        self,
-        name,
-        fake=None,
-        extra_environment=None,
-        config=None,
-        timeout=30,
-        cases=None,
-        reconnect_timeout=4,
-        infrastructure_retries=2,
-    ):
-        fake = fake or self.root / name
+    def start_fake(self, name):
+        fake = self.root / name
         fake.mkdir(exist_ok=True)
         binary = fake / "incus"
         binary.write_text("#!" + sys.executable + "\n" + FAKE_INCUS)
         binary.chmod(0o755)
-        if config is not None:
-            (fake / "faults.json").write_text(json.dumps(config))
         environment = {
             **os.environ,
             "BOX_FAKE_HOME": str(fake),
@@ -105,7 +93,6 @@ class LifecycleTests(unittest.TestCase):
             "PATH": str(fake) + os.pathsep + os.environ["PATH"],
             "PYTHONDONTWRITEBYTECODE": "1",
         }
-        environment.update(extra_environment or {})
         output = self.root / (name + "-output")
         launch = subprocess.run(
             [
@@ -113,16 +100,16 @@ class LifecycleTests(unittest.TestCase):
                 "-B",
                 str(box.TOOLS / "browser_box.py"),
                 "--jobs",
-                "2" if cases else "1",
+                "1",
                 "--output",
                 str(output),
                 "--timeout",
-                str(timeout),
+                "30",
                 "--reconnect-timeout",
-                str(reconnect_timeout),
+                "4",
                 "--infrastructure-retries",
-                str(infrastructure_retries),
-                *(cases or ["asha:chromium:light:1440"]),
+                "2",
+                "asha:chromium:light:1440",
             ],
             env=environment,
             text=True,

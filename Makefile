@@ -1,4 +1,4 @@
-.PHONY: scan test-scanner test test-ledger test-server agent-check agent-login service check dashboard verify verify-data format commit
+.PHONY: scan test-scanner test test-ledger test-server agent-check agent-login service dashboard verify verify-data format commit
 export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Only development uses Node: these targets test, lint or build the page's source, and get
@@ -148,10 +148,10 @@ test-migrations-inside:
 
 # Saves validate data only; development verify and dashboard also test the code.
 # The JSON strict check (in check_store.py) is the gate. hledger is the optional second
-# check: run here at once, unless EXPENSES_HLEDGER_CHECK=background; the server checks
+# check: run here at once. The server checks
 # each save in the background.
 # A ledger runs the store's validation, then both checks on a leased export of it.
-check:
+verify-data:
 	@$(LEDGER_PYTHON) scripts/ledger/second_check.py verify --root "$(LEDGER_DIR)" --hledger "$(HLEDGER)"
 
 format:
@@ -198,8 +198,6 @@ check-workflows:
 # Update to the latest release tag; ARGS="--yes" skips the prompt. See docs/RELEASING.md.
 update:
 	@HLEDGER="$(HLEDGER)" python3 scripts/update.py $(ARGS)
-
-verify-data: check
 
 verify: test-ledger verify-data
 
@@ -294,7 +292,7 @@ test-ledger:
 	@scripts/test-run.sh $(MAKE) --no-print-directory test-ledger-inside
 test-migrations:
 	@scripts/test-run.sh $(MAKE) --no-print-directory test-migrations-inside
-# Releases v0.1.0 to v0.2.0 between disposable clones of a local bare repository.
+# Exercise migrations and rollback between disposable local releases.
 test-update:
 	@scripts/test-run.sh $(MAKE) --no-print-directory test-update-inside
 test-update-inside:

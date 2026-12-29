@@ -35,7 +35,8 @@ from agent import now
 from settings import APPLICATION
 
 sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
-import second_check  # noqa: E402
+import second_check
+from format3_store import revision  # noqa: E402
 
 LOG = logging.getLogger(__name__)
 SCRIPT = APPLICATION / "scripts/ledger/second_check.py"
@@ -143,7 +144,7 @@ class LedgerCheck:
         with self.condition:
             if self.running:
                 return
-        commit = second_check.committed(self.root)
+        commit = revision(self.root)
         if commit and commit != self.read().get("commit"):
             self.request("new commit")
 
@@ -243,7 +244,7 @@ class LedgerCheck:
             self.write(record)
 
     def check_once(self):
-        commit = second_check.committed(self.root)
+        commit = revision(self.root)
         if not commit:
             return
         with self.condition:

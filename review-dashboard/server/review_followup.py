@@ -12,8 +12,7 @@ import time
 import agent_timeouts
 import audit
 from adapters.base import AdapterError, review_json
-from check_store import review_file_digest
-from format3_store import RevisionMoved
+from format3_store import Compatibility, RevisionMoved
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError, best_match
 from review_write import save_format3
@@ -259,13 +258,15 @@ def owner_message_format3(
                     files.append(
                         (source, dict(name=file["name"], size=source.stat().st_size))
                     )
-                    files[-1][1]["digest"] = review_file_digest(source)
+                    files[-1][1]["digest"] = Compatibility.file_sha256(source)
                 draft["reserved_op"] = operation
                 drafts.put(draft)
         try:
 
             def unchanged():
-                if any(review_file_digest(p) != meta["digest"] for p, meta in files):
+                if any(
+                    Compatibility.file_sha256(p) != meta["digest"] for p, meta in files
+                ):
                     raise ValueError("Uploaded evidence changed; choose it again")
 
             staged = session.leases.enter_context(

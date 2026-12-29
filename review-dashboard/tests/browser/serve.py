@@ -2559,9 +2559,7 @@ def ledger_check_control(body: dict):
         "dates",
         "parse",
     )
-    failing_commit = (
-        second_check.committed(settings.ledger) if body.get("once") else None
-    )
+    failing_commit = revision(settings.ledger) if body.get("once") else None
     hold = threading.Event() if body.get("hold") else None
     ledger_check_state.update(mode=mode, release=hold)
     target = body.get("entry")

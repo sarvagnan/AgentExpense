@@ -7,7 +7,7 @@ import secrets
 from shutil import rmtree
 
 from audit import event, stamp
-from audit_changes import _document_versions, entry_changes, rule_changes
+from audit_changes import entry_changes, item_versions, rule_changes
 from data_refresh import get
 from ledger_writer import LedgerWriter, revision
 
@@ -29,14 +29,11 @@ def save_fixture(settings, get_changes, result, description, *, files=None, even
                 if before.get(rel := path.relative_to(root).as_posix()) != value
             }
             time = stamp()
-            entries, rules, paths = _document_versions(
-                (
-                    rel,
-                    json.dumps(before[rel]) if rel in before else None,
-                    json.dumps(value),
-                )
-                for rel, value in documents.items()
-            )
+            entries, rules = item_versions(before, documents)
+            paths = [
+                dict(path=rel, status="modified" if rel in before else "added")
+                for rel in documents
+            ]
             evidence = []
             for index, (path, content) in enumerate(files.items()):
                 rel = path.relative_to(root).as_posix()

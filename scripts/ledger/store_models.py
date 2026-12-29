@@ -145,14 +145,8 @@ def _moment(text: str) -> str:
     return text
 
 
-def _unique(values: list) -> list:
-    if len(values) < 2:
-        return values
-    if all(type(value) is str for value in values):
-        if len(set(values)) != len(values):
-            raise ValueError("items must be unique")
-        return values
-    if len({json.dumps(value, sort_keys=True) for value in values}) != len(values):
+def _unique(values: list[str]) -> list[str]:
+    if len(set(values)) != len(values):
         raise ValueError("items must be unique")
     return values
 
@@ -317,6 +311,26 @@ class Posting(Strict):
 _ZERO = Decimal(0)
 
 
+def _posting_cost(posting):
+    if isinstance(posting, dict):
+        cost = posting.get("cost")
+        return (
+            posting["amount"],
+            posting["commodity"],
+            (
+                (cost["amount"], cost["commodity"], cost["per"])
+                if cost is not None
+                else None
+            ),
+        )
+    cost = posting.cost
+    return (
+        posting.amount,
+        posting.commodity,
+        ((cost.amount, cost.commodity, cost.per) if cost is not None else None),
+    )
+
+
 def balance(postings: list) -> dict[str, Decimal]:
     """Each commodity's exact sum, with a costed posting counted in its cost commodity.
 
@@ -330,36 +344,17 @@ def balance(postings: list) -> dict[str, Decimal]:
     with localcontext() as context:
         context.prec = 200  # exact for any amount the store can hold
         for posting in postings:
-            if isinstance(posting, dict):
-                amount = Decimal(posting["amount"])
-                cost = posting.get("cost")
-                if cost is None:
-                    commodity = posting["commodity"]
-                    totals[commodity] = totals.get(commodity, _ZERO) + amount
-                    continue
-                price = Decimal(cost["amount"])
-                commodity = cost["commodity"]
-                delta = (
+            amount_text, commodity, cost = _posting_cost(posting)
+            amount = Decimal(amount_text)
+            if cost is not None:
+                price_text, commodity, per = cost
+                price = Decimal(price_text)
+                amount = (
                     (-price if amount < 0 else price)
-                    if cost["per"] == "total"
+                    if per == "total"
                     else price * amount
                 )
-                totals[commodity] = totals.get(commodity, _ZERO) + delta
-            else:
-                amount = Decimal(posting.amount)
-                cost = posting.cost
-                if cost is None:
-                    commodity = posting.commodity
-                    totals[commodity] = totals.get(commodity, _ZERO) + amount
-                    continue
-                price = Decimal(cost.amount)
-                commodity = cost.commodity
-                delta = (
-                    (-price if amount < 0 else price)
-                    if cost.per == "total"
-                    else price * amount
-                )
-                totals[commodity] = totals.get(commodity, _ZERO) + delta
+            totals[commodity] = totals.get(commodity, _ZERO) + amount
     return {commodity: total for commodity, total in totals.items() if total != 0}
 
 
@@ -371,16 +366,10 @@ def unbalanced(postings: list) -> str | None:
         return None
     commodities: set[str] = set()
     for posting in postings:
-        if isinstance(posting, dict):
-            commodities.add(posting["commodity"])
-            cost = posting.get("cost")
-            if cost:
-                commodities.add(cost["commodity"])
-        else:
-            commodities.add(posting.commodity)
-            cost = posting.cost
-            if cost is not None:
-                commodities.add(cost.commodity)
+        _, commodity, cost = _posting_cost(posting)
+        commodities.add(commodity)
+        if cost is not None:
+            commodities.add(cost[1])
     text = "the postings do not balance exactly in " + ", ".join(sorted(residue))
     if len(commodities) > 1:
         text += (
@@ -1348,7 +1337,8 @@ class LedgerModels:
 
 
 @cache
-def _compose(extensions: tuple[LedgerExtension, ...]) -> LedgerModels:
+def models_for(extensions: tuple[LedgerExtension, ...] = ()) -> LedgerModels:
+    """The composed models for a ledger’s extensions (cached per definition set)."""
     if not extensions:
         return LedgerModels(
             (), Entry, ExpenseYear, Trash, answer_model(()), form_model(())
@@ -1381,11 +1371,6 @@ def _compose(extensions: tuple[LedgerExtension, ...]) -> LedgerModels:
     return LedgerModels(
         extensions, entry, year, trash, answer_model(extensions), form_model(extensions)
     )
-
-
-def models_for(extensions: tuple[LedgerExtension, ...] = ()) -> LedgerModels:
-    """The composed models for a ledger's extensions (cached per definition set)."""
-    return _compose(tuple(extensions))
 
 
 # The agent's answer, derived from the entry model ---------------------------------------

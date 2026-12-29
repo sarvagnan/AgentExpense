@@ -1,5 +1,4 @@
 import path from "node:path";
-import os from "node:os";
 import {
   existsSync,
   readFileSync,
@@ -10,20 +9,14 @@ import {
   rmSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { applicationRoot, ledgerRoot } from "./project-paths.mjs";
+import { applicationRoot, expandHome, ledgerRoot } from "./project-paths.mjs";
 
 export function dashboardDataRoot() {
   const configured = process.env.DASHBOARD_DATA_DIR;
-  const expanded =
-    configured === "~"
-      ? os.homedir()
-      : configured?.startsWith("~/")
-        ? path.join(os.homedir(), configured.slice(2))
-        : configured;
   return configured
     ? path.resolve(
         process.env.npm_lifecycle_event ? process.env.INIT_CWD || process.cwd() : process.cwd(),
-        expanded,
+        expandHome(configured),
       )
     : path.join(applicationRoot, "review-dashboard");
 }

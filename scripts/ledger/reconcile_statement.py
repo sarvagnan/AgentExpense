@@ -349,7 +349,7 @@ DATE_MARGIN = 3
 GROUP_LIMIT = 6
 
 
-def date_matches(groups, row_dates, *, conversions=True, tied=None):
+def date_matches(groups, row_dates, *, tied=None):
     """Rows whose entry the dates make clear, keyed like ``groups`` (row key → candidates;
     ``row_dates`` gives each row key's printed date).
 
@@ -358,23 +358,18 @@ def date_matches(groups, row_dates, *, conversions=True, tied=None):
     least three days farther away. Then, among the rows and entries still open, a
     group linked only by candidates within two days, with as many rows as entries,
     pairs up when nothing outside the group is as close (the pairing with the smallest total day difference,
-    date order breaking a tie). A foreign-amount candidate takes part only with
-    ``conversions``. Everything else stays a question. When supplied, ``tied`` records
+    date order breaking a tie). Everything else stays a question. When supplied, ``tied`` records
     rows whose selected entry differed across equally cheap pairings.
     """
-    edges = {
-        key: [c for c in candidates if conversions or "conversion" not in c]
-        for key, candidates in groups.items()
-    }
     chosen, taken = {}, set()
 
     def open_candidates(key):
-        return [c for c in edges[key] if c["entryId"] not in taken]
+        return [c for c in groups[key] if c["entryId"] not in taken]
 
     def rivals(entry, besides):
         return [
             c["dayDistance"]
-            for key in edges
+            for key in groups
             if key not in chosen and key not in besides
             for c in open_candidates(key)
             if c["entryId"] == entry
@@ -383,7 +378,7 @@ def date_matches(groups, row_dates, *, conversions=True, tied=None):
     changed = True
     while changed:
         changed = False
-        for key in sorted(edges):
+        for key in sorted(groups):
             if key in chosen or not (candidates := open_candidates(key)):
                 continue
             best, distance = candidates[0], candidates[0]["dayDistance"]
@@ -408,7 +403,7 @@ def date_matches(groups, row_dates, *, conversions=True, tied=None):
             key: [
                 c for c in open_candidates(key) if c["dayDistance"] <= AUTO_MATCH_DAYS
             ]
-            for key in edges
+            for key in groups
             if key not in chosen
         }
         seen = set()
@@ -592,10 +587,6 @@ def reconcile(
                 "Read-only proposals; file checks and closing-balance verification run in the statement import pipeline."
             ],
         )
-    date.fromisoformat(start)
-    date.fromisoformat(end)
-    if start > end:
-        raise ValueError("Statement start is after end")
     if total_due is not None and not DECIMAL.fullmatch(total_due):
         raise ValueError("Total due must be a nonnegative decimal string")
     actuals = entries(documents)

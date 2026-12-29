@@ -7,18 +7,6 @@ inputs:
   install-python:
     description: Install uv and sync the server dependencies from uv.lock
     default: "true"
-  hledger-version:
-    description: Exact hledger version, the one development uses (Ubuntu's package is older and words errors differently)
-    default: "2.0.2"
-  hledger-sha256:
-    description: SHA-256 of that version's hledger-linux-x64.tar.gz, from its GitHub release
-    default: "86760358210eee46e083fcd195d55ddbeea050cc3a351da84f27fa2b1abedb30" # pragma: allowlist secret (public release digest)
-  jj-version:
-    description: Exact Jujutsu version
-    default: "0.47.1"
-  jj-sha256:
-    description: SHA-256 of that version's x86_64-unknown-linux-musl archive, from its GitHub release
-    default: "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7" # pragma: allowlist secret (public release digest)
 runs:
   using: composite
   steps:
@@ -29,13 +17,14 @@ runs:
       if: inputs.install-python == 'true'
       with:
         version: ${{ inputs.uv-version }}
+    # CI uses development's hledger version for consistent checks and diagnostics.
     - name: Install hledger and jj
       shell: bash
       env:
-        HLEDGER_VERSION: ${{ inputs.hledger-version }}
-        HLEDGER_SHA256: ${{ inputs.hledger-sha256 }}
-        JJ_VERSION: ${{ inputs.jj-version }}
-        JJ_SHA256: ${{ inputs.jj-sha256 }}
+        HLEDGER_VERSION: "2.0.2"
+        HLEDGER_SHA256: "86760358210eee46e083fcd195d55ddbeea050cc3a351da84f27fa2b1abedb30" # pragma: allowlist secret (public release digest)
+        JJ_VERSION: "0.47.1"
+        JJ_SHA256: "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7" # pragma: allowlist secret (public release digest)
       run: |
         mkdir -p "$RUNNER_TEMP/hledger"
         hledger_archive="$RUNNER_TEMP/hledger-${HLEDGER_VERSION}.tar.gz"

@@ -749,7 +749,6 @@
     "scripts/tests/test_test_run.py:missing-union-attribute:9c174b738ed37b8ffd1ccb0f": 1,
     "scripts/tests/test_test_run.py:missing-union-attribute:a59c98c443679928ab9fb8f5": 1,
     "scripts/tests/test_test_run.py:unsupported-operator:fa1796f87ca6cf5088d36f85": 1,
-    "scripts/update.py:not-subscriptable:c88d0d454f84e884c5ad0a6a": 1,
     "tools/browser-box/browser_box.py:invalid-argument-type:24c7686fc59cfbee6b22e076": 1,
     "tools/browser-box/browser_box.py:invalid-argument-type:4d8e5750c06c7e383fc1bce5": 1,
     "tools/browser-box/browser_box.py:invalid-argument-type:58a37cd406c02db9dcc6c3f9": 1,

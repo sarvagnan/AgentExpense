@@ -83,11 +83,9 @@ one), `--pre` includes pre-releases, `--remote NAME` reads tags from another rem
    needs no Node and installs no npm packages;
 7. runs the release's `make doctor`, then `make upgrade-ledger` for the selected ledger, which
    brings its database to the release's schema;
-8. runs `make update-checks` to check version agreement (`make check-version`)
-   and the page's version stamp against `VERSION`.
-   With a ledger, it first runs `make verify-data` (journal generation, strict
-   checks and the optional hledger check) and generates dashboard data. Otherwise
-   it prints a warning and checks the page without ledger data.
+8. checks version agreement and the built page. With a ledger, it verifies a sealed
+   snapshot and builds dashboard data from that snapshot. Without a ledger, it runs
+   `make update-checks`, which checks the page without generating ledger data.
 9. restarts the server when `local.json` names a service, and waits until it stays up
    and answers on the `EXPENSES_PORT` that its definition sets:
 
@@ -239,14 +237,13 @@ The six GitHub Actions workflows live under `.github/workflows/`.
 action is pinned to a full commit SHA (the release it came from is noted beside it), that
 every job has a time limit, and the trigger split below.
 Downloaded tools are checked too: gitleaks against its release checksums, and jj and
-hledger against the `jj-sha256` and `hledger-sha256` inputs of `.github/actions/setup`.
+hledger against the `JJ_SHA256` and `HLEDGER_SHA256` pins in `.github/actions/setup`.
 CI uses the hledger version development uses, not Ubuntu's older package. To move to a newer action or tool, look
 up the release's commit SHA or archive digest and change both together.
 
 - **CI** (`ci.yml`), on every pull request and every push to `main` or a `release-*`
   branch: the personal-data scan with an empty list made in the job (the real list stays
-  private), the scanner's own tests, a
-  pinned gitleaks secret scan, then for each fictional persona `make doctor`,
+  private), a pinned gitleaks secret scan, then for each fictional persona `make doctor`,
   `make dashboard`, the server tests, the dashboard tests and `make test-scanner`.
   The Asha job also runs `make lint` once for the checkout.
   These install no browser, so the browser cleanup probe in `make test-scanner` is

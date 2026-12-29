@@ -1,7 +1,6 @@
 import { useProjectNode } from "../../../scripts/node-toolchain.mjs";
 useProjectNode();
-import { ensureTestRoot } from "../../../scripts/test-run.mjs";
-ensureTestRoot();
+import "../../../scripts/test-run.mjs";
 console.log(`Browser Node ${process.version}`);
 // All browsers are headless; all writable runtime state and artifacts stay under /tmp.
 import assert from "node:assert/strict";

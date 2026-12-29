@@ -104,10 +104,8 @@ class Format3ToolsTests(Fixture):
             for path in (self.view / "data/additions").glob("*.jsonl")
         )
 
-    def run_prices(self, **options):
-        return price_job.update(
-            self.ledger, date(2026, 10, 1), date(2026, 10, 3), **options
-        )
+    def run_prices(self):
+        return price_job.update(self.ledger, date(2026, 10, 1), date(2026, 10, 3))
 
     def test_the_price_job_saves_through_the_seam_replays_after_a_stop_and_publishes(
         self,
@@ -137,14 +135,22 @@ class Format3ToolsTests(Fixture):
                 ),
                 self.assertRaises(KeyboardInterrupt),
             ):
-                self.run_prices(scheduled=True)
+                self.run_prices()
             saved = self.head()
             self.assertNotEqual(saved, before)
             self.assertEqual(self.last_change(), "Add fund prices through 2026-10-02")
             output = io.StringIO()
-            with redirect_stdout(output):
+            with (
+                redirect_stdout(output),
+                patch.object(price_job, "ledger_root", return_value=self.ledger),
+                patch.object(
+                    sys,
+                    "argv",
+                    ["fetch_fund_navs", "--from", "2026-10-01", "--to", "2026-10-03"],
+                ),
+            ):
                 # The rerun finds the receipt: no new prices.
-                self.assertFalse(self.run_prices(scheduled=True))
+                self.assertEqual(price_job.main(), 0)
             self.assertNotIn("committed them", output.getvalue())
             self.assertEqual(self.head(), saved)  # A replay, not a second change.
             refresh.tick()  # The server's maintenance tick publishes.
@@ -329,9 +335,8 @@ class Format3ToolsTests(Fixture):
 
     def test_restored_evidence_keeps_its_original_revision(self):
         from format3_snapshot import publish_snapshot, install_snapshot
-        from format3_store import revision
+        from format3_store import connect, revision
         from review_lookup import validate_evidence
-        from format3_review import source
         from uuid import uuid4
 
         path = "Bills/proof.md"
@@ -344,7 +349,9 @@ class Format3ToolsTests(Fixture):
         install_snapshot(snapshot, restored)
         current = revision(restored)
         self.assertNotEqual(prior, current)
-        self.assertEqual(source(restored, prior, path), b"Fictional payment")
+        self.assertEqual(
+            connect(restored).review_source(prior, path), b"Fictional payment"
+        )
         validate_evidence(restored, current, [dict(path=path, revision=prior)])
         for invalid in (
             str(uuid4()) + prior[36:],

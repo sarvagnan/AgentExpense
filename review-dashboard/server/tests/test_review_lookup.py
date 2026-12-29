@@ -77,10 +77,10 @@ class ReviewLookupTests(Fixture):
         info = dict(commit="b" * 40, parents=["a" * 40, "c" * 40])
         with (
             patch("review_lookup.recorded_revision", return_value=info),
-            patch(
-                "review_lookup.archive.parent_diff", return_value="x" * (PAGE * 3)
-            ) as diff,
+            patch("review_lookup.archive.connect") as connect,
         ):
+            diff = connect.return_value.review_diff
+            diff.return_value = "x" * (PAGE * 3)
             page = lookup.revision(line)
             self.assertTrue(page["next"])
             self.assertGreater(len(page["data"]), PAGE // 2)
@@ -103,9 +103,10 @@ class ReviewLookupTests(Fixture):
             )
             record = json.loads(lookup.audit_line(line)["data"])["record"]
             self.assertEqual(record["entries"], lookup.lines[line]["entries"])
-            diff.assert_called_once_with(self.ledger, line, 0)
+            connect.assert_called_once_with(self.ledger)
+            diff.assert_called_once_with(line, 0)
             lookup.revision(line, 1)
-            diff.assert_called_with(self.ledger, line, 1)
+            diff.assert_called_with(line, 1)
 
     def test_review_lookup_pages_and_budget(self):
         from audit import records

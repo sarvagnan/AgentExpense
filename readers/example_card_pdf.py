@@ -1,4 +1,4 @@
-"""Adapter for the documented fictional card layout; parsing remains unchanged."""
+"""Adapter for the documented fictional card layout."""
 
 from statement_pdf import extract_text, recognised, parse_text
 import pypdfium2 as pdfium

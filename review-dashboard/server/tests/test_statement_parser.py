@@ -27,6 +27,12 @@ class FictionalParser(unittest.TestCase):
         self.assertIsNone(result["rows"][1]["foreignAmount"])
         self.assertTrue(all(c["ok"] for c in checks(result)))
 
+    def test_standalone_checks_reject_a_row_after_the_period(self):
+        result = parse_text(TEXT)
+        result["rows"][0]["date"] = "2026-02-01"
+        with self.assertRaisesRegex(ValueError, "after the statement period ends"):
+            checks(result)
+
     def test_mismatched_printed_totals(self):
         for old, new in [
             ("Purchases: 120.00", "Purchases: 121.00"),

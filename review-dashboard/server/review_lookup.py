@@ -235,7 +235,7 @@ def validate_evidence(root, revision, sources):
         evidence_path(source["path"])
         historical = source.get("revision", revision)
         if historical and re.fullmatch(SQLITE_REVISION, historical):
-            # A native token sees the evidence live at its change, retired or not (archive.source).
+            # A native token sees the evidence live at its change, retired or not (review_source).
             if historical[37:] > revision[37:]:
                 raise ValueError("invalid_evidence_revision")
             if historical[:36] != revision[:36] and historical not in ancestors:
@@ -247,7 +247,7 @@ def validate_evidence(root, revision, sources):
                 ancestors.add(historical)
         elif historical and historical != revision:
             if revisions is None:
-                revisions = set(archive.revisions(root))
+                revisions = set(archive.connect(root).legacy_revisions())
             if historical not in revisions:
                 raise ValueError("invalid_evidence_revision")
 
@@ -1212,7 +1212,7 @@ class ReviewLookup:
             if len(patch.encode()) > HISTORY_BYTES:
                 return {"status": "history_limit"}
         else:
-            patch = archive.parent_diff(self.root, line_id, parent_index)
+            patch = archive.connect(self.root).review_diff(line_id, parent_index)
             if patch is None:
                 return {"status": "revision_unavailable"}
         details = dict(info, diff=patch)
@@ -1240,7 +1240,7 @@ class ReviewLookup:
         revision = revision or self.grant.revision
         if not re.fullmatch(f"{COMMIT}|{SQLITE_REVISION}", revision):
             raise ValueError("invalid_revision")
-        data = archive.source(self.root, revision, path)
+        data = archive.connect(self.root).review_source(revision, path)
         return data if data is not None and len(data) <= SOURCE else None
 
     def statement_export(self, path):
@@ -1556,7 +1556,7 @@ class ReviewLookup:
 
 
 def recorded_revision(root, pinned, line):
-    legacy = archive.revision_info(root, line["id"])
+    legacy = archive.connect(root).review_revision(line["id"])
     if legacy or not re.fullmatch(SQLITE_REVISION, pinned):
         return legacy
     return archive.native_revision(root, pinned, line)

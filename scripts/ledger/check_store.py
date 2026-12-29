@@ -4,10 +4,8 @@ check (strict_check.py: what hledger's strict check finds, forecasts included).
 """
 
 from collections import defaultdict
-from hashlib import file_digest
 import os
 from pathlib import Path
-import re
 import shlex
 from decimal import Decimal
 
@@ -21,33 +19,9 @@ from store import (
     is_expense_year,
 )
 from audit import records, missing_entries
+from format3_store import Compatibility
+from step_timings import timed
 from ledger_manifest import has_extension, read_manifest, module_settings, price_source
-
-_PRICE_SIMPLE_QUOTED = re.compile(
-    r'^\s*(P)\s+([^\s"]+)\s+(?:"([^"]+)"|([^\s"]+))\s+([^\s"]+)\s+(?:"([^"]+)"|([^\s"]+))\s*$'
-)
-
-
-def _split_price_line(line: str) -> list[str]:
-    if (
-        "'" not in line
-        and "\\" not in line
-        and "\x0b" not in line
-        and "\x0c" not in line
-        and line.isascii()
-    ):
-        if '"' not in line:
-            return line.split()
-        match = _PRICE_SIMPLE_QUOTED.match(line)
-        if match is not None:
-            return [
-                match.group(1),
-                match.group(2),
-                match.group(3) or match.group(4),
-                match.group(5),
-                match.group(6) or match.group(7),
-            ]
-    return shlex.split(line)
 
 
 def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
@@ -254,10 +228,8 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
 def check_price_coverage(documents: dict, root: Path = ROOT) -> None:
     """Unit holdings opened at a different-currency cost need an initial NAV.
 
-    This replaces the builder's initial fund-price coverage check without a
-    hard-coded fund list. Manual prices are checked even without a fetch source;
-    only configured sources require initial coverage. hledger also checks syntax
-    and declarations during verification.
+    Manual prices are checked even without a fetch source. Only configured
+    sources require initial coverage.
     """
     manifest = read_manifest(root)
     if module_settings(manifest)["investments"] is False:
@@ -284,7 +256,7 @@ def check_price_coverage(documents: dict, root: Path = ROOT) -> None:
         price_file.read_text(encoding="utf-8") if price_file.exists() else ""
     ).splitlines():
         if line and not line.startswith(";"):
-            parts = _split_price_line(line)
+            parts = shlex.split(line)
             if len(parts) < 5 or parts[0] != "P":
                 raise ValueError(f"Unrecognized price directive: {line!r}")
             prices.setdefault(parts[2], []).append(parts[1])
@@ -297,41 +269,26 @@ def check_price_coverage(documents: dict, root: Path = ROOT) -> None:
             )
 
 
-def check(root: Path = ROOT) -> None:
-    from step_timings import timed
-
-    with timed("store_check"):
-        _check(root)
-
-
-def review_file_digest(path):
-    with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
+def _safe_evidence_file(root, target):
+    return target.is_file() and not any(
+        p.is_symlink() for p in [target, *target.parents] if p.is_relative_to(root)
+    )
 
 
 def check_review_file(root, file):
     target = root / file["path"]
-    if not target.is_file() or any(
-        p.is_symlink() for p in [target, *target.parents] if p.is_relative_to(root)
-    ):
+    if not _safe_evidence_file(root, target):
         raise ValueError("Missing or unsafe weekly review evidence")
     if target.stat().st_size != file["size"] or (
-        review_file_digest(target) != file["digest"]
+        Compatibility.file_sha256(target) != file["digest"]
     ):
         raise ValueError("Missing or changed weekly review evidence")
 
 
-def _check(
-    root: Path,
-    *,
-    loaded=None,
-    emit=print,
-) -> None:
-    print = emit
-    from step_timings import timed
-
+@timed("store_check")
+def check(root: Path = ROOT) -> None:
     with timed("schema"):
-        documents, parsed = loaded if loaded is not None else load_parsed(root)
+        documents, parsed = load_parsed(root)
     if has_extension(read_manifest(root), "fuel"):
         fuel = read_json(root / "data/fuel-log.json")
         if not isinstance(fuel, dict) or not isinstance(fuel.get("entries"), list):
@@ -377,20 +334,12 @@ def _check(
             for item in document:
                 for file in item["kept"]:
                     target = root / file["path"]
-                    if not target.is_file() or any(
-                        parent.is_symlink()
-                        for parent in [target, *target.parents]
-                        if parent.is_relative_to(root)
-                    ):
+                    if not _safe_evidence_file(root, target):
                         raise ValueError("Missing or unsafe shared Trash evidence")
                     evidence.add(file["path"])
                 for file in item["files"]:
                     target = root / file["stored"]
-                    if not target.is_file() or any(
-                        parent.is_symlink()
-                        for parent in [target, *target.parents]
-                        if parent.is_relative_to(root)
-                    ):
+                    if not _safe_evidence_file(root, target):
                         raise ValueError("Missing or unsafe Trash file")
             continue
         is_statements = path.name == "card-statements.json"

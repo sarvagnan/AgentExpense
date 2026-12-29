@@ -34,7 +34,7 @@ from store import commodity_symbol, read_json, write_text, load
 from ledger_lock import ledger_lock
 from ledger_manifest import old_ledger_path, module_settings, price_source
 from settings import profile_ids, profile_selection, profile_allowed, profile_display
-from prices.fetch_fund_navs import parse_directives, publish_download
+from prices.fetch_fund_navs import parse_directives, merge
 
 MANIFEST = "ledger.json"
 GENERIC = {"generic-csv", "generic-sheet"}
@@ -650,10 +650,11 @@ def save_price(settings, b):
         previous, fetched, old = price_input(current.ledger, b)
     if old != b["previous"]:
         raise ValueError("This price changed. Preview it again.")
-    if old != b["amount"] and not publish_download(
+    if old != b["amount"] and not merge(
         root,
-        ("manual", previous, fetched),
-        scheduled=True,
+        "manual",
+        previous,
+        fetched,
         manual=True,
         post_commit=after_commit(settings),
     ):

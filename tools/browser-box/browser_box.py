@@ -33,6 +33,7 @@ from browser_box_lifecycle import (
     owner_status,
     spawn_controller,
 )
+from browser_box_lifecycle import atomic_json as json_write
 import client_watch
 
 MAX_JOBS = 2
@@ -57,14 +58,12 @@ PINS = {
     "uv": "0.14.0",
     "python": "3.15.3",
     "hledger": "2.0.2",
-    "jj": "0.47.1",
     "playwright": "1.64.1",
     "rustup": "1.29.4",
     "maturin": "1.16.0",
     "fnm_sha256": "7807664f39d39fc518da1c35ba0181e4b3267603c4b1dedeb4b5fc6ae440a224",  # pragma: allowlist secret (public release checksum)
     "uv_sha256": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",  # pragma: allowlist secret (public release checksum)
     "rustup_sha256": "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",  # pragma: allowlist secret (public release checksum)
-    "jj_sha256": "d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7",  # pragma: allowlist secret (public release checksum)
 }
 LOCKS = (
     ".node-version",
@@ -259,16 +258,6 @@ def parse_case(value):
     return Case(*parts[:3], int(parts[3]))
 
 
-def jobs_value(value):
-    try:
-        jobs = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("jobs must be 1 or 2") from None
-    if not 1 <= jobs <= MAX_JOBS:
-        raise argparse.ArgumentTypeError("jobs must be 1 or 2 (project maximum)")
-    return jobs
-
-
 def check_path(name, *, tracked=False):
     path = PurePosixPath(name)
     parts = path.parts
@@ -336,7 +325,6 @@ def check_path(name, *, tracked=False):
             or path.name.lower() == "ledger.json"
             or path.suffix.lower() in (".ledger", ".journal", ".prices")
             or "data/expenses/" in name
-            or ("/" + name).endswith("/data/accounts.json")
         )
     ):
         raise BoxError(f"Refusing a ledger outside fixtures/ledgers/: {name!r}")
@@ -485,12 +473,6 @@ def snapshot_build_inputs(bundle, destination):
     return destination
 
 
-def json_write(path, value):
-    temporary = path.with_suffix(path.suffix + ".next")
-    temporary.write_text(json.dumps(value, indent=2) + "\n")
-    temporary.replace(path)
-
-
 class Incus:
     def __init__(self, remote, project):
         for label, value in (("remote", remote), ("project", project)):
@@ -499,7 +481,7 @@ class Incus:
         self.remote, self.project = remote, project
         self.owner = uuid.uuid4().hex
         self.controller = owner_record(self.owner)
-        self.state = None
+        self.state: ControllerState
         self.context = threading.local()
         self.reconnect_timeout = 120
         self.pending_cleanup = set()
@@ -570,7 +552,6 @@ class Incus:
                 # retry connects, a healthy transfer can outlast that window.
                 result = self._call_once(
                     *args,
-                    check=False,
                     log=log,
                     timeout=remaining,
                     allow_cancel=allow_cancel,
@@ -648,7 +629,6 @@ class Incus:
     def _call_once(
         self,
         *args,
-        check=True,
         log=None,
         timeout=120,
         allow_cancel=True,
@@ -763,11 +743,6 @@ class Incus:
             if output:
                 output.close()
             retain_pull()
-        if check and result.returncode:
-            raise BoxError(
-                f"Incus command exited {result.returncode}: {shlex.join(command)}\n"
-                + (f"See {log}" if log else result.stderr)
-            )
         return result
 
     def ensure_project(self):
@@ -949,23 +924,19 @@ class Incus:
         instance = self.owned_instance(
             name, allow_cancel=False
         )  # list before every exact removal
-        if not instance:
-            with self.pending_lock:
-                self.pending_cleanup.discard(name)
-                self.deferred_cleanup.discard(name)
-            return
-        if instance["status"].lower() != "stopped":
-            self.call(
-                "stop", self.ref(name), "--force", allow_cancel=False, check=False
-            )
-        instance = self.owned_instance(name, allow_cancel=False)
         if instance:
-            # Ephemeral stop normally removes it; a failed start may leave it stopped.
-            self.call("delete", self.ref(name), allow_cancel=False, check=False)
-        if self.instances(name, allow_cancel=False):
-            raise BoxError(
-                f"Instance still exists after cleanup: {name} (ephemeral={ephemeral})"
-            )
+            if instance["status"].lower() != "stopped":
+                self.call(
+                    "stop", self.ref(name), "--force", allow_cancel=False, check=False
+                )
+            instance = self.owned_instance(name, allow_cancel=False)
+            if instance:
+                # Ephemeral stop normally removes it; a failed start may leave it stopped.
+                self.call("delete", self.ref(name), allow_cancel=False, check=False)
+            if self.instances(name, allow_cancel=False):
+                raise BoxError(
+                    f"Instance still exists after cleanup: {name} (ephemeral={ephemeral})"
+                )
         with self.pending_lock:
             self.pending_cleanup.discard(name)
             self.deferred_cleanup.discard(name)
@@ -978,8 +949,7 @@ class Incus:
             for name in names:
                 try:
                     self.cleanup(name, ephemeral=True)
-                    if self.state:
-                        self.state.instance(name)
+                    self.state.instance(name)
                 except (BoxError, OSError, ValueError) as exc:
                     errors[name] = str(exc)
                     print(
@@ -987,8 +957,7 @@ class Incus:
                         + json.dumps({"container": name, "error": str(exc)}),
                         flush=True,
                     )
-        if self.state:
-            self.state.update(deferredCleanup=errors)
+        self.state.update(deferredCleanup=errors)
 
     def launch(self, image, name, *, build=False):
         self.had_launch = True
@@ -1051,12 +1020,7 @@ class Incus:
             if result.returncode == 0:
                 break
             detail = "\n".join(
-                value
-                for value in (
-                    getattr(result, "stderr", ""),
-                    getattr(result, "stdout", ""),
-                )
-                if value
+                value for value in (result.stderr, result.stdout) if value
             )
             if "already exists" in detail.lower() and self.owned_instance(name):
                 break
@@ -1093,8 +1057,7 @@ class Incus:
                 ):
                     try:
                         self.cleanup(instance["name"], ephemeral=True)
-                        if self.state:
-                            self.state.instance(instance["name"])
+                        self.state.instance(instance["name"])
                     except (BoxError, OSError, ValueError) as exc:
                         errors.append(str(exc))
             if errors:
@@ -1134,8 +1097,7 @@ class Incus:
             return alias
         name = "bb-build-" + uuid.uuid4().hex[:12]
         started = time.monotonic()
-        if self.state:
-            self.state.instance(name, {"kind": "build"})
+        self.state.instance(name, {"kind": "build"})
         with self.pending_lock:
             self.pending_cleanup.add(name)
         try:
@@ -1203,8 +1165,7 @@ class Incus:
             return alias
         finally:
             self.cleanup(name, ephemeral=False)
-            if self.state:
-                self.state.instance(name)
+            self.state.instance(name)
 
 
 def case_script(case, target, focus, capture_prefix):
@@ -1334,11 +1295,7 @@ def collect_results(incus, name, folder, *, recover=False, allow_cancel=True):
 
 def collection_metadata(record, folder):
     path = folder / "results/collection.json"
-    metadata = (
-        json.loads(path.read_text())
-        if path.exists()
-        else {"partial": False, "skipped": []}
-    )
+    metadata = json.loads(path.read_text())
     record["collection"] = metadata
     record["collected"] = not metadata.get("partial", False)
     if not record["collected"]:
@@ -1449,14 +1406,11 @@ def run_attempt(incus, alias, bundle, output, case, attempt, args):
         "collected": False,
     }
     started = time.monotonic()
-    if not hasattr(args, "case_deadlines"):
-        args.case_deadlines = {}
     deadline = args.case_deadlines.setdefault(case.name, started + args.timeout)
     collection_end = None
-    if incus.state:
-        incus.state.instance(
-            name, {"case": case.name, "attempt": attempt, "folder": str(folder)}
-        )
+    incus.state.instance(
+        name, {"case": case.name, "attempt": attempt, "folder": str(folder)}
+    )
     with incus.pending_lock:
         incus.pending_cleanup.add(name)
     try:
@@ -1613,7 +1567,6 @@ def run_attempt(incus, alias, bundle, output, case, attempt, args):
                                     raise Infrastructure(
                                         "Guest exit file disagrees with persisted status"
                                     )
-                                record["collected"] = True
                                 record.pop("collectionError", None)
                                 collection_metadata(record, folder)
             except (BoxError, OSError, ValueError, tarfile.TarError) as exc:
@@ -1664,8 +1617,7 @@ def run_attempt(incus, alias, bundle, output, case, attempt, args):
             ):
                 incus.cleanup(name, ephemeral=True)
             record["cleaned"] = True
-            if incus.state:
-                incus.state.instance(name)
+            incus.state.instance(name)
         except BoxError as exc:
             record["cleanupError"] = str(exc)
             with incus.pending_lock:
@@ -1708,9 +1660,7 @@ def run_cases(cases, jobs, attempt, checkpoint=None, infrastructure_retries=2):
                 if is_stopping()
                 else attempt(case, len(records) + 1)
             )
-            outcome = record.setdefault(
-                "outcome", "passed" if record["exit"] == 0 else "failed"
-            )
+            outcome = record["outcome"]
             record.update(testAttempt=test_attempt, rerun=test_attempt > 1)
             records.append(record)
             if record.get("folder"):
@@ -1914,11 +1864,6 @@ def inspect_run(output, *, follow=False, stop=False):
                     "Controller is not verified alive on this host; no signal sent"
                 )
             try:
-                with (output / "stop.requested").open("x") as request:
-                    json.dump({"requested_at": time.time()}, request)
-            except FileExistsError:
-                pass
-            try:
                 os.kill(state["controller"]["pid"], signal.SIGTERM)
             except ProcessLookupError:
                 raise BoxError(
@@ -1947,7 +1892,9 @@ def main(argv=None):
     parser.add_argument("cases", nargs="*", type=parse_case)
     parser.add_argument("--checkout", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--jobs", type=jobs_value, default=2)
+    parser.add_argument(
+        "--jobs", type=int, choices=range(1, MAX_JOBS + 1), default=MAX_JOBS
+    )
     parser.add_argument(
         "--target",
         choices=("browser-tests", "browser-capture"),

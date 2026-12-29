@@ -6,6 +6,7 @@ their release and are ignored unless asked for.
 """
 
 from __future__ import annotations
+from functools import total_ordering
 import re
 
 _IDENTIFIER = r"(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)"
@@ -20,6 +21,7 @@ HEADING = re.compile(r"^## \[([^\]]+)\]")
 LINK = re.compile(r"^\[[^\]]+\]:\s")  # Link references at the end of the file
 
 
+@total_ordering
 class Version:
     """A parsed semantic version; `str()` gives it without the leading v."""
 
@@ -55,15 +57,6 @@ class Version:
     def __lt__(self, other):
         return self.key() < other.key()
 
-    def __le__(self, other):
-        return self.key() <= other.key()
-
-    def __gt__(self, other):
-        return self.key() > other.key()
-
-    def __ge__(self, other):
-        return self.key() >= other.key()
-
     def __hash__(self):
         return hash(self.key())
 
@@ -97,7 +90,6 @@ def releases(tags, *, pre=False):
 
 def newer(tags, current, *, pre=False):
     """Releases above `current`, newest first."""
-    current = current if isinstance(current, Version) else Version(current)
     return [version for version in releases(tags, pre=pre) if version > current]
 
 
@@ -113,8 +105,6 @@ def ls_remote_tags(output):
 
 def changelog_sections(text, current, target):
     """Changelog sections for versions above `current` up to `target`, as written."""
-    current = current if isinstance(current, Version) else Version(current)
-    target = target if isinstance(target, Version) else Version(target)
     sections, active = [], None
     for line in text.splitlines():
         heading = HEADING.match(line)

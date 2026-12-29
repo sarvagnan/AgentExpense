@@ -1,8 +1,8 @@
 """Installed dependencies against the lockfiles; install only what differs.
 
 `python3 scripts/dependencies.py npm` runs `npm ci` when the installed packages differ
-from `review-dashboard/package-lock.json`; `uv` runs `uv sync --locked` when the server
-environment differs from `uv.lock`; `install` does both. On a release checkout it installs
+from `review-dashboard/package-lock.json`. `install` also runs `uv sync --locked`
+when the server environment differs from `uv.lock`. On a release checkout it installs
 the release's Rust wheel and built page instead of the npm packages, and needs no Node.
 The comparisons read installed package versions.
 Standard library only.
@@ -122,22 +122,21 @@ def install_python(application=APPLICATION, run=subprocess.run, matches=python_m
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv not in (["npm"], ["uv"], ["install"]):
-        sys.exit("usage: dependencies.py npm|uv|install")
+    if argv not in (["npm"], ["install"]):
+        sys.exit("usage: dependencies.py npm|install")
     try:
-        if argv[0] == "install" and not shipped_page():
-            from node_toolchain import node_environment
-
-            os.environ.update(node_environment(APPLICATION))
-            install_npm()
         if argv[0] == "npm":  # make puts the project's Node on PATH.
             install_npm()
-        if argv[0] in ("uv", "install"):
-            install_python()
-        if argv[0] == "install":
+        else:
             import core_wheel
             import release_page
 
+            if not shipped_page():
+                from node_toolchain import node_environment
+
+                os.environ.update(node_environment(APPLICATION))
+                install_npm()
+            install_python()
             core_wheel.install()
             release_page.install()
     except subprocess.CalledProcessError as exc:

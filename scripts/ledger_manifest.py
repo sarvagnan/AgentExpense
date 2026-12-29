@@ -19,10 +19,6 @@ ACTIVATION = ".format3"
 REVIEW_OBJECTS = ACTIVATION + "/review-evidence"
 
 
-class ManifestReadError(ValueError):
-    """The live format guard could not read or decode ledger.json."""
-
-
 def other_schema(version):
     """What to do about a database from another release."""
     if version > SQLITE_SCHEMA_VERSION:
@@ -39,7 +35,6 @@ def sqlite_identity(
     maintenance=False,
     standalone=False,
     any_schema=False,
-    transient_manifest=False,
 ):
     """The (id, incarnation, change number) of a SQLite ledger; None for a folder of files."""
     from contextlib import closing
@@ -52,7 +47,7 @@ def sqlite_identity(
         raise ValueError("Invalid SQLite maintenance directory.")
     if pending.exists() and not maintenance:
         raise ValueError(RESTORE_PENDING)
-    marker = read_manifest(root, check_format=False, transient=transient_manifest)
+    marker = read_manifest(root, check_format=False)
     database = root / SQLITE_DATABASE
     if marker["format"] != 3:
         if any(
@@ -297,31 +292,27 @@ def manifest_schema():
     return json.loads((APPLICATION_ROOT / "schema/ledger.schema.json").read_text())
 
 
-def read_manifest(root=None, *, check_format=True, transient=False, raw=None):
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) == len(pairs):
+        return result
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise ValueError(f"Duplicate JSON key: {key!r}")
+        seen.add(key)
+    return result
+
+
+def read_manifest(root=None, *, check_format=True):
     root = Path(root) if root is not None else ledger_root()
     path = root / "ledger.json"
 
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("Duplicate manifest key: " + key)
-            result[key] = value
-        return result
-
-    try:
-        manifest = (
-            json.loads(
-                path.read_text() if raw is None else raw.decode("utf-8"),
-                object_pairs_hook=unique,
-            )
-            if raw is not None or transient or path.exists()
-            else {"format": 0}
-        )
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        if not transient:
-            raise
-        raise ManifestReadError(str(exc)) from exc
+    manifest = (
+        json.loads(path.read_text(), object_pairs_hook=_unique_object)
+        if path.exists()
+        else {"format": 0}
+    )
     version = manifest.get("format") if isinstance(manifest, dict) else None
     if type(version) is not int or version < 0:
         raise ValueError("Invalid ledger format.")

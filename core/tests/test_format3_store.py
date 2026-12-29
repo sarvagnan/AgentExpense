@@ -174,7 +174,23 @@ class SqliteStore(unittest.TestCase):
         manifest = view / "ledger.json"
         extra = view / "extra.json"
         bill = next(view / path for path in expected if path.parts[0] == "Bills")
+
+        def change_marker(**fields):
+            value = json.loads(marker.read_bytes())
+            marker.write_text(json.dumps({**value, **fields}))
+
         damages = {
+            "wrong marker mode": lambda: change_marker(mode="no-evidence"),
+            "wrong marker format": lambda: change_marker(format=2),
+            "wrong marker count": lambda: change_marker(file_count=0),
+            "wrong marker total": lambda: change_marker(total_bytes=-1),
+            "wrong size type": lambda: change_marker(
+                files=[
+                    [name, float(size)]
+                    for name, size in json.loads(marker.read_bytes())["files"]
+                ]
+            ),
+            "changed evidence size": lambda: bill.unlink() or bill.write_bytes(b""),
             "missing marker": marker.unlink,
             "truncated marker": lambda: marker.write_bytes(b""),
             "truncated table": lambda: table.write_bytes(b""),

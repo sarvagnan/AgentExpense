@@ -1,4 +1,4 @@
-"""make verify-data's hledger step: at once for a person, in the background for saves, skipped without hledger."""
+"""make verify-data's hledger step: run when hledger is installed."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
@@ -44,10 +44,10 @@ class VerifyTests(unittest.TestCase):
     @unittest.skipUnless(HLEDGER, "hledger is not installed")
     def test_a_person_gets_hledgers_failure_in_the_plain_words_of_the_queue_item(self):
         self.assertEqual(
-            self.verify(GOOD, HLEDGER, EXPENSES_HLEDGER_CHECK="")[:2],
+            self.verify(GOOD, HLEDGER)[:2],
             (0, "hledger second check: passed\n"),
         )
-        code, out, err = self.verify(BAD, HLEDGER, EXPENSES_HLEDGER_CHECK="")
+        code, out, err = self.verify(BAD, HLEDGER)
         self.assertEqual(code, 1)
         found = second_check.finding(
             second_check.run_hledger(HLEDGER, self.root / second_check.JOURNAL)[1], BAD
@@ -61,17 +61,9 @@ class VerifyTests(unittest.TestCase):
         self.assertIn("An account isn’t declared", err)
         self.assertIn("\nhledger said:\n", err)
 
-    def test_saves_leave_it_to_the_background_and_without_hledger_it_is_skipped(self):
+    def test_check_is_skipped_without_hledger(self):
         missing = str(self.root / "no-hledger-here")
-        code, out, _ = self.verify(BAD, missing, EXPENSES_HLEDGER_CHECK="background")
-        self.assertEqual(
-            (code, out),
-            (
-                0,
-                "hledger second check: in the background (the server checks each commit; make verify-data runs it now)\n",
-            ),
-        )
-        code, out, _ = self.verify(BAD, None, EXPENSES_HLEDGER_CHECK="")
+        code, out, _ = self.verify(BAD, None)
         self.assertEqual(
             (code, out),
             (

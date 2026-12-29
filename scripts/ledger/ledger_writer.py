@@ -126,11 +126,8 @@ class LedgerWriter:
         self.post_commit = tuple(post_commit)
 
     @contextmanager
-    def session(self, held=None, *, blocking=True):
+    def session(self, *, blocking=True):
         """Take the ledger lock once per entry point; nested code passes the held session."""
-        if held is not None:
-            yield held
-            return
         with ledger_lock(self.root, blocking=blocking) as fd, ExitStack() as leases:
             session = Session(self, fd, leases)
             try:

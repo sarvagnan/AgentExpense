@@ -136,7 +136,7 @@ class LedgerCheckRaces(Fixture):
             )
 
         check.runner = runner
-        with patch("second_check.committed", return_value="b" * 40):
+        with patch("ledger_check.revision", return_value="b" * 40):
             check.check_once()
             self.assertEqual(check.item()["changes"], "missing")
             check.check_once()

@@ -21,6 +21,7 @@ that fails and keep its output.
 
 - The **Check references** button in the weekly review. **Edit entry** beside it opens the same field.
 - The built page no longer holds copies of the ledger's data and workbooks. It reads them from the running server.
+- `make check`, which did the same as `make verify-data`, and the old `EXPENSES_HLEDGER_CHECK=background` setting.
 - The unused `POST /api/statements/{id}/keep` route. A discarded statement stays in Trash for the shared time limit.
 - About 5,200 lines of code, styles, tests and saved prompts that nothing used.
 - The pending Review data file, which no page reads. The next dashboard refresh deletes older copies. The Add suggestions file no longer repeats the ledger’s history.
