@@ -637,7 +637,8 @@ export default function HandFinish({
         if (!active.current) return;
         await api.release(draft.id, token.current, latest.current || undefined);
         saved.current = true;
-        if (written) clearEditRecovery(draft.id, retained);
+        // The item may be open again by now; its new edits are not this form's to clear.
+        if (written && ownsGeneration()) clearEditRecovery(draft.id, retained);
         clearClaim();
       }
       if (active.current) await onDone();

@@ -596,6 +596,24 @@ test("Back to Queue after a Save of unknown outcome keeps the edits it could not
   }
 });
 
+test("A late answer to Back keeps the edits of a form opened since", async () => {
+  const g = handHarness(true, recovered());
+  try {
+    g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
+    await g.h.settle();
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    g.holds.form[0].resolve({ ok: true });
+    await g.h.settle();
+    g.stored.set(`hand-claim-fixture-${"d".repeat(32)}`, "a newer form");
+    g.holds.release[0].resolve({});
+    await g.h.settle();
+    assert.equal(JSON.parse(g.stored.get(recoveredReason)), "Kept reason");
+  } finally {
+    g.h.close();
+  }
+});
+
 test("The hand form autosaves 500ms after a change and serializes a held save behind newer edits", async () => {
   const g = handHarness();
   try {
