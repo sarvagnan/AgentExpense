@@ -330,9 +330,12 @@ export function BasicSettings({
       }
       await Promise.all(writes);
       announce("Settings saved.");
-      if (guard.unchanged(ticket) && JSON.stringify(latest.current) === submitted) {
-        clearSettingsDraft();
-        onClose();
+      if (mounted.current && JSON.stringify(latest.current) === submitted) {
+        onDirty(false);
+        if (guard.unchanged(ticket)) {
+          clearSettingsDraft();
+          onClose();
+        }
       }
     } catch (e) {
       if ((e as Error).message.startsWith("Confirm the items"))

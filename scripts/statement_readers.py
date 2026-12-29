@@ -379,11 +379,13 @@ def check_statement(
                         Decimal(0),
                     )
                 )
-            else:
+            elif opening is not None:
                 inferred = decimal(opening["balance"]) - sum(
                     (signed(r) for r in rows if start_date and r["date"] < start_date),
                     Decimal(0),
                 )
+            else:
+                raise ValueError("Running balance is missing at " + rows[0]["serial"])
             s["openingBalance"] = money_text(inferred)
         balance = decimal(s["openingBalance"])
         if "printed_totals" in declared:

@@ -406,3 +406,110 @@ test("Resolved notice Discard still keeps browser edits in Trash", async () => {
     h.close();
   }
 });
+
+function reviewCardHarness() {
+  const file = "../app/review/page.tsx";
+  const jsx = (type, props) => ({ type, props });
+  const decisions = [];
+  const h = hookHarness(
+    file,
+    {
+      ...stubImports(file),
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+      "../data": { dashboard: { meta: { ledger: { id: "fictional" }, accounts: {} } } },
+      "../live/interaction": {
+        useActionGuard: () => ({ begin: () => 0, unchanged: () => true, interaction: {} }),
+      },
+      "../ui": { Icon: "icon", dayLabel: (date) => date },
+      "../../scripts/account-metadata.mjs": {
+        reviewKeys: () => ({ drafts: "drafts", decisions: "decisions" }),
+      },
+      "../../scripts/ledger-modules.mjs": { hasExtension: () => false },
+      "./api": {
+        requestId: () => "request",
+        postReview: async (path, action) => {
+          decisions.push({ path, action });
+          return {};
+        },
+      },
+    },
+    {
+      location: { pathname: "/expenses/review/", search: "" },
+      localStorage: {
+        getItem: () => null,
+        setItem() {},
+        removeItem() {},
+      },
+    },
+  );
+  const entry = {
+    id: "fictional-repayment",
+    version: "v1",
+    account: "Assets:Bank:Willow",
+    date: "2026-10-25",
+    status: "confirmed",
+    notes: [],
+    sources: [],
+  };
+  h.render(({ EntryReview }) =>
+    EntryReview({
+      live: {
+        data: {
+          items: [{ id: entry.id, kind: "doubt", important: true, entries: [entry], matches: [] }],
+          entries: { [entry.id]: entry },
+          decisions: {},
+          history: [],
+        },
+        issued: { current: 1 },
+        receipts: { read: () => ({}), keep() {} },
+      },
+    }),
+  );
+  const find = (filter) => nodes(h.current).find(filter);
+  return {
+    h,
+    decisions,
+    find,
+    button: (text) => find((n) => n.type === "button" && n.props.children === text),
+  };
+}
+
+test("Review leaves text drops to the browser and handles JSON file drops", async () => {
+  const { h, decisions } = reviewCardHarness();
+  try {
+    let cancelled = false;
+    const drop = (files) =>
+      h.current.props.onDrop({
+        dataTransfer: { files },
+        preventDefault: () => (cancelled = true),
+      });
+    drop([]);
+    assert.equal(cancelled, false);
+    drop([{ text: async () => JSON.stringify({ reviewVersion: 2 }) }]);
+    assert.equal(cancelled, true);
+    await h.settle();
+    assert.equal(decisions[0].path, "import-preview");
+  } finally {
+    h.close();
+  }
+});
+
+test("reviewing repayment details shows the saved notice with a check icon", async () => {
+  const { h, decisions, find, button } = reviewCardHarness();
+  try {
+    button("Add details").props.onClick();
+    h.render();
+    find((node) => node.type === "textarea").props.onChange({
+      target: { value: "Shared supplies" },
+    });
+    h.render();
+    button("Send details for review").props.onClick();
+    await h.settle();
+    assert.equal(decisions[0].action.decision.notes, "Shared supplies");
+    const notice = find((node) => node.props?.className?.includes("review-notice"));
+    assert.match(notice.props.className, /live-success/);
+    assert.ok(nodes(notice).some((node) => node.type === "icon" && node.props.name === "check"));
+  } finally {
+    h.close();
+  }
+});

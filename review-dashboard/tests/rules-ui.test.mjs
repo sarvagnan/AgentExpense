@@ -50,6 +50,9 @@ test("instant matching agrees with the authoritative matcher across names, dates
   ];
   const examples = [
     "Willow 20 EUR",
+    "Willow 20 eUr",
+    "Willow, 20 EUR",
+    "Willow mop 20",
     "20 EUR",
     "purse 20",
     "Willow purse 22 EUR",
@@ -61,40 +64,60 @@ test("instant matching agrees with the authoritative matcher across names, dates
     "club 1 November 2026",
     "Willow 1. November 2026 20,50 EUR",
   ];
-  for (const locale of ["en-IN", "en-US", "en-GB", "de-DE"])
-    for (const text of examples) {
-      const expected = JSON.parse(
-        execFileSync(
-          process.env.VIRTUAL_ENV ? process.env.VIRTUAL_ENV + "/bin/python" : "python3",
-          [
-            "-c",
-            "import json,sys;sys.path.insert(0,'scripts/ledger');from recurring import match_text; print(json.dumps(match_text(**json.loads(sys.stdin.read()))))",
-          ],
-          {
-            cwd: new URL("../../", import.meta.url),
-            input: JSON.stringify({
-              rules,
-              text,
-              accounts,
-              today: "2026-11-02",
-              currency: "EUR",
-              locale,
-            }),
-            encoding: "utf8",
-          },
-        ),
-      );
-      const actual = matchRules(rules, text, accounts, "2026-11-02", "EUR", locale);
-      const normalize = (x) => ({
-        ...x,
-        matches: x.matches.map((m) => ({
-          ...m,
-          matched_amounts: m.matched_amounts.map((a) => ({ ...a, amount: Number(a.amount) })),
-        })),
-      });
-      assert.deepEqual(normalize(actual), normalize(expected), locale + ": " + text);
-    }
+  const cases = ["en-IN", "en-US", "en-GB", "de-DE", "ja-JP", "ko-KR", "vi-VN"].flatMap((locale) =>
+    examples.map((text) => ({
+      rules,
+      text,
+      accounts,
+      today: "2026-11-02",
+      currency: "EUR",
+      locale,
+    })),
+  );
+  const expected = JSON.parse(
+    execFileSync(
+      process.env.VIRTUAL_ENV ? process.env.VIRTUAL_ENV + "/bin/python" : "python3",
+      [
+        "-c",
+        "import json,sys;sys.path.insert(0,'scripts/ledger');from recurring import match_text; print(json.dumps([match_text(**case) for case in json.load(sys.stdin)]))",
+      ],
+      {
+        cwd: new URL("../../", import.meta.url),
+        input: JSON.stringify(cases),
+        encoding: "utf8",
+      },
+    ),
+  );
+  const normalize = (x) => ({
+    ...x,
+    matches: x.matches.map((m) => ({
+      ...m,
+      matched_amounts: m.matched_amounts.map((a) => ({ ...a, amount: Number(a.amount) })),
+    })),
+  });
+  for (const [i, { text, today, currency, locale }] of cases.entries()) {
+    const actual = matchRules(rules, text, accounts, today, currency, locale);
+    assert.deepEqual(normalize(actual), normalize(expected[i]), locale + ": " + text);
+  }
 });
+test("only ledger currencies can be typed in mixed or lower case in a rule match", () => {
+  for (const text of ["Willow mop 20", "Willow 20 eUr", "Willow 1 Jan 2027 20"]) {
+    const found = matchRules([rule()], text, accounts, "2026-12-31", "EUR");
+    assert.equal(found.rule_id, rule().id, text);
+    assert.deepEqual(found.matches[0].matched_amounts, [{ amount: "20", currency: "EUR" }]);
+  }
+  for (const text of ["Willow 20 USD", "Willow 20 MOP"]) {
+    const found = matchRules([rule()], text, accounts, "2027-01-01", "EUR");
+    assert.equal(found.rule_id, null, text);
+  }
+});
+
+test("short amounts survive stripped dates in locales without month words", () => {
+  for (const locale of ["ja-JP", "ko-KR", "vi-VN"])
+    for (const text of ["2026-11-01 50 USD", "rent, 50 VND"])
+      assert.deepEqual(textAmounts(text, locale), [50], locale + ": " + text);
+});
+
 test("instant matching agrees on distinctive words: category groups, account kinds, shared names and the payer", () => {
   const groups = {
     ...accounts,
@@ -346,14 +369,16 @@ test("guess card renders payment choices, duplicate entry link, missing payer an
     data.dashboard.meta.accounts = accounts;
     (await server.ssrLoadModule("/app/data.ts")).setData(data);
     const { RuleGuessChoice } = await server.ssrLoadModule("/app/live/rule-guess.tsx");
+    const { buildSentence } = await server.ssrLoadModule("/app/live/builder.ts");
     const match = matchRules([rule()], "Willow 21 EUR", accounts, "2026-11-02", "EUR").matches[0];
-    const render = (r, text = "Willow 21 EUR") =>
+    const render = (r, text = "Willow 21 EUR", date = "2026-11-02", currency = "EUR") =>
       renderToStaticMarkup(
         createElement(RuleGuessChoice, {
           rule: r,
           match,
           text,
-          initialDate: "2026-11-02",
+          currency,
+          initialDate: date,
           disabled: false,
           onAdd: () => {},
           onDecline: () => {},
@@ -364,6 +389,61 @@ test("guess card renders payment choices, duplicate entry link, missing payer an
     assert.match(html, /This payment only/);
     assert.match(html, /Update the rule too/);
     assert.match(html, /Date from .* to /);
+    assert.match(render(rule(), "Willow mop 21"), /Amount from/);
+    assert.match(render(rule(), "Willow 21 eUr"), /Amount from/);
+    assert.doesNotMatch(render(rule(), "Willow 21 USD"), /Amount from/);
+    for (const [words, date] of [
+      ["Willow 20 EUR on 28 dec", "2026-12-28"],
+      ["Willow 20 EUR on 28 Dec 2027", "2027-12-28"],
+    ]) {
+      const typed = buildSentence(
+        words,
+        { people: [], payments: accounts },
+        {},
+        false,
+        "2027-01-03",
+      );
+      assert.match(render(rule(), words, typed.fields.date.value), new RegExp(`value="${date}"`));
+    }
+    const inrRule = rule({
+      postings: [
+        posting("Expenses:Club", "700.00", "INR"),
+        posting("Assets:Purse", "-700.00", "INR"),
+      ],
+    });
+    data.dashboard.meta.ledger.defaultCurrency = "INR";
+    data.dashboard.meta.accounts = {
+      ...accounts,
+      "Assets:Purse": { ...accounts["Assets:Purse"], currency: "INR" },
+    };
+    (await server.ssrLoadModule("/app/data.ts")).setData(data);
+    for (const words of [
+      "Willow Energy 45 USD and INR 700",
+      "Willow $700",
+      "Willow $45",
+      "Willow INR 720 and INR 730",
+      "Willow on 28 Dec, 2026 paid INR 700",
+      "Willow on Dec 28, 2026 paid INR 700",
+    ]) {
+      assert.doesNotMatch(render(inrRule, words, "2027-01-03", "INR"), /Amount from/, words);
+    }
+    for (const words of ["Willow INR 730 and 45 USD", "Willow ₹730", "Willow 730 then 45"])
+      assert.match(render(inrRule, words, "2027-01-03", "INR"), /Amount from/, words);
+    const usdRule = rule({
+      postings: [
+        posting("Expenses:Club", "700.00", "USD"),
+        posting("Assets:Purse", "-700.00", "USD"),
+      ],
+    });
+    data.dashboard.meta.ledger.locale = "en-US";
+    data.dashboard.meta.ledger.defaultCurrency = "USD";
+    (await server.ssrLoadModule("/app/data.ts")).setData(data);
+    assert.doesNotMatch(render(usdRule, "Willow CA$45", "2027-01-03", "USD"), /Amount from/);
+    assert.match(render(usdRule, "Willow $45", "2027-01-03", "USD"), /Amount from/);
+    data.dashboard.meta.ledger.locale = "en-GB";
+    data.dashboard.meta.accounts = accounts;
+    data.dashboard.meta.ledger.defaultCurrency = "EUR";
+    (await server.ssrLoadModule("/app/data.ts")).setData(data);
     const unchanged = render(rule(), "Willow 20 EUR");
     assert.doesNotMatch(unchanged, /Date from |Update the rule too/);
     assert.match(html, /Not this/);

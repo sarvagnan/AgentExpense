@@ -672,7 +672,10 @@ def propose(worker, draft):
                 draft["runs"][-1].update(
                     outcome="interrupted", error="Server stopped during agent run"
                 )
-            if exc.kind == "timeout" and not worker.stop_event.is_set():
+            if (
+                exc.kind in ("timeout", "invalid_schema")
+                and not worker.stop_event.is_set()
+            ):
                 if save("working", state="working"):
                     return
                 raise

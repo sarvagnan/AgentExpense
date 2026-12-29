@@ -279,6 +279,45 @@ class RetentionWrite(WriteCase):
 
         self.write(run)
 
+    def test_restore_keeps_entry_and_evidence_when_its_rule_was_deleted(self):
+        target = self.seed(linked=True)
+
+        def run(settings):
+            service = self.service(settings)
+            deleted = self.delete(service, target)
+
+            def remove_rule(tree):
+                forecast = tree / "data/forecast.json"
+                dump(
+                    forecast,
+                    [
+                        row
+                        for row in read_json(forecast)
+                        if row["id"] != target["rule"]["id"]
+                    ],
+                )
+
+            hand_edit(settings.ledger, remove_rule)
+            result = self.op(service, "restore", 1, item_id=deleted["item_id"])
+            self.assertEqual(result["unlinked_rules"], [target["rule"]["id"]])
+            again = self.op(service, "restore", 1, item_id=deleted["item_id"])
+            self.assertTrue(again["replayed"])
+            self.assertEqual(again["unlinked_rules"], result["unlinked_rules"])
+            restored = next(
+                e
+                for e in entries(documents(settings.ledger))
+                if e["id"] == target["id"]
+            )
+            self.assertEqual(restored, {**target, "rule": None})
+            self.assertTrue((settings.ledger / RECEIPT).exists())
+            return result
+
+        observed = self.write(run)
+        self.assertIn(
+            f"Rule: unlinked missing rule {target['rule']['id']}",
+            observed["messages"][-1],
+        )
+
     def test_stale_delete(self):
         target = self.seed()
         message = "This entry changed since the form opened. Reopen it and check the saved entry."

@@ -335,6 +335,10 @@ def read_manifest(root=None, *, check_format=True, transient=False, raw=None):
             )
         if version < CURRENT_FORMAT:
             raise ValueError(f"This ledger uses format {version}. {CONVERT_FIRST}")
+        if version == 3:
+            raise ValueError(
+                "This ledger is in SQLite. Use this command on an export or hand edit."
+            )
         if version > CURRENT_FORMAT:
             raise ValueError(
                 f"This app reads format {CURRENT_FORMAT}; this ledger uses format {version}; a newer AgentExpense is needed."

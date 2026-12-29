@@ -1003,6 +1003,8 @@ export default function StatementDetail({
     .filter((s) => !["applied", "already_filed"].includes(s.state))
     .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
   const past = data.filed.slice().sort((a, b) => b.end.localeCompare(a.end));
+  const matchingDate = filed && !filedAccount ? past.filter((s) => s.end === filed) : [];
+  const viewedAccount = filedAccount || (matchingDate.length === 1 ? matchingDate[0].account : "");
   const row = (item: StatementItem) => (
     <ChecklistRow
       key={`${selected!.id}:${item.row.serial}`}
@@ -1582,21 +1584,24 @@ export default function StatementDetail({
             <h2 tabIndex={-1}>Past statements</h2>
             <p className="live-hint">The most recent six statements are shown first.</p>
             <ul>
-              {past.slice(0, older).map((s) => (
-                <li key={`${s.account}:${s.end}`}>
-                  <a
-                    href={filedHref(s.end, s.account)}
-                    aria-current={filed === s.end ? "page" : undefined}
-                  >
-                    <span>
-                      {dashboard.meta.accounts[s.account]?.label || s.account.split(":").at(-1)} ·{" "}
-                      {when(s.end)} · {plural(s.rows, "row")}
-                      {filed === s.end ? " · Current" : ""}
-                    </span>
-                    <span>{amount(summaryBalance(s), s.account)}</span>
-                  </a>
-                </li>
-              ))}
+              {past.slice(0, older).map((s) => {
+                const viewing = filed === s.end && viewedAccount === s.account;
+                return (
+                  <li key={`${s.account}:${s.end}`}>
+                    <a
+                      href={filedHref(s.end, s.account)}
+                      aria-current={viewing ? "page" : undefined}
+                    >
+                      <span>
+                        {dashboard.meta.accounts[s.account]?.label || s.account.split(":").at(-1)} ·{" "}
+                        {when(s.end)} · {plural(s.rows, "row")}
+                        {viewing ? " · Current" : ""}
+                      </span>
+                      <span>{amount(summaryBalance(s), s.account)}</span>
+                    </a>
+                  </li>
+                );
+              })}
             </ul>
             {past.length > older && (
               <button className="button" onClick={() => setOlder((n) => n + 12)}>

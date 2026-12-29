@@ -113,6 +113,15 @@ class RuleTests(Fixture):
             self.assertFalse(rule_candidates(bad, [paid], accounts))
 
     def test_match_combined_keeps_one_charge_and_two_histories(self):
+        self.match_combined()
+
+    def test_restore_combined_payment_after_its_first_rule_was_deleted(self):
+        self.match_combined(deleted_rule="first")
+
+    def test_restore_combined_payment_after_its_second_rule_was_deleted(self):
+        self.match_combined(deleted_rule="second")
+
+    def match_combined(self, deleted_rule=None):
         first = payment_rule()
         second = payment_rule(amount="40.00")
         second.update(id="f000000000000002", description="Willow club lessons")
@@ -177,8 +186,29 @@ class RuleTests(Fixture):
             for rule in snapshot(self.settings)["rules"]:
                 self.assertEqual(rule["next_due"], paid["date"])
                 self.assertFalse(rule["payments"])
-            retention(action="restore", item_id=deleted["item_id"])
-            self.assertEqual(snapshot(self.settings)["rules"], state["rules"])
+            if deleted_rule is None:
+                retention(action="restore", item_id=deleted["item_id"])
+                self.assertEqual(snapshot(self.settings)["rules"], state["rules"])
+                return
+            missing, kept = (
+                (first, second) if deleted_rule == "first" else (second, first)
+            )
+            path = self.view / "data/forecast.json"
+            remaining = [r for r in read_json(path) if r["id"] != missing["id"]]
+            self.hand_edit(lambda tree: dump(tree / "data/forecast.json", remaining))
+            result = retention(action="restore", item_id=deleted["item_id"])
+            self.assertEqual(result["unlinked_rules"], [missing["id"]])
+            restored = entries(load(self.view))[0]
+            link = dict(id=kept["id"], occurrence=paid["date"])
+            self.assertEqual(restored, dict(current, rule=link))
+            (rule,) = snapshot(self.settings)["rules"]
+            self.assertEqual(rule["next_due"], "2026-11-15")
+            self.assertEqual([p["id"] for p in rule["payments"]], [paid["id"]])
+            retention(
+                action="delete", entry_id=paid["id"], version=entry_hash(restored)
+            )
+            (rule,) = snapshot(self.settings)["rules"]
+            self.assertEqual(rule["next_due"], paid["date"])
 
     def test_match_changed_payment_once(self):
         rule = payment_rule()
@@ -687,6 +717,105 @@ class RuleTests(Fixture):
                         ),
                         tuple(Decimal(expected[key]) for key in ("min", "max")),
                     )
+
+    def test_varying_forecast_counts_expense_account_with_a_nondecimal_numeral(self):
+        template = payment_rule(amount="50.00")
+        template["amount"] = "varies"
+        expense = "Expenses:Tax½"
+        template["postings"][0]["account"] = expense
+        declarations = self.ledger / "data/accounts.json"
+        accounts = read_json(declarations)
+        accounts["accounts"][expense] = {"category": None}
+        dump(declarations, accounts)
+        row = as_entry(template, id="1" * 16, date="2026-09-15")
+        self.seed(template, [row])
+        output = self.base / "numeral-dashboard"
+        build_data(self.ledger, output, "2026-10-01", self.application)
+        add = read_json(output / "app/data/add-patterns.json")
+        published = next(r for r in add["rules"] if r["id"] == template["id"])
+        self.assertEqual(
+            [r["id"] for r in published["varying"]["history"]], [row["id"]]
+        )
+
+    def test_native_automatic_rule_age_gap_and_amount_limits(self):
+        from datetime import date
+        from rules_commands import addition
+
+        documents = self.load()
+        payment_day = date(2026, 10, 15)
+        for age, gap, amount, made in (
+            (-1, 30, "20.00", False),
+            (0, 30, "20.00", True),
+            (40, 30, "20.00", True),
+            (41, 30, "20.00", False),
+            (1, 24, "20.00", False),
+            (1, 25, "20.00", True),
+            (1, 35, "20.00", True),
+            (1, 36, "20.00", False),
+            (1, 30, "17.99", False),
+            (1, 30, "18.00", True),
+            (1, 30, "22.00", True),
+            (1, 30, "22.01", False),
+        ):
+            with self.subTest(age=age, gap=gap, amount=amount):
+                old_day = (payment_day - timedelta(days=gap)).isoformat()
+                today = (payment_day + timedelta(days=age)).isoformat()
+                old = as_entry(payment_rule(old_day, "20.00"), id="1" * 16)
+                new = as_entry(
+                    payment_rule(payment_day.isoformat(), amount), id="2" * 16
+                )
+                rules = []
+                result = addition(
+                    self.ledger,
+                    {**documents, self.ledger / "data/forecast.json": rules},
+                    [old, new],
+                    new,
+                    dict(text="Willow club", client_time=today + "T12:00:00+00:00"),
+                    None,
+                    False,
+                )
+                self.assertIsNotNone(result)
+                self.assertEqual(bool(result["made_rules"]), made)
+                self.assertEqual(bool(new["rule"]), made)
+
+    def test_native_automatic_rule_requires_two_new_payments_after_removal(self):
+        from rules_commands import addition
+
+        documents = self.load()
+        removed = payment_rule(life="removed", amount="20.00")
+        removed["removal"] = {"date": "2026-10-20", "entry-ids": ["1" * 16, "4" * 16]}
+        old = as_entry(removed, id="1" * 16)
+        first = as_entry(removed, id="2" * 16, date="2026-11-15")
+        second = as_entry(removed, id="3" * 16, date="2026-12-15")
+        already_recorded = {**second, "id": "4" * 16}
+        for history, new, today, made in (
+            ([old], old, "2026-11-01", False),
+            ([old, first], first, "2026-11-20", False),
+            ([first, already_recorded], already_recorded, "2026-12-20", False),
+            ([old, first, second], second, "2026-12-20", True),
+        ):
+            with self.subTest(payment=new["id"]):
+                rules = [deepcopy(removed)]
+                result = addition(
+                    self.ledger,
+                    {**documents, self.ledger / "data/forecast.json": rules},
+                    history,
+                    deepcopy(new),
+                    dict(
+                        text="Willow subscription",
+                        client_time=today + "T12:00:00+00:00",
+                    ),
+                    None,
+                    False,
+                )
+                self.assertIsNotNone(result)
+                self.assertEqual(len(result["made_rules"]), int(made))
+                if made:
+                    self.assertEqual(
+                        rules[-1]["origin"]["entry-ids"], [first["id"], second["id"]]
+                    )
+                    self.assertTrue(rules[-1]["origin"]["came-back"])
+                    self.assertEqual(rules[0], removed)
 
     def test_usual_payment_keeps_history_on_rule(self):
         template = payment_rule()

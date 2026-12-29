@@ -1380,14 +1380,14 @@ const MixedCategories = memo(function MixedCategories({ currents }: { currents: 
                   <span>{month.currency}</span>
                   <span className="category-bars" aria-hidden="true">
                     <i
-                      className="bar-current"
+                      className={`bar-current${row.amount < 0 ? " net-refund" : ""}`}
                       style={{
                         width: `${row.amount ? Math.max(1, (Math.abs(row.amount) / maxima.get(month.currency)!) * 100) : 0}%`,
                       }}
                     />
                     {month.comparison && (
                       <i
-                        className="bar-previous"
+                        className={`bar-previous${old < 0 ? " net-refund" : ""}`}
                         style={{
                           width: `${old ? Math.max(1, (Math.abs(old) / maxima.get(month.currency)!) * 100) : 0}%`,
                         }}

@@ -1718,3 +1718,7 @@ class AssertionRefusalTests(unittest.TestCase):
         with self.assertRaises(BalanceRefusal) as caught:
             add_entry(self.candidate(), root=self.fixture.root, dry_run=True)
         self.assertEqual(caught.exception.refusal["other_problems"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

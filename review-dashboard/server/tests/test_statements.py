@@ -1438,6 +1438,96 @@ class StatementTests(Fixture):
             self.assertEqual(saved["state"], "applied", saved.get("error"))
             self.assertEqual(saved["result"]["commit_id"], self.head())
 
+    def test_unlock_reads_and_decrypts_off_the_event_loop(self):
+        import asyncio
+
+        with self.client(worker=False) as client:
+            sessions = client.app.state.worker.statements
+            s = sessions.create(statement_pdf(password="fictional-secret"), "Card.pdf")
+            get, unlock = sessions.get, sessions.unlock
+
+            def off_loop(method, *args, **kwargs):
+                with self.assertRaisesRegex(RuntimeError, "no running event loop"):
+                    asyncio.get_running_loop()
+                return method(*args, **kwargs)
+
+            with (
+                patch.object(
+                    sessions,
+                    "get",
+                    side_effect=lambda *a, **kw: off_loop(get, *a, **kw),
+                ),
+                patch.object(
+                    sessions, "unlock", side_effect=lambda *a: off_loop(unlock, *a)
+                ),
+            ):
+                response = client.post(
+                    f"/api/statements/{s['id']}/unlock",
+                    json=dict(password="fictional-secret"),
+                )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["state"], "reading")
+
+    def test_unlock_reports_storage_failure_and_allows_retry(self):
+        from errno import ENOSPC
+        from pypdf.errors import PdfReadError
+
+        password = "fictional-secret"
+        with self.client(worker=False) as client:
+            sessions = client.app.state.worker.statements
+            s = sessions.create(statement_pdf(password=password), "Card.pdf")
+            path = f"/api/statements/{s['id']}/unlock"
+            wrong = client.post(path, json=dict(password="incorrect"))
+            self.assertEqual(wrong.status_code, 422)
+            self.assertIn("didn't open", wrong.json()["detail"])
+            for target in (
+                "statements.write_unlocked_pdf",
+                "statements.Statements.put",
+            ):
+                with (
+                    self.subTest(target=target),
+                    patch(target, side_effect=OSError(ENOSPC, password)),
+                ):
+                    response = client.post(path, json=dict(password=password))
+                    self.assertEqual(response.status_code, 507, response.text)
+                    self.assertIn("storage", response.json()["detail"])
+                    self.assertNotIn(password, response.text)
+                    self.assertEqual(sessions.get(s["id"])["state"], "locked")
+            with patch(
+                "statements.write_unlocked_pdf",
+                side_effect=PdfReadError(f"Invalid object, {password}"),
+            ):
+                response = client.post(path, json=dict(password=password))
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn("damaged", response.json()["detail"])
+                self.assertNotIn(password, response.text)
+                self.assertEqual(sessions.get(s["id"])["state"], "locked")
+            response = client.post(path, json=dict(password=password))
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["state"], "reading")
+
+    def test_filed_statement_without_stored_rows_returns_a_clear_404(self):
+        from dataclasses import replace
+        import shutil
+        from support import APPLICATION
+
+        self.ledger = self.base / "asha"
+        shutil.copytree(
+            APPLICATION / "fixtures/ledgers/asha",
+            self.ledger,
+            ignore=shutil.ignore_patterns("*-reconciliation.json"),
+        )
+        self._settings = replace(self._settings, ledger=self.ledger)
+        with self.client(worker=False) as client:
+            response = client.get(
+                "/api/statements/filed/2026-10-28",
+                params=dict(account="Liabilities:Credit Cards:Mosaic Card"),
+            )
+            self.assertEqual(response.status_code, 404, response.text)
+            self.assertEqual(
+                response.json()["detail"], "This filed statement has no stored rows."
+            )
+
     def test_locked_example_pdf_is_checked_decided_filed_and_audited(self):
         self.setup_card()
         sessions = Statements(self.settings)

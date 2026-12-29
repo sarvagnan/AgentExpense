@@ -175,7 +175,9 @@ export async function runViewCaptures({
   await expect(
     page.locator(".journal-table .row-sub").filter({ hasText: /Uncategorized\S/ }),
   ).toHaveCount(0);
+  const routeHeading = page.locator('.journal-table thead th[aria-label="From → To"]');
   if (width <= 600) {
+    await expect(routeHeading).toBeHidden();
     // A phone row: title and route stacked on the left, the amount on the first line's right,
     // Amount over the amounts and day headings on the rows' left edge.
     const row = page.locator(".journal-table tr.interactive").first();
@@ -213,6 +215,19 @@ export async function runViewCaptures({
       Math.abs(head.right - figure.right) <= 2,
       `Amount is right-aligned over the amounts: ${JSON.stringify({ head, figure })}`,
     );
+  }
+  if (width > 760) {
+    const viewport = page.viewportSize();
+    try {
+      await page.setViewportSize({ ...viewport, width: 390 });
+      await expect(routeHeading).toBeHidden();
+      await page.setViewportSize({ ...viewport, width: 700 });
+      const table = page.locator(".journal-table");
+      await expect(routeHeading).toBeVisible();
+      await expect(table.locator("td.journal-route").first()).toHaveCSS("display", "table-cell");
+    } finally {
+      await page.setViewportSize(viewport);
+    }
   }
   await snap("journal-month");
   await page.locator(".journal-table tr.interactive").first().locator(".row-open").click();

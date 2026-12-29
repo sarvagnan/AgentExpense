@@ -137,7 +137,7 @@ function DoubtChecks({ entry }: { entry: Entry }) {
 }
 /** The saved outcome of a Review action, shown as a success notice rather than a plain line. */
 const reviewDone = (text: string) =>
-  /^(Marked as separate|Same expense settled|Marked for follow-up|Saved decisions moved|Review saved to the ledger)/.test(
+  /^(Marked as separate|Same expense settled|Marked for follow-up|Saved decisions moved|Details saved|Review saved to the ledger)/.test(
     text,
   );
 export default function Review({
@@ -859,13 +859,13 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         if (e.dataTransfer.types.includes("Files")) e.preventDefault();
       }}
       onDrop={(e) => {
-        e.preventDefault();
         const f = e.dataTransfer.files[0];
-        if (f)
-          void f
-            .text()
-            .then((t) => stagePreview(JSON.parse(t)))
-            .catch(() => setNotice("Choose a JSON review export."));
+        if (!f) return;
+        e.preventDefault();
+        void f
+          .text()
+          .then((t) => stagePreview(JSON.parse(t)))
+          .catch(() => setNotice("Choose a JSON review export."));
       }}
     >
       <input

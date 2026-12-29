@@ -116,21 +116,19 @@ export async function runLightSave({
     record(
       "lighter save: Settings closes at commit during held data rebuild; next words/caret/actions survive publication",
     );
-    if (process.env.CAPTURE === "1") {
-      await control("data-refresh", { mode: "fail" });
-      await refresh();
-      await expect(status).toContainText("Views could not refresh.");
-      await clearActions();
-      await expect(words).toHaveValue("Next payment, still typing");
-      await snap("light-save-failed");
-      await control("data-refresh", { mode: "release" });
-      await status.getByRole("button", { name: "Retry refresh", exact: true }).click();
-      await expect(status).toHaveCount(0, { timeout: 30000 });
-      await expect(words).toHaveValue("Next payment, still typing");
-      record(
-        "lighter save: visible build failure retains next words; Retry refresh repairs the generation",
-      );
-    }
+    await control("data-refresh", { mode: "fail" });
+    await refresh();
+    await expect(status).toContainText("Views could not refresh.");
+    await clearActions();
+    await expect(words).toHaveValue("Next payment, still typing");
+    await snap("light-save-failed");
+    await control("data-refresh", { mode: "release" });
+    await status.getByRole("button", { name: "Retry refresh", exact: true }).click();
+    await expect(status).toHaveCount(0, { timeout: 30000 });
+    await expect(words).toHaveValue("Next payment, still typing");
+    record(
+      "lighter save: visible build failure retains next words; Retry refresh repairs the generation",
+    );
   } finally {
     await control("data-refresh", { mode: "release" });
     await control("data-refresh", { mode: "wait" });

@@ -77,6 +77,9 @@ export async function runAccountTotals({ page, go, expect, money, record }) {
         .filter({ has: page.getByRole("heading", { name: "Net worth", exact: true }) })
         .locator(".summary-total"),
     ).toHaveText(`${money(100, "USD")} + ${money(200, "EUR")}`);
+    await expect(
+      page.locator("#account-totals .metric-label").filter({ hasText: "Owed on cards" }),
+    ).toHaveCount(1);
     const summary = page.locator(".currency-summary");
     for (const [code, amount] of [
       ["USD", 100],

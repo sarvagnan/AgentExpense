@@ -770,7 +770,12 @@ def match_text(rules, text, accounts, today, currency=None, locale=None, *, inde
     commodities, by_word, candidates = (
         match_index(rules, accounts) if index is None else index
     )
-    explicit = {c.upper() for c in re.findall(r"\b[A-Za-z]{3}\b", text)} & commodities
+    ledger_codes = {meta.get("currency") for meta in accounts.values()}
+    explicit = {
+        token.upper()
+        for token in re.findall(r"(?a:\b[A-Za-z]{3}\b)", text)
+        if token.upper() in ledger_codes or (token.isupper() and token in commodities)
+    }
     ranked, weak = [], []
     for i in sorted({i for word in tokens for i in by_word.get(word, ())}):
         rule, names, distinctive, whole, aliases, compared = candidates[i]

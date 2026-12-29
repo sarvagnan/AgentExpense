@@ -287,7 +287,8 @@ The default runs every engine and all four fictional fixture personas. Both targ
 account dialogs and all step 4B Add/Queue and group-5 Review states. `CAPTURE=0 make browser-tests` runs assertions without captures.
 `TRACE_SCREENSHOTS=0` keeps trace DOM/network records without screenshot streams;
 WebKit trace screenshots are always disabled.
-`ENGINES` and `PERSONA` accept comma-separated subsets.
+`ENGINES` and `PERSONA` accept comma-separated subsets. An unknown `BROWSER_FOCUS`
+fails immediately and prints the supported selectors.
 Each seeded ledger becomes a SQLite ledger before its server starts, which needs `make core`.
 `/__test/reset-review` installs a store snapshot the host takes at startup (`format3_snapshot`) on
 the FIFO worker, and seeding controls save one raw plan through the store's checked writer
@@ -298,7 +299,7 @@ the FIFO worker, and seeding controls save one raw plan through the store's chec
 Run the headless assertion case on a disposable fictional ledger:
 
 ```sh
-ENGINES=chromium PERSONA=asha THEMES=light BROWSER_FOCUS=responsiveness \
+ENGINES=chromium PERSONA=asha THEMES=light \
   CAPTURE=0 TRACE_SCREENSHOTS=0 BROWSER_TIMING=1 EXPENSES_ROUTE_TIMING=1 \
   KEEP_ARTIFACTS=1 make browser-tests > /tmp/responsiveness.log 2>&1
 ```
@@ -321,7 +322,7 @@ Playwright observation overhead. An unobserved paint or unsuccessful action
 has a null timing for the missing measurement. No artificial response holds
 or throttling are used.
 
-`BROWSER_FOCUS=account-create` isolates inline account creation. It holds the
+The inline account creation case holds the
 subsequent statement-assignment request until the account’s visible `Saved.`
 acknowledgement is checked, then releases the real assignment and checks its
 destination, currency and the still-usable Discard target. Viewport geometry stays
@@ -329,9 +330,7 @@ fixed while assignment is held; after the explicit destination change, Discard
 remains enabled and keeps focus. The new statement header and a shorter phone
 document can reflow and clamp scroll as that destination appears. This prevents the
 assignment from removing the status between the harness’s visibility probe and
-text assertion. The focused run records a trace; `KEEP_ARTIFACTS=1` retains it
-and the server log. `BROWSER_FOCUS=post-ledger-check` resumes at account creation
-and includes all remaining suites and the final action-coverage audit.
+text assertion. The run records a trace. `KEEP_ARTIFACTS=1` retains it and the server log.
 Investment captures await published data and live Rules controls; Forecast checks
 the additional contribution changes money set aside from 5,000 to 5,600 while
 recorded spending, commitments and variable estimates stay unchanged.
@@ -366,7 +365,7 @@ in force. Add hook tests hold autosave edits around bill Retry completion and
 reject the obsolete queued-draft alert. Existing assertions, timeouts and console
 filters remain unchanged.
 
-`BROWSER_FOCUS=fixture-isolation` holds a real committed worker-result reply.
+The fixture-isolation check holds a real committed worker-result reply.
 Fixture cleanup must retain recovery until the page's direct save has completed,
 then unload the app on an inert same-origin page and clear recovery there before
 deleting ignored records. The next Add document must never fetch a deleted result
@@ -465,7 +464,7 @@ reload, actual version-2 export download/import preview/apply. The fixture host 
 only its disposable ledger between cases. Group-5 captures are review-asha,
 review-jordan, review-empty, review-separate, review-confirm and review-merged.
 
-`BROWSER_FOCUS=review-poll` checks the 30-second badge and two-second Review
+The Review polling case checks the 30-second badge and two-second Review
 cadences with a controlled clock. The browser holds an unchanged response
 while an Explorer save updates the badge, then checks that a held Review 304
 keeps the open form, focus and geometry and skips a detail read.
@@ -608,7 +607,7 @@ whole root, with test-helper teardown snapshots under `kept/`. The scanner's cle
 suite and deliberately failed/interrupted browser cases and checks only their
 owned paths, never a global /tmp inventory. Production server scratch is unchanged.
 
-Part C timing coverage (`BROWSER_FOCUS=retention-timing`) holds real Queue polls,
+Part C timing coverage holds real Queue polls,
 autosaves, Trash lists, retention saves and time-limit previews open with routes.
 It acts before releasing them and checks retained words, completed actions, stable
 pointer targets and absence of stale rows/errors. A receipt date arrives during
@@ -720,7 +719,7 @@ recovery and asynchronous committed-result polls with a controlled 250 ms clock.
 The first-run fixture reset clears only its test browser’s recovery copies.
 
 
-`BROWSER_FOCUS=direct-states` forces held refusals and Retry through hand additions,
+The default suite forces held refusals and Retry through hand additions,
 corrections, each rule lifecycle action and rule editing, unpaid bills, Delete,
 Restore, permanent removal, statement Apply, Review decisions and first-run
 About/opening writes. It captures pending and failed states and checks input,
@@ -771,16 +770,14 @@ hook test covers unchanged, newer-choice and unmounted import completions.
 The retained-state unit regression checks that typing and adding opening rows
 keep a stable setter, preventing dependent initialization effects from restarting.
 
-`BROWSER_FOCUS=account-currency` creates a disposable opening-only account in each
+The account currency case creates a disposable opening-only account in each
 persona and holds its real dialog save before the server. A refusal and Retry
 must retain a newer selection/focus, keep controls within 2 px, acknowledge only
 committed currency and permit an explicit save back. It captures
 `immediate-account-currency-{pending,failed,saved-newer-selection}` and also runs
 inside the immediate-action suite in the full pass.
 
-Review regressions use `BROWSER_FOCUS=direct-states`, `account-create`,
-`review-writes`, `data-departure`, `first-run` and `immediate` while developing in one engine and
-persona. The action coverage table is `action-coverage.mjs`; each listed control
+Use `BROWSER_FOCUS=review`, `first-run` or `immediate` to target the corresponding suite in one engine and persona. The action coverage table is `action-coverage.mjs`; each listed control
 needs a held refusal and a held committed retry, exact URL/method/result checks,
 its own pending notice, named usable controls and geometry/focus evidence across
 two animation frames. Direct DELETEs and draft/statement restores are observed.
@@ -798,20 +795,12 @@ Only if WebKit still logs the narrowly specified teardown message may its
 navigation-only exception be used; ordinary load and console failures stay errors.
 
 The complete case enforces all 42 action IDs in `action-coverage.mjs`.
-`BROWSER_FOCUS=review-round` runs just these changed states, including lifecycle
-and setup checks, for Dark captures; it also enforces the table.
-`BROWSER_DIRECT_REMAINING=1 BROWSER_FOCUS=direct-states` skips the already checked
-Hand/rule/bill group during focused development. It must not be set in the final
-complete pass. The lifecycle case holds both status and generation-gzip reads.
+The lifecycle case holds both status and generation-gzip reads.
 Actual history navigation and explicitly dispatched persisted events are logged
 separately; a forced event is not evidence that the browser used its BFCache.
 No WebKit navigation console exception is currently installed.
 
-For targeted development, `BROWSER_DIRECT_REVIEW_ONLY=1 BROWSER_FOCUS=direct-states`
-runs the worker-result, Review and setup group. `BROWSER_FOCUS=recovery-settings`
-runs lifecycle departure followed by Settings/reload recovery, including cleanup
-through an opaque document. The lifecycle event logger is installed only on HTTP
-documents; errors from the application are still collected normally.
+The lifecycle event logger is installed only on HTTP documents. Errors from the application are still collected normally.
 
 The ordinary Review lost-response case checks owned failure/Retry in the active
 dialog and the exact persisted request body. It expects the recovered-outbox
@@ -855,11 +844,11 @@ The focused `BROWSER_DIRECT_RECEIPT_ONLY=1 BROWSER_DIRECT_REMAINING=1` probe sel
 `action-alerts.mjs` checks the owning form and the exact earlier refusal outside portals, without treating unrelated reader warnings as that job’s failure. Shared completion tests cover scoped subscriptions, coalesced owners, newer identical-message errors, and explicit opening Continue.
 
 
-`BROWSER_FOCUS=route-targets` reruns the nine route/empty-state target checks at the selected size and 320px. It measures the DOM rectangle's rendered height against the same 44px minimum: Firefox's protocol bounding box can round a 44px control to 43.999969px at a fractional screen position. This does not change the 2px action geometry checks. Statement fixture filenames use the context's media color scheme, so Light and Dark never reuse an undefined theme filename. Review Separate waits for the resolved card to disappear and checks its real success destination, connected heading and outside focus.
+The route and empty-state checks run at the selected size and 320px. It measures the DOM rectangle's rendered height against the same 44px minimum: Firefox's protocol bounding box can round a 44px control to 43.999969px at a fractional screen position. This does not change the 2px action geometry checks. Statement fixture filenames use the context's media color scheme, so Light and Dark never reuse an undefined theme filename. Review Separate waits for the resolved card to disappear and checks its real success destination, connected heading and outside focus.
 
 `BROWSER_FOCUS=post-add` resumes only the suites after Add, through first run, with the complete action-table gate. Combine it with the retained primary prefix and an Add rerun; it does not restart the matrix.
 
-Fourth-round targeted runs use `BROWSER_FOCUS=review-round` in every engine/persona at both sizes, plus one complete Chromium persona. Hand begins with a claimed queued draft and forces a failed-before-server POST before Retry. Statement Cancel forwards the actual POST then loses its response; a second locked statement in the same mounted view retains usable controls, newer password, focus and 2px geometry while the first job ends. Unit regressions additionally force reload replay, operation-specific markers, transient reads/404, known committed purged import results, late success/refusal/mapping ownership and one cancellation announcement.
+Hand begins with a claimed queued draft and forces a failed-before-server POST before Retry. Statement Cancel forwards the actual POST then loses its response; a second locked statement in the same mounted view retains usable controls, newer password, focus and 2px geometry while the first job ends. Unit regressions additionally force reload replay, operation-specific markers, transient reads/404, known committed purged import results, late success/refusal/mapping ownership and one cancellation announcement.
 
 The final cancellation probe holds the server-confirmed Cancel response while Apply finishes with another session selected, returns to the original session, then loses the reply. It requires the original Discard to remain busy until that reply ends, then become enabled without a false alert. Cancellation confirmation is tested independently of whether an announcement was shown.
 

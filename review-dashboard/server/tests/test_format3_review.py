@@ -309,6 +309,31 @@ class Format3ReviewTests(WriterFixture):
         self.seed_review()
         self.assertEqual(json.loads(self.history(1))["number"], 1)
 
+    def test_history_command_runs_directly_without_pythonpath(self):
+        import os
+        import subprocess
+        import sys
+        from support import APPLICATION
+
+        self.activate_format3()
+        env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(APPLICATION / "scripts/ledger/format3_review.py"),
+                "--root",
+                str(self.ledger),
+                "history",
+                "--change",
+                "1",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["number"], 1)
+
     def test_entry_history_reads_only_committed_audit_and_pages_the_same_events(self):
         from format3_store import Compatibility
         from read_cache import committed_inputs

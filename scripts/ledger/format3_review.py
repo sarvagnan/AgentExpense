@@ -1,7 +1,9 @@
 """Read the review and history rows of a ledger's SQLite store."""
 
 from pathlib import Path
+import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from format3_store import connect
 
 SOURCE = 25 * 1024 * 1024

@@ -271,7 +271,8 @@ function LoadScreen({ message, retry }: { message?: string; retry?: () => void }
               <summary>Details</summary>
               <p>{message}</p>
               <p>
-                If the data files are missing, run <code>npm run data</code>.
+                If the data files are missing, restart the server or run{" "}
+                <code>make dashboard-data</code> from the AgentExpense directory.
               </p>
             </details>
           </>

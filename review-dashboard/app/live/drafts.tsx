@@ -181,6 +181,40 @@ export function currencyPieces(
   }
   return fields.pay?.value ? fields : { ...fields, pay: piece(r.account, r.accountLabel) };
 }
+type WordsEdit = {
+  text: string;
+  write: () => ReturnType<typeof api.edit>;
+  pending: Promise<Error | null>;
+  settled: boolean;
+};
+/** The words last typed for each Queue item, kept while its detail is closed. */
+const wordsEdits = new Map<string, WordsEdit>();
+
+function queueWordsEdit(id: string, text: string, write: WordsEdit["write"]) {
+  const pending = Promise.resolve(wordsEdits.get(id)?.pending).then(async () => {
+    try {
+      await write();
+      return null;
+    } catch (e) {
+      return e as Error;
+    }
+  });
+  const edit = { text, write, pending, settled: false };
+  void pending.then(() => (edit.settled = true));
+  wordsEdits.set(id, edit);
+  return edit;
+}
+
+function lastWordsEdit(
+  id: string,
+): Promise<{ edit: WordsEdit; failure: Error | null } | undefined> {
+  const edit = wordsEdits.get(id);
+  if (!edit) return Promise.resolve(undefined);
+  return edit.pending.then((failure) =>
+    wordsEdits.get(id) === edit ? { edit, failure } : lastWordsEdit(id),
+  );
+}
+
 export function DraftDetail({
   draft: d,
   onAction,
@@ -201,7 +235,7 @@ export function DraftDetail({
   const answer = useAnswer(d),
     openedAs = useRef(d.state).current,
     [hand, setHand] = useState(initialEditing),
-    [text, setText] = useState(d.text),
+    [text, setText] = useState(() => wordsEdits.get(d.id)?.text ?? d.text),
     [busy, setBusy] = useState(false),
     [preparingDiscard, setPreparingDiscard] = useState(false),
     [error, setError] = useCommittedError(
@@ -224,8 +258,10 @@ export function DraftDetail({
         {saveReason}
       </p>
     ) : null;
-  const pending = useRef<Promise<unknown>>(Promise.resolve()),
-    [patterns, setPatterns] = useState<PatternData>({ people: [] });
+  const [patterns, setPatterns] = useState<PatternData>({ people: [] });
+  useEffect(() => {
+    if (d.state !== "editing") wordsEdits.delete(d.id);
+  }, [d.id, d.state]);
   useEffect(() => {
     let alive = true;
     if (d.state === "editing")
@@ -288,13 +324,15 @@ export function DraftDetail({
       ? fields.pay?.value === account || existingAccounts.some((p) => p.account === account)
       : ["bank", "card", "cash", "wallet", "loan"].includes(meta.kind || ""),
   );
-  async function act(fn: () => Promise<unknown>, message: string) {
+  async function act(
+    fn: (edit: Awaited<ReturnType<typeof lastWordsEdit>>) => Promise<unknown>,
+    message: string,
+  ) {
     setBusy(true);
     if (fn === discardCurrent) setPreparingDiscard(true);
     setError("");
     try {
-      await pending.current;
-      const result = await fn();
+      const result = await fn(await lastWordsEdit(d.id));
       await onAction();
       if (fn !== discardCurrent || result !== false) announce(message);
     } catch (e) {
@@ -331,6 +369,7 @@ export function DraftDetail({
     };
     const result = d.correction ? await discardEdit(d, { discard: send }) : await send();
     if (result?.trashed === false) return false;
+    wordsEdits.delete(d.id);
     answer.clear(true);
   }
   const discardNotice = preparingDiscard ? "Accepted. Keeping your edits…" : undefined;
@@ -598,8 +637,15 @@ export function DraftDetail({
                   className="button primary"
                   disabled={busy || blocked || (!text.trim() && !d.files.length)}
                   onClick={() =>
-                    void act(async () => {
+                    void act(async (latest) => {
+                      if (latest?.failure) {
+                        queueWordsEdit(d.id, latest.edit.text, latest.edit.write);
+                        const retry = await lastWordsEdit(d.id);
+                        if (retry?.failure) throw retry.failure;
+                        setError("");
+                      }
                       await api.save(d.id);
+                      wordsEdits.delete(d.id);
                     }, "Sent to the agent.")
                   }
                 >
@@ -636,13 +682,13 @@ export function DraftDetail({
                 </strong>
               </p>
               <h3>Create these accounts?</h3>
-              <ul className="account-list">
+              <ul className="account-question-list">
                 {d.account_question.accounts.map((a) => (
                   <li key={a}>{a}</li>
                 ))}
               </ul>
               <h3>Entry</h3>
-              <ul className="account-list">
+              <ul className="account-question-list">
                 {d.account_question.postings.map((p, i) => (
                   <li key={i}>
                     <span title={p.account}>
@@ -999,14 +1045,15 @@ export function DraftDetail({
                 onChange={(e) => {
                   const value = e.target.value;
                   setText(value);
-                  pending.current = pending.current
-                    .catch(() => {})
-                    .then(() => api.edit(d.id, value, pieces(value)))
-                    .then(() => undefined);
+                  const draftPieces = pieces(value);
+                  queueWordsEdit(d.id, value, () => api.edit(d.id, value, draftPieces));
                 }}
                 onBlur={() =>
-                  void pending.current
-                    .then(() => onAction())
+                  void lastWordsEdit(d.id)
+                    .then((latest) => {
+                      if (latest?.failure) throw latest.failure;
+                      return onAction();
+                    })
                     .catch((e) => setError((e as Error).message))
                 }
               />
@@ -1090,6 +1137,14 @@ export function DraftDetail({
 }
 export const isCorrectionId = (id: string) => /^[a-f0-9]{16}$/.test(id);
 export default function Drafts({ live }: { live: LiveDrafts }) {
+  useEffect(() => {
+    for (const draft of live.drafts) {
+      const edit = wordsEdits.get(draft.id);
+      if (draft.state !== "editing" || (edit?.settled && edit.text === draft.text))
+        wordsEdits.delete(draft.id);
+    }
+  }, [live.drafts]);
+
   const [reviewId, setReviewId] = useQueryState("review_issue_id", ""),
     [suggestionId] = useQueryState("review_suggestion_id", "");
   const [reviewSaved] = useQueryState("review_saved", ""),

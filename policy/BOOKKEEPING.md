@@ -164,7 +164,8 @@ audit time starts the window; otherwise the first ledger commit containing the I
 does. Entries present in the ledger's first commit have no known addition time and
 cannot be deleted. Delete moves the entry and evidence only it cites to the
 ledger's Trash. Restore keeps its ID, postings and original evidence paths, and
-marks a linked rule paid again. Restore is refused when a statement filed since the
+marks a linked rule paid again if it still exists. If the rule was deleted,
+Restore clears the link. Restore is refused when a statement filed since the
 removal covers the payment date without the entry. The audit records every
 deletion, restore, refusal, permanent removal and change to the time limits.
 

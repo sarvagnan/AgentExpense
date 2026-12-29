@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PyPdfError
 import agent_timeouts
 from agent import now
 from draft_time import client_context, ensure_context
@@ -674,12 +675,19 @@ class Statements:
                 raise ValueError("This statement is not waiting for a password.")
             try:
                 reader = PdfReader(self.folder(identity) / "original.pdf")
-                if not reader.decrypt(password):
-                    raise ValueError()
-                self.open_pdf(session, reader)
+                decrypted = reader.decrypt(password)
+            except OSError:
+                raise
             except Exception:
+                decrypted = False
+            if not decrypted:
+                raise ValueError("That password didn't open the file. Try again.")
+            try:
+                self.open_pdf(session, reader)
+            except PyPdfError:
                 raise ValueError(
-                    "That password didn't open the file. Try again."
+                    "The password is right, but the PDF's pages could not be read."
+                    " The file may be damaged."
                 ) from None
             return session
 

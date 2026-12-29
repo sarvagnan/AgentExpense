@@ -408,6 +408,24 @@ class OpeningTests(SetupFixture):
             setup_ledger.main(["--root", str(self.root / "missing"), "account"])
 
 
+class PrivateChecksTests(unittest.TestCase):
+    def test_timeout_preserves_stdout_and_stderr_as_text(self):
+        from io import StringIO
+        from subprocess import TimeoutExpired
+        from unittest.mock import patch
+
+        import private_checks
+
+        failure = TimeoutExpired(["fictional-check"], 1, b"a\nb\n", b"problem\xff\n")
+        out = StringIO()
+        with patch.object(private_checks.subprocess, "run", side_effect=failure):
+            result = private_checks.run_checks(
+                [("program", Path("fictional-check"))], Path.cwd(), out
+            )
+        self.assertEqual(result, 1)
+        self.assertIn("    a\n    b\n    problem�\n", out.getvalue())
+
+
 class FirstRunChangesTests(SetupFixture):
     """The first-run screen's single set of changes (review-dashboard/server/first_run.py)."""
 
@@ -500,3 +518,7 @@ class FirstRunChangesTests(SetupFixture):
             )
         with self.assertRaisesRegex(ValueError, "at least one"):
             setup_ledger.first_run_changes(self.root, "2026-11-05", [])
+
+
+if __name__ == "__main__":
+    unittest.main()

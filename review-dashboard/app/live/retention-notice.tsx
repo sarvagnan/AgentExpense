@@ -23,6 +23,7 @@ export type RetentionResult = {
   item_id?: string;
   entry_id?: string;
   description?: string;
+  unlinked_rules?: string[];
   refused?: boolean;
   reason?: string;
   data_stale?: boolean;

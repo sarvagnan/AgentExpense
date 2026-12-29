@@ -68,6 +68,8 @@ export function setMoneySettings(settings = {}, minorUnitOverrides = currencyMin
 export const moneySettings = () => ({ locale, defaultCurrency });
 const currencies = new Set(currencyCodes);
 export const isCurrency = (currency) => currencies.has(currency);
+export const isTypedCurrencyCode = (token, ledgerCodes) =>
+  token === token.toUpperCase() || ledgerCodes.has(token.toUpperCase());
 const minus = (text) => text.replace(/^-/, "−");
 const getCountFormat = () => {
   if (countFormat === undefined) countFormat = new Intl.NumberFormat(locale);

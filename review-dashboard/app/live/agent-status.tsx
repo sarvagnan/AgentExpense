@@ -62,6 +62,7 @@ export function FallbackNotice({
 export type AgentStatus = {
   routing?: {
     adapter: string;
+    connection?: number;
     model: string;
     effort: string;
     until: string | null;

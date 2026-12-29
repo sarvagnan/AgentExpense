@@ -807,6 +807,8 @@ class Worker:
                         draft["ledger_fix"].update(state="failed", message=str(exc))
                 elif isinstance(exc, agent.AgentFailure):
                     agent_timeouts.reset(draft)
+                    if exc.kind == "invalid_schema" and draft.get("ledger_fix"):
+                        draft["ledger_fix"].update(state="failed", message=str(exc))
                 if isinstance(exc, agent.AgentFailure) and exc.kind not in (
                     "bad_answer",
                     "invalid_schema",

@@ -94,9 +94,12 @@ def run_checks(checks, root: Path, out) -> int:
             )
             ok, output = result.returncode == 0, result.stdout + result.stderr
         except subprocess.TimeoutExpired as exc:
-            ok, output = (
-                False,
-                f"Timed out after {TIMEOUT:g} s.\n" + str(exc.output or ""),
+            ok = False
+            output = f"Timed out after {TIMEOUT:g} s.\n" + "".join(
+                stream.decode(errors="replace")
+                if isinstance(stream, bytes)
+                else stream or ""
+                for stream in (exc.stdout, exc.stderr)
             )
         except OSError as exc:
             ok, output = False, f"Could not run: {exc.strerror}."

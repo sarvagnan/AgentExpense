@@ -14,7 +14,9 @@ import { spawn, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { capture, contactSheet, shots } from "./capture.mjs";
-import { runSuite } from "./suites.mjs";
+import { runSuite, validateBrowserFocus } from "./suites.mjs";
+
+validateBrowserFocus(process.env.BROWSER_FOCUS);
 
 const source = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const cache = join(homedir(), ".cache/expense-playwright");

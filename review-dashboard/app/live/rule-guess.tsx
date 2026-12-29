@@ -11,13 +11,12 @@ import {
   paymentInPeriod,
   periodFor,
   ruleAmounts,
-  textAmounts,
   nextDueForPayment,
   varyingAmountCheck,
 } from "../../scripts/recurring-ui.mjs";
 import { RuleSummary, entryHref } from "../rules";
 import type { Composer } from "./composer";
-import { mentionsPoints } from "./builder";
+import { mentionsPoints, typedRuleAmount } from "./builder";
 import { type MatchResult, type Rule, rulesApi, useRules } from "./rules-api";
 /** Self-contained so the guess can move with the composer into a future layout. */
 export function RuleGuess({
@@ -260,17 +259,13 @@ export function RuleGuessChoice(props: Parameters<typeof FixedRuleChoice>[0]) {
   );
 }
 
-const currencies = new Set(Intl.supportedValuesOf("currency"));
 function useTypedAmount(text: string, code: string, currency: string) {
   const { locale = navigator.language } = dashboard.meta.ledger;
-  return useMemo(() => {
-    const explicit = (text.match(/\b[A-Za-z]{3}\b/g) || [])
-      .map((c) => c.toUpperCase())
-      .filter((c) => currencies.has(c));
-    return (explicit.length ? explicit.includes(code) : code === currency)
-      ? textAmounts(text, locale)[0]
-      : undefined;
-  }, [text, code, currency, locale]);
+  const accounts = dashboard.meta.accounts;
+  return useMemo(
+    () => typedRuleAmount(text, code, currency, locale, accounts),
+    [text, code, currency, locale, accounts],
+  );
 }
 
 function useRuleChoice(rule: Rule, date: string, amountChange = "") {

@@ -1,4 +1,5 @@
 //! Integer minor units provide an independent oracle for the decimal ledger.
+use agentexpense_core::documents::ancillary;
 use agentexpense_core::money::{BalanceLine, CostPer, Decimal, balance};
 use proptest::prelude::*;
 
@@ -26,6 +27,17 @@ fn posting<'a>(amount: &'a Decimal, commodity: &'a str) -> BalanceLine<'a> {
         amount,
         commodity,
         cost: None,
+    }
+}
+
+/// The words Python's `[^\W\d_]+` finds after `casefold`: İ becomes i and a combining dot.
+#[test]
+fn extra_costs_are_found_by_whole_words() {
+    for extra in ["Tax", "Late FEES", "İTax", "Tax2", "Food:Diſcount"] {
+        assert!(ancillary(extra), "{extra}");
+    }
+    for main in ["Tax½", "Taxi", "Coffee", "Roundings"] {
+        assert!(!ancillary(main), "{main}");
     }
 }
 

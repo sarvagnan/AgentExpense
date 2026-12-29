@@ -1,5 +1,17 @@
 import { hasExtension } from "../../scripts/ledger-modules.mjs";
-import { money, currencySymbol, moneySettings } from "../../scripts/formatting.mjs";
+import {
+  money,
+  currencySymbol,
+  isTypedCurrencyCode,
+  moneySettings,
+} from "../../scripts/formatting.mjs";
+import {
+  amountSeparators,
+  explicitCurrencies,
+  normalizeTextAmount,
+  stripAmountDates,
+  textAmounts,
+} from "../../scripts/recurring-ui.mjs";
 import type { Accounts } from "../account-metadata";
 import { formatCalendarDate, localDate } from "../../scripts/date-time.mjs";
 import {
@@ -135,7 +147,8 @@ const amountMatchers = new Map<
   { code: string; symbol: string; hint: string; matcher?: RegExp }
 >();
 let amountLocale: string | undefined;
-function amountMatcher(code: string, text: string) {
+let amountNumber: string | undefined;
+function amountMatcher(code: string, low: string, number: string) {
   let amount = amountMatchers.get(code);
   if (!amount) {
     const symbol = currencySymbol(code);
@@ -144,14 +157,104 @@ function amountMatcher(code: string, text: string) {
     amount = { code: code.toLowerCase(), symbol, hint };
     amountMatchers.set(code, amount);
   }
-  if (!text.includes(amount.code) && !(amount.symbol && text.includes(amount.hint))) return;
+  if (!low.includes(amount.code) && !(amount.symbol && low.includes(amount.hint))) return;
   if (amount.matcher) return amount.matcher;
   const marker = `(?:(?<![a-z])${escape(code)}(?![a-z])${amount.symbol && amount.symbol !== code ? `|${escape(amount.symbol)}` : ""})`;
   return (amount.matcher = new RegExp(
-    `${marker}\\s*(\\d[\\d,]*(?:\\.\\d+)?)|(?:\\b)(\\d[\\d,]*(?:\\.\\d+)?)\\s*${marker}(?![a-z])`,
-    "i",
+    `(?=((${marker})\\s*(${number})(?![.,]?\\d)|\\b(?<!\\d[.,])(${number})(?![.,]?\\d)\\s*(${marker})(?![a-z])))`,
+    "gi",
   ));
 }
+const namedMonth =
+  "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+const namedDay = `\\b(?:(\\d{1,2})\\s+(${namedMonth})|(${namedMonth})\\s+(\\d{1,2}))(?:(?:\\s*,\\s*|\\s+)((?:19|20)\\d{2}))?\\b`;
+
+function amountReading(locale = moneySettings().locale) {
+  const separators = amountSeparators(locale);
+  const { decimal, group } = separators;
+  const groupSpace = decimal === "," && group && /\s/.test(group) ? group : "";
+  const number = `\\d(?:[\\d.,${groupSpace}]*\\d)?`;
+  const grouping = group ? `|\\d{1,3}(?:${escape(group)}\\d{3})+` : "";
+  const valid =
+    decimal === ","
+      ? new RegExp(`^(?:\\d+${grouping})(?:,\\d+)?$`)
+      : /^(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?$/;
+  return {
+    number,
+    normalize: (value: string) => (valid.test(value) ? normalizeTextAmount(value, separators) : ""),
+  };
+}
+
+function* currencyAmounts(
+  text: string,
+  codes: Iterable<string | undefined>,
+  ledgerCodes: Set<string | undefined>,
+  reading: ReturnType<typeof amountReading>,
+) {
+  const { locale } = moneySettings();
+  if (locale !== amountLocale || reading.number !== amountNumber) {
+    amountMatchers.clear();
+    amountLocale = locale;
+    amountNumber = reading.number;
+  }
+  const low = text.toLowerCase();
+  for (const code of codes) {
+    if (!code || !/^[A-Z]{3}$/.test(code)) continue;
+    const matcher = amountMatcher(code, low, reading.number);
+    if (!matcher) continue;
+    for (const match of text.matchAll(matcher)) {
+      const marker = match[2] || match[5];
+      if (marker.toUpperCase() === code && !isTypedCurrencyCode(marker, ledgerCodes)) continue;
+      const raw = match[3] || match[4];
+      const at = match.index + (match[2] ? match[1].lastIndexOf(raw) : 0);
+      yield { code, fragment: match[1], at, value: reading.normalize(raw) };
+    }
+  }
+}
+
+export function typedRuleAmount(
+  text: string,
+  code: string,
+  currency: string,
+  locale: string,
+  accounts: Accounts,
+) {
+  const withoutDates = stripAmountDates(text.replace(new RegExp(namedDay, "gi"), " "), locale);
+  const ledgerCodes = new Set(Object.values(accounts).map((meta) => meta.currency));
+  const reading = amountReading(locale);
+  const matches = [
+    ...currencyAmounts(
+      withoutDates,
+      new Set([code, ...ledgerCodes, ...currencies]),
+      ledgerCodes,
+      reading,
+    ),
+  ];
+  if (
+    matches.length ||
+    /\p{Sc}/u.test(withoutDates) ||
+    explicitCurrencies(withoutDates, accounts).size
+  ) {
+    const values = new Set<number>();
+    for (const match of matches) {
+      if (match.code !== code) continue;
+      if (
+        matches.some(
+          (other) =>
+            other.code !== code &&
+            other.at === match.at &&
+            other.fragment.length >= match.fragment.length,
+        )
+      )
+        continue;
+      if (!match.value) return undefined;
+      values.add(Number(match.value));
+    }
+    return values.size === 1 ? [...values][0] : undefined;
+  }
+  return code === currency ? textAmounts(withoutDates, locale)[0] : undefined;
+}
+
 /** A ride's service as typed: "Cedar Taxi" rather than the matched key "taxi"; the key alone keeps its typed case. */
 function rideService(text: string, rest: string, hit?: string) {
   if (!hit) return "";
@@ -213,7 +316,7 @@ export function buildSentence(
       (p) => p.keys?.some((k) => matchesWord(patternText, k)) || merchant?.pattern === p.id,
     ) || NEW;
   const known = merchant?.name;
-  let rest = low;
+  let rest = text.replace(/’/g, "'");
   const typed: Record<string, string> = {};
   const take = (re: RegExp, key: string, value: (m: RegExpMatchArray) => string = (m) => m[1]) => {
     const m = rest.match(re);
@@ -227,59 +330,58 @@ export function buildSentence(
       const day = `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
       return validDay(day) ? day : "";
     }) ||
-    take(/\byesterday\b/, "date", () =>
+    take(/\byesterday\b/i, "date", () =>
       new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10),
     ) ||
-    take(/\btoday\b/, "date", () => today) ||
-    take(
-      /\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b/,
-      "date",
-      (m) => {
-        const n =
-          [
-            "jan",
-            "feb",
-            "mar",
-            "apr",
-            "may",
-            "jun",
-            "jul",
-            "aug",
-            "sep",
-            "oct",
-            "nov",
-            "dec",
-          ].indexOf(m[2].slice(0, 3)) + 1;
-        const day = `${m[3] || today.slice(0, 4)}-${String(n).padStart(2, "0")}-${m[1].padStart(2, "0")}`;
-        return validDay(day) ? day : "";
-      },
-    );
+    take(/\btoday\b/i, "date", () => today) ||
+    take(new RegExp(namedDay, "i"), "date", (m) => {
+      const n =
+        [
+          "jan",
+          "feb",
+          "mar",
+          "apr",
+          "may",
+          "jun",
+          "jul",
+          "aug",
+          "sep",
+          "oct",
+          "nov",
+          "dec",
+        ].indexOf((m[2] || m[3]).slice(0, 3).toLowerCase()) + 1;
+      const dayOfMonth = m[1] || m[4];
+      const suffix = `-${String(n).padStart(2, "0")}-${dayOfMonth.padStart(2, "0")}`;
+      const year = today.slice(0, 4);
+      let day = `${m[5] || year}${suffix}`;
+      if (
+        !m[5] &&
+        Date.UTC(Number(year), n - 1, Number(dayOfMonth)) - Date.parse(today) > 31 * 86400000
+      )
+        day = `${String(Number(year) - 1).padStart(4, "0")}${suffix}`;
+      return validDay(day) ? day : "";
+    });
   if (hasExtension(data, "fuel")) {
-    take(/\b(\d+(?:\.\d+)?)\s*(?:litres?|liters?|ltr|l)\b/, "litres");
-    take(/\b(\d+(?:\.\d+)?)\s*km\b/, "km");
+    take(/\b(\d+(?:\.\d+)?)\s*(?:litres?|liters?|ltr|l)\b/i, "litres");
+    take(/\b(\d+(?:\.\d+)?)\s*km\b/i, "km");
   }
   // Explicit ISO codes and recognizable currency symbols are evidence. An
   // unmarked amount inherits its selected payment account's currency below.
-  const { locale, defaultCurrency } = moneySettings();
-  if (locale !== amountLocale) {
-    amountMatchers.clear();
-    amountLocale = locale;
+  const { defaultCurrency } = moneySettings();
+  const ledgerCodes = new Set(Object.values(data.payments || {}).map((meta) => meta.currency));
+  const codes = new Set([defaultCurrency, ...ledgerCodes, ...currencies]);
+  const reading = amountReading();
+  const match = currencyAmounts(rest, codes, ledgerCodes, reading).next().value;
+  if (match?.value) {
+    typed.amount = match.value;
+    typed.currency = match.code;
+    rest = rest.replace(match.fragment, " ");
   }
-  const codes = new Set([
-    defaultCurrency,
-    ...Object.values(payments).map((meta) => meta.currency),
-    ...currencies,
-  ]);
-  for (const code of codes) {
-    if (!code || !/^[A-Z]{3}$/.test(code)) continue;
-    const matcher = amountMatcher(code, rest);
-    if (matcher && take(matcher, "amount", (m) => (m[1] || m[2]).replace(/,/g, ""))) {
-      typed.currency = code;
-      break;
-    }
-  }
-  if (!typed.amount && !points)
-    take(/(\d[\d,]*(?:\.\d+)?)(?![\d.])/, "amount", (m) => m[1].replace(/,/g, ""));
+  rest = rest.toLowerCase();
+  if (!match && !points)
+    take(new RegExp(`(?<!\\d[.,])(?<!\\d)(${reading.number})(?![.,]?\\d)`), "amount", (m) =>
+      reading.normalize(m[1]),
+    );
   const generic = new Set(["card", "bank", "cash", "wallet", "loan", "person"]);
   const matches = new Set<string>();
   let ambiguousPay = false;

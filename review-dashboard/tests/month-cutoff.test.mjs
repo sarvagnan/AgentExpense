@@ -158,6 +158,22 @@ test("Explorer labels same-day comparisons and category keys; Forecast uses toda
   assert.match(current, /recorded through 17 Jul/);
   assert.match(current, /vs June by day 17/);
   assert.match(current, /aside-section-head.*by day 17/s);
+  const refunded = structuredClone(data);
+  const month = refunded.months.find((row) => row.month === "2026-07" && row.currency === "GBP");
+  const category = month.categories[0].category;
+  const euroMonth = refunded.months.find(
+    (row) => row.month === month.month && row.currency === "EUR",
+  );
+  if (euroMonth) euroMonth.count = Math.max(1, euroMonth.count);
+  else refunded.months.push({ ...month, currency: "EUR", count: 1, comparison: null });
+  month.categories[0].amount = -25;
+  month.comparison.categories = [{ category, amount: -10 }];
+  runtime.setData({ dashboard: refunded, review: {}, fuel: {} });
+  const mixed = renderToStaticMarkup(createElement(Explorer, { month: "2026-07", setMonth() {} }));
+  assert.match(mixed, /class="mixed-categories"/);
+  assert.match(mixed, /class="bar-current net-refund"/);
+  assert.match(mixed, /class="bar-previous net-refund"/);
+  runtime.setData({ dashboard: data, review: {}, fuel: {} });
   const past = renderToStaticMarkup(createElement(Explorer, { month: "2026-06", setMonth() {} }));
   assert.match(past, /vs May · whole month/);
   assert.match(past, /aside-section-head.*whole month/s);

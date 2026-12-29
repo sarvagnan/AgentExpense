@@ -159,11 +159,10 @@ class ManifestTests(Fixture):
         path = self.root / "ledger.json"
         older = "This ledger uses format {}. Convert it with AgentExpense 0.3.17 first (docs/VERSIONS.md)."
         newer = f"This app reads format {CURRENT_FORMAT}; this ledger uses format {{}}; a newer AgentExpense is needed."
-        for version, message in [
-            (0, older),
-            (CURRENT_FORMAT - 1, older),
-            (CURRENT_FORMAT + 1, newer),
-        ]:
+        dump(path, dict(format=3))
+        with self.assertRaisesRegex(ValueError, "SQLite.*export or hand edit"):
+            load(self.root)
+        for version, message in [(0, older), (CURRENT_FORMAT - 1, older), (4, newer)]:
             if version == 0:
                 path.unlink()
             else:

@@ -985,7 +985,7 @@ class RefusalParityTests(unittest.TestCase):
                 (
                     "new format",
                     "format",
-                    set_field(["format"], 3),
+                    set_field(["format"], 4),
                     r"newer AgentExpense",
                 ),
                 ("uuid", "id", set_field(["id"], "not a uuid"), r"ledger\.json\.id"),

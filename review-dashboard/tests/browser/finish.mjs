@@ -177,11 +177,13 @@ export async function runFinish({
   await expect(page.locator(".draft-detail")).toContainText("Shared:Accounts Receivable:Finch");
   await expect(page.locator(".draft-detail .queue-pieces:empty")).toHaveCount(0);
   // B-2 P12: the new account stays an exact path; the entry's existing accounts read as the app names them.
-  const lines = await page
-    .locator(".draft-detail .account-list")
-    .last()
-    .locator("li > span:first-child")
-    .allTextContents();
+  const lists = page.locator(".draft-detail .account-question ul");
+  await expect(lists).toHaveCount(2);
+  for (const list of await lists.all()) {
+    await expect(list).toHaveCSS("position", "static");
+    await expect(list).toHaveCSS("max-height", "none");
+  }
+  const lines = await lists.last().locator("li > span:first-child").allTextContents();
   assert.ok(
     lines.includes("Shared:Accounts Receivable:Finch"),
     "The new account keeps its exact path",

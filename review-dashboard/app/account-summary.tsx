@@ -1849,6 +1849,7 @@ function DetailedAccounts() {
                 >
                   <p className="metric-label">
                     {group === "Credit cards" &&
+                    memberCount > 0 &&
                     Object.values(total).every((value) => (value as number) < 0)
                       ? "Credit on cards"
                       : GROUP_LABEL[group].total}
