@@ -1097,8 +1097,7 @@ export default function StatementDetail({
               match={(item) =>
                 !!selected &&
                 (item.path === `statements/${selected.id}/apply` ||
-                  item.path === `statements/${selected.id}` ||
-                  item.path === `statements/${selected.id}/restore`)
+                  item.path === `statements/${selected.id}`)
               }
             />
             <div className="statement-actions">
@@ -1447,7 +1446,6 @@ export default function StatementDetail({
                 )}
               </div>
               <aside className="panel statement-apply">
-                <PanelHeader title="Apply" meta={left ? `${left} to decide` : "Ready to apply"} />
                 <div className="panel-body">
                   <details>
                     <summary>Statement totals and changes</summary>

@@ -408,10 +408,6 @@ class OpeningTests(SetupFixture):
             setup_ledger.main(["--root", str(self.root / "missing"), "account"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FirstRunChangesTests(SetupFixture):
     """The first-run screen's single set of changes (review-dashboard/server/first_run.py)."""
 

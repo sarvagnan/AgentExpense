@@ -261,7 +261,6 @@ def apply(
     actor="user",
     trailer=None,
     prepare_receipt=None,
-    defer=None,
 ):
     if not re.fullmatch("[0-9a-f]{32}", op_id) or not re.fullmatch(
         "[0-9a-f]{16}", entry_id

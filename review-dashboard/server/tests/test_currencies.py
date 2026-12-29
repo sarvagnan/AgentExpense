@@ -1,7 +1,6 @@
 """Offline multi-currency proposals, settings commits and statement application."""
 
 from concurrent.futures import ThreadPoolExecutor
-from decimal import Decimal
 import threading
 from unittest.mock import patch
 from support import (
@@ -18,7 +17,7 @@ from setup_writes import plan_setup
 from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf
 from statements import Statements
-from statement_rules import convert, foreign
+from statement_rules import conversion_allocation
 from agent import prompt_for, statement_result
 
 CARD = "Liabilities:Plastic:Lumen"
@@ -396,16 +395,11 @@ class CurrencyTests(Fixture):
         )
         self.assertEqual(entry["postings"][1]["commodity"], "USD")
         row = {**parse_text(text)["rows"][0], "amount": "121.00"}
-        self.assertEqual(foreign(entry, "USD")["commodity"], "EUR")
-        convert(entry, row, CARD)
-        self.assertEqual(entry["postings"][0]["cost"]["amount"], "121.00")
-        self.assertEqual(entry["postings"][0]["cost"]["commodity"], "USD")
-        self.assertIn("replaces 120.00 USD", entry["notes"][-1])
+        currency, _, shares = conversion_allocation(entry, row, CARD)
+        self.assertEqual((currency, shares), ("USD", ["121.00"]))
 
     def test_mixed_sign_foreign_postings_share_the_billed_amount_by_signed_size(self):
         # +100 USD with a -10 USD discount, billed 7500.00 INR: shares 8333.33 and -833.33 net exactly.
-        from statement_rules import convert
-
         card = "Liabilities:Credit Cards:Fictional Card"
 
         def entry():
@@ -436,21 +430,8 @@ class CurrencyTests(Fixture):
             foreignCurrency="USD",
             direction="Debit",
         )
-        value = entry()
-        convert(value, row, card)
-        self.assertEqual(
-            [p["cost"] for p in value["postings"][:2]],
-            [
-                dict(amount="8333.33", commodity="INR", per="total"),
-                dict(amount="833.33", commodity="INR", per="total"),
-            ],
-        )
-        self.assertEqual(value["postings"][2]["amount"], "-7500.00")
-        signed = sum(
-            Decimal(p["cost"]["amount"]) * (1 if Decimal(p["amount"]) > 0 else -1)
-            for p in value["postings"][:2]
-        )
-        self.assertEqual(signed + Decimal(value["postings"][2]["amount"]), 0)
+        currency, _, shares = conversion_allocation(entry(), row, card)
+        self.assertEqual((currency, shares), ("INR", ["8333.33", "833.33"]))
         # Three equal postings: the leftover cent goes to one of them and the total stays exact.
         value = store_entry(
             "0000000000000010",
@@ -467,7 +448,7 @@ class CurrencyTests(Fixture):
             ]
             + [posting(card, "-3.00", "INR")],
         )
-        convert(
+        _, _, shares = conversion_allocation(
             value,
             dict(
                 amount="100.00",
@@ -478,7 +459,7 @@ class CurrencyTests(Fixture):
             card,
         )
         self.assertEqual(
-            sorted(p["cost"]["amount"] for p in value["postings"][:3]),
+            sorted(shares),
             ["33.33", "33.33", "33.34"],
         )
         # A share that can't keep its posting's sign refuses instead of writing an unbalanced entry.
@@ -503,7 +484,7 @@ class CurrencyTests(Fixture):
             ],
         )
         with self.assertRaisesRegex(ValueError, "can't be split"):
-            convert(
+            conversion_allocation(
                 value,
                 dict(
                     amount="1.00",
@@ -514,7 +495,7 @@ class CurrencyTests(Fixture):
                 card,
             )
         with self.assertRaisesRegex(ValueError, "opposite ways"):
-            convert(entry(), {**row, "direction": "Credit"}, card)
+            conversion_allocation(entry(), {**row, "direction": "Credit"}, card)
 
     def test_printed_mismatch_and_missing_foreign_currency_stop(self):
         self.setup_currencies()

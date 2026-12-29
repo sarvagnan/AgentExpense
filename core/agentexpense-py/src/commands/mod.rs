@@ -1,11 +1,6 @@
-//! One binding for all write families. Each family can add input projections here.
+//! One binding for all write families.
 
-mod add_edit;
-mod retention;
-mod review;
 mod rules;
-mod setup;
-mod statements;
 
 use ::agentexpense_core::commands::{self, Plan};
 use pyo3::exceptions::PyValueError;

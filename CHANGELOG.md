@@ -16,6 +16,11 @@ that fails and keep its output.
 
 - CI and browser test containers now use Python 3.15.3 and uv 0.14.0. Every CI job reads the uv version from one place, so the weekly upgrade moves them together.
 
+### Removed
+
+- The unused `POST /api/statements/{id}/keep` route. A discarded statement stays in Trash for the shared time limit.
+- About 5,200 lines of code, styles, tests and saved prompts that nothing used.
+
 ### Fixed
 
 - The weekly Python and uv upgrade check builds the Rust core before its suites, which need it since every test ledger is SQLite.

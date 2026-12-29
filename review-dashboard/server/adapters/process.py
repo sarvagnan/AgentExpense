@@ -3,7 +3,6 @@
 import os
 import signal
 import threading
-from .base import AdapterError
 
 
 def kill(process):

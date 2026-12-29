@@ -158,7 +158,6 @@ type ForecastLine = {
   slot: number | undefined;
   color: string | undefined;
   points: Point[];
-  total: number;
 };
 type VisibleForecastLine = ForecastLine & { slot: number; color: string };
 type ForecastTableRow = {
@@ -1162,7 +1161,6 @@ const CurrencyForecast = memo(function CurrencyForecast({
       return {
         month: item.month,
         points: cumulative(dailyMap, 0, daysInMonth(item.month)),
-        total: item.total,
       };
     });
     const avgVar = forecast.variable.portions.reduce((sum, portion) => sum + portion.average, 0);
@@ -1288,7 +1286,6 @@ const CurrencyForecast = memo(function CurrencyForecast({
         slot,
         color: slot !== undefined ? SLOTS[slot] : undefined,
         points: item.points,
-        total: item.total,
       };
     });
     const vis = allLines.filter((line): line is VisibleForecastLine => line.color !== undefined);

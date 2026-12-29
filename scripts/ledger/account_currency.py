@@ -31,10 +31,7 @@ def _opening_delta(postings, old):
 
 
 def _check_account_currency(documents, root, manifest, account, code):
-    """Validate an account currency change without copying or mutating documents.
-
-    Returns the paths whose opening-balance entries touch ``account``.
-    """
+    """Validate an account currency change without copying or mutating documents."""
     declared = documents[root / "data/accounts.json"]
     metadata = declared["accounts"].get(account)
     if not metadata or not metadata.get("currency"):
@@ -44,12 +41,10 @@ def _check_account_currency(documents, root, manifest, account, code):
     check_code(code)
     old = metadata["currency"]
     start_date = manifest.get("startDate")
-    touched = []
     for path, rows in documents.items():
         if path.name != "forecast.json" and path.parent.name != "expenses":
             continue
         is_expenses = path.parent.name == "expenses"
-        file_touched = False
         for entry in rows:
             entry_postings = entry["postings"]
             postings = [p for p in entry_postings if p["account"] == account]
@@ -79,14 +74,10 @@ def _check_account_currency(documents, root, manifest, account, code):
                 raise ValueError(
                     f"{account}: opening balance has no matching equity currency {old}"
                 )
-            file_touched = True
-        if file_touched:
-            touched.append(path)
     if any(
         s["account"] == account for s in documents[root / "data/card-statements.json"]
     ):
         raise ValueError(f"{account}: currency is fixed by a filed statement")
-    return touched
 
 
 def can_change_currency(documents, root, account, *, manifest=None):

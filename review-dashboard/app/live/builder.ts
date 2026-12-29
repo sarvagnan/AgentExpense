@@ -10,26 +10,9 @@ import {
 /** Pure sentence builder. Values are suggestions for the draft agent, never ledger writes. */
 export type Source = "typed" | "usual" | "agent" | "missing";
 export type Piece = { value: string; source: Source; shown: string };
-export type PatternStats = {
-  count: number;
-  last: {
-    date: string;
-    description: string;
-    amount: string;
-    currency?: string | null;
-    litres?: string;
-  }[];
-  usualPay: string | null;
-  usualShare: number;
-  usualExpense: string | null;
-  usualCategory?: string | null;
-  known?: string[];
-};
 export type PatternData = {
   extensions?: Record<string, unknown>;
-  patterns: Record<string, PatternStats>;
   people: string[];
-  accounts: string[];
   payments?: Accounts;
   merchants?: Record<
     string,
@@ -85,41 +68,30 @@ export const SOURCES: Record<Source, string> = {
   missing: "Missing",
 };
 export const payLabel = (value: string, accounts: Accounts = {}) => accountLabel(value, accounts);
-type Pattern = { id: string; name: string; keys?: string[]; pieces: string[]; sentence: string };
+type Pattern = { id: string; keys?: string[]; pieces: string[] };
 export const PATTERN_DEFS: Pattern[] = [
   {
     id: "fuel",
-    name: "Fuel",
     keys: ["petrol", "fuel", "diesel", "bunk"],
     pieces: ["amount", "litres", "km", "outlet", "pay", "date", "vehicle"],
-    sentence:
-      "Fuel at {outlet} for {amount}: {litres} over {km}, paid with {pay}, {date}, for {vehicle}.",
   },
   {
     id: "ride",
-    name: "Auto or cab",
     keys: ["auto", "cab", "taxi", "ride"],
     pieces: ["amount", "service", "route", "pay", "date"],
-    sentence: "{service} {route} for {amount}, paid with {pay}, {date}.",
   },
   {
     id: "sub",
-    name: "Subscription renewal",
     keys: ["renewed", "renewal", "subscription"],
     pieces: ["service", "amount", "plan", "pay", "charged", "date"],
-    sentence:
-      "{service} renewed for {amount}, plan {plan}, on {pay}, {charged} charged to the account, {date}.",
   },
   {
     id: "dining",
-    name: "Eating out",
     keys: ["dinner", "lunch", "breakfast", "snacks", "coffee"],
     pieces: ["amount", "place", "pay", "date"],
-    sentence: "Eating out at {place} for {amount}, paid with {pay}, {date}.",
   },
   {
     id: "payback",
-    name: "Paid back",
     keys: [
       "payment from",
       "repayment",
@@ -132,30 +104,23 @@ export const PATTERN_DEFS: Pattern[] = [
       "returned",
     ],
     pieces: ["person", "amount", "purpose", "pay", "date"],
-    sentence: "{person} paid you back {amount} for {purpose}, into {pay}, {date}.",
   },
   {
     id: "cardbill",
-    name: "Card bill payment",
     keys: ["card bill", "bill payment", "paid my card", "credit card bill"],
     pieces: ["amount", "pay", "date"],
-    sentence: "Card bill of {amount} paid from {pay}, {date}.",
   },
   {
     id: "rewards",
-    name: "Card rewards",
     keys: ["cashback", "rewards", "reward"],
     pieces: ["amount", "pay", "date"],
-    sentence: "Card rewards of {amount} credited to {pay}, {date}.",
   },
 ];
 export const availablePatterns = (manifest: { extensions?: unknown }) =>
   PATTERN_DEFS.filter((p) => p.id !== "fuel" || hasExtension(manifest, "fuel"));
 const NEW: Pattern = {
   id: "new",
-  name: "Something new",
   pieces: ["what", "amount", "pay", "date"],
-  sentence: "{what} for {amount}, paid with {pay}, {date}.",
 };
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const words = (s: string) =>
@@ -247,7 +212,6 @@ export function buildSentence(
     priority.find(
       (p) => p.keys?.some((k) => matchesWord(patternText, k)) || merchant?.pattern === p.id,
     ) || NEW;
-  const stats = data.patterns[pattern.id];
   const known = merchant?.name;
   let rest = low;
   const typed: Record<string, string> = {};
@@ -452,11 +416,7 @@ export function buildSentence(
     }
   return {
     pattern: pattern.id,
-    name: pattern.name,
-    sentence: pattern.sentence,
     fields,
-    stats,
-    empty: !text.trim() && !hasFiles,
   };
 }
 export type BuiltSentence = ReturnType<typeof buildSentence>;

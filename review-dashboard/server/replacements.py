@@ -8,7 +8,6 @@ from transactions import ProposalError
 from store import entries, validate
 from strict_check import StrictCheckError, check as strict_check
 
-_REAL_STRICT_CHECK = strict_check
 from confirmed_balances import enforce_locks, enforce_order, raise_failure
 
 

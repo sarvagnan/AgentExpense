@@ -13,18 +13,14 @@ import {
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
-  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 
 import { count as formatCount } from "./formatting";
 export {
   money,
-  moneyWhole,
   compactMoney,
-  axisMoney,
   currencySymbol,
-  count,
   units,
   moneyTotal,
   sumCurrencies,
@@ -84,13 +80,10 @@ export type IconName =
   | "integrity"
   | "copy"
   | "pending"
-  | "flag"
   | "check"
   | "import"
   | "export"
   | "fuel"
-  | "keyboard"
-  | "filter"
   | "stack"
   | "pencil"
   | "alert"
@@ -100,7 +93,6 @@ export type IconName =
   | "chevron-up-down"
   | "sun"
   | "moon"
-  | "appearance"
   | "plus"
   | "trash";
 const ICONS: Record<IconName, ReactNode> = {
@@ -186,12 +178,6 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="M12 7.5V12l3 2" />
     </>
   ),
-  flag: (
-    <>
-      <path d="M6 20.5V4" />
-      <path d="M6 4.5h10.5l-2 3.8 2 3.7H6" />
-    </>
-  ),
   check: <path d="m5.5 12.5 4.2 4.2 8.8-9.2" />,
   import: (
     <>
@@ -211,13 +197,6 @@ const ICONS: Record<IconName, ReactNode> = {
       <path d="M14.5 8.5h2a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 0 3 0V8.5L18.5 6" />
     </>
   ),
-  keyboard: (
-    <>
-      <rect x="2.5" y="6" width="19" height="12" rx="2" />
-      <path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7.5 14h9" />
-    </>
-  ),
-  filter: <path d="M4 6h16M7 12h10M10 18h4" />,
   stack: (
     <>
       <rect x="4" y="10" width="16" height="10" rx="2" />
@@ -262,12 +241,6 @@ const ICONS: Record<IconName, ReactNode> = {
     </>
   ),
   moon: <path d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10Z" />,
-  appearance: (
-    <>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 3.5v17a8.5 8.5 0 0 0 0-17Z" fill="currentColor" />
-    </>
-  ),
   plus: <path d="M12 5.5v13M5.5 12h13" />,
 };
 export function Icon({ name, label }: { name: IconName; label?: string }) {
@@ -1225,29 +1198,6 @@ export function useScrollMemory(key: string, selectedSelector?: string) {
       cancelAnimationFrame(frame);
     };
   }, [key]); // Once per view: later selection changes scroll themselves into view.
-}
-
-/** Keeps a scrolling pane's position across reloads (a list, an inspector), restored once on open. */
-export function useElementScroll(ref: RefObject<HTMLElement | null>, key: string) {
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element || typeof window === "undefined") return;
-    const storageKey = `ledger-scroll:${key}`;
-    const saved = Number(sessionRead(storageKey) || 0);
-    if (saved) element.scrollTop = saved;
-    let frame = 0;
-    const save = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() =>
-        sessionWrite(storageKey, String(Math.round(element.scrollTop))),
-      );
-    };
-    element.addEventListener("scroll", save, { passive: true });
-    return () => {
-      element.removeEventListener("scroll", save);
-      cancelAnimationFrame(frame);
-    };
-  }, [ref, key]);
 }
 
 /** A source that names a file, as opposed to a note such as "user-provided fuel log". */

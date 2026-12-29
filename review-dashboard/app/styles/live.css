@@ -407,8 +407,6 @@
   }
   .dialog-layer:has(.piece-editor) .dialog {
     position: absolute;
-    left: max(12px, var(--piece-left));
-    top: max(12px, var(--piece-top));
     border: 1px solid var(--control-border);
   }
 }
@@ -485,13 +483,6 @@
   .piece-editor .field {
     min-height: 44px;
     font-size: 16px;
-  }
-  .piece-editor .button {
-    min-height: 44px;
-  }
-  .dialog-layer:has(.piece-editor) .icon-button {
-    min-width: 44px;
-    min-height: 44px;
   }
   .draft-workspace {
     display: block;
@@ -1023,9 +1014,6 @@
   border-radius: 6px;
   background: var(--surface-sunken);
 }
-.currency-form > .button {
-  justify-self: end;
-}
 .drafts-page .statements-page {
   min-width: 0;
 }
@@ -1140,9 +1128,6 @@
   border: 0;
   border-top: 1px solid var(--separator);
   border-radius: 0;
-}
-.statement-current .statement-apply > .panel-header {
-  display: none;
 }
 .statement-current .statement-apply .panel-body {
   padding: 16px 0 0;
@@ -1576,8 +1561,6 @@
   margin-top: 14px;
 }
 .rule-saved {
-  padding: 18px;
-  margin: 0 auto 20px;
   max-width: 1130px;
 }
 .rule-saved header,
@@ -1587,7 +1570,6 @@
   justify-content: space-between;
   gap: 12px;
 }
-.rule-saved h2,
 .rule-row h2 {
   font-size: 18px;
   margin: 0;
@@ -1707,17 +1689,14 @@
   .rule-guess {
     padding: 14px;
   }
-  .rule-saved header {
-    flex-wrap: wrap;
-  }
   .forecast-sections {
     padding: var(--space-4) var(--space-4) 0;
   }
 }
 
 .hand-finish input[readonly] {
-  background: var(--surface-alt, transparent);
-  color: var(--muted);
+  background: transparent;
+  color: inherit;
   cursor: default;
   opacity: 0.8;
 }

@@ -18,8 +18,6 @@ export type LedgerCheckItem = {
   more: number;
   since: string | null;
   changes: "known" | "first" | "missing";
-  changes_known: boolean;
-  accounts: string[] | null;
   block: { accounts: string[] | null; reason: string };
   fix: {
     draft_id: string;

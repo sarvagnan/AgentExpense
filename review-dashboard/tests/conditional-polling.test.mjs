@@ -28,14 +28,12 @@ test("request(..., { conditional: true }), api.health(), and api.list() reuse 30
     () => Response.json({ ok: false }, { headers: { ETag: 'W/"health-bad"' } }),
     // 8. api.health() -> 200 ok: true (must NOT send W/"health-bad")
     () => Response.json({ ok: true }, { headers: { ETag: 'W/"health-2"' } }),
-    // 9. request("trash", { conditional: true }) after clearConditionalCache -> 200
-    () => Response.json({ items: [] }, { headers: { ETag: 'W/"trash-2"' } }),
-    // 10. api.list() -> 200 with ETag
+    // 9. api.list() -> 200 with ETag
     () =>
       Response.json([{ id: "draft-1", state: "editing", text: "Coffee", files: [] }], {
         headers: { ETag: 'W/"list-1"' },
       }),
-    // 11. api.list() -> 304
+    // 10. api.list() -> 304
     () => new Response(null, { status: 304 }),
   ];
   const h = hookHarness(
@@ -96,21 +94,16 @@ test("request(..., { conditional: true }), api.health(), and api.list() reuse 30
       "ok: false health responses must never be cached",
     );
 
-    // clearConditionalCache clears cached ETags
-    h.exports.clearConditionalCache();
-    await h.exports.request("trash", { conditional: true });
-    assert.equal(calls[8].ifNoneMatch, undefined, "clearConditionalCache resets cached ETags");
-
     // api.list uses conditionalList and hits 304
     const list1 = await h.exports.api.list();
     assert.equal(list1.length, 1);
     assert.equal(list1[0].id, "draft-1");
-    assert.equal(calls[9].ifNoneMatch, undefined);
+    assert.equal(calls[8].ifNoneMatch, undefined);
 
     const list2 = await h.exports.api.list();
     assert.equal(list2.length, 1);
     assert.equal(list2[0].id, "draft-1");
-    assert.equal(calls[10].ifNoneMatch, 'W/"list-1"');
+    assert.equal(calls[9].ifNoneMatch, 'W/"list-1"');
   } finally {
     h.close();
   }

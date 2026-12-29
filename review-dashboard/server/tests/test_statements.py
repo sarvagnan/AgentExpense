@@ -1084,8 +1084,7 @@ class StatementTests(Fixture):
         self.checkpoint("Example card baseline")
 
     def queue_card(self, sessions):
-        pdf = statement_pdf()
-        session = sessions.create(pdf, "Example.pdf")
+        session = sessions.create(statement_pdf(), "Example.pdf")
         identity = session["id"]
         sessions.read(session)
         sessions.decide(
@@ -1097,7 +1096,7 @@ class StatementTests(Fixture):
             dict(action="account", account="Assets:Bank:Savings Account"),
         )
         sessions.queue_apply(identity)
-        return identity, pdf
+        return identity
 
     def apply_pending_card(self, documents, year, text, *, choices=None):
         from store import dump
@@ -1188,7 +1187,7 @@ class StatementTests(Fixture):
     def test_old_checklist_cannot_be_queued_or_filed_after_upgrade(self):
         self.setup_card()
         sessions = Statements(self.settings)
-        identity, _ = self.queue_card(sessions)
+        identity = self.queue_card(sessions)
         queued = sessions.get(identity)
         queued["plan"]["match_rule_version"] = MATCH_RULE_VERSION - 1
         sessions.put(queued)
@@ -1257,7 +1256,7 @@ class StatementTests(Fixture):
         self.setup_card()
         with self.client(worker=False) as client:
             sessions = client.app.state.statements
-            identity, _ = self.queue_card(sessions)
+            identity = self.queue_card(sessions)
             # An audit-only change (a Queue discard) keeps the checklist: no upload again.
             uploaded = self.head()
             draft = self.create(client, "Fictional note", upload=False)
@@ -1312,7 +1311,7 @@ class StatementTests(Fixture):
             sessions = client.app.state.statements
             other = sessions.create(statement_pdf(), "Again.pdf")
             sessions.read(other)
-            identity, _ = self.queue_card(sessions)
+            identity = self.queue_card(sessions)
             with (
                 patch.object(
                     StatementTransaction, "apply_statement", stop_after_commit
@@ -1340,7 +1339,7 @@ class StatementTests(Fixture):
         self.setup_card()
         with self.client(worker=False) as client:
             sessions = client.app.state.statements
-            stale, _ = self.queue_card(sessions)
+            stale = self.queue_card(sessions)
             added = client.post(
                 "/api/accounts",
                 json=dict(kind="card", name="Willow Card", currency="INR"),
@@ -1351,7 +1350,7 @@ class StatementTests(Fixture):
             refused = sessions.get(stale)
             self.assertEqual(refused["failure_reason"], "stale_checklist")
             self.assertIn("The ledger changed.", refused["error"])
-            identity, _ = self.queue_card(sessions)
+            identity = self.queue_card(sessions)
             with patch(
                 "statement_commands.check_card_additions",
                 side_effect=ValueError("Injected check refusal"),

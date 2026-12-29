@@ -230,13 +230,13 @@ def _error(path: str, error: ValidationError) -> ValueError:
     return ValueError(f"{path}:{where}: {first['msg']}{more}")
 
 
-def check_document(path: Path, value: Any, root=None, *, model=None) -> None:
+def check_document(path: Path, value: Any, root=None, *, model=None) -> Any:
     """Validate one whole document against its model."""
     root = ledger_of(path) if root is None else root
     try:
-        (model or ledger_models(root).document(kind_of(path) or "")).model_validate(
-            value
-        )
+        return (
+            model or ledger_models(root).document(kind_of(path) or "")
+        ).model_validate(value)
     except ValidationError as error:
         raise _error(
             str(Path(path).relative_to(root))
@@ -320,37 +320,16 @@ def canonical_text(value: Any, *, flat: bool = True) -> str:
     return _render_canonical(value, 0, flat) + "\n"
 
 
-def _serialize_with_parsed(
-    path: Path, value: Any, root: Path | None = None
-) -> tuple[str, Any, Any]:
-    """Return ``(canonical_text, model_cls_or_None, parsed_or_None)``."""
+def serialize(path: Path, value: Any, root: Path | None = None) -> str:
+    """The canonical bytes of one document, validated and in the model's key order."""
     path = Path(path)
     kind = kind_of(path)
     if kind == "manifest":
-        return (
-            canonical_text(ordered_manifest(value), flat=False),
-            ordered_manifest,
-            None,
-        )
+        return canonical_text(ordered_manifest(value), flat=False)
     if kind is None:
         # Not a store document (a reconciliation record, for example): plain layout, no model.
-        return canonical_text(value, flat=False), None, None
-    root = ledger_of(path) if root is None else root
-    models = ledger_models(root)
-    model = models.document(kind)
-    try:
-        parsed = model.model_validate(value)
-    except ValidationError as error:
-        raise _error(
-            str(path.relative_to(root)) if path.is_relative_to(root) else path.name,
-            error,
-        ) from None
-    return canonical(parsed), model, parsed
-
-
-def serialize(path: Path, value: Any, root: Path | None = None) -> str:
-    """The canonical bytes of one document, validated and in the model's key order."""
-    return _serialize_with_parsed(path, value, root)[0]
+        return canonical_text(value, flat=False)
+    return canonical(check_document(path, value, root))
 
 
 def canonical(parsed: Any) -> str:
@@ -466,9 +445,7 @@ def points_codes(accounts):
     }
 
 
-def extension_mismatch(
-    documents: dict[Path, Any], root: Path, listed: list[str]
-) -> None:
+def extension_mismatch(documents: dict[Path, Any], listed: list[str]) -> None:
     """Entries whose extension groups don't match ledger.json, counted, with what to run."""
     held, differing, names = Counter(), 0, set()
     listed_tuple = tuple(listed)
@@ -520,7 +497,7 @@ def validate(
     without validating it again."""
     manifest = read_manifest(root) if manifest is None else manifest
     models = ledger_models(root) if models is None else models
-    extension_mismatch(documents, root, list(manifest["extensions"]))
+    extension_mismatch(documents, list(manifest["extensions"]))
     parsed = {}
     for path, document in documents.items():
         if path.name == "ledger.json":

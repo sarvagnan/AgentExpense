@@ -22,7 +22,6 @@ export type BalanceRefusal = {
     amount: string;
     commodity: string;
   }[];
-  other_problems?: string[]; // what else the save would break; the detail lists them too
 };
 export type BalanceLock = {
   posting: number;
@@ -33,7 +32,6 @@ export type BalanceLock = {
   source: BalanceRefusal["source"];
   start: string | null;
   end: string;
-  previous_id: string | null;
 };
 export function balanceSource(source: BalanceRefusal["source"], sentence = false) {
   const article = sentence ? "The" : "the";

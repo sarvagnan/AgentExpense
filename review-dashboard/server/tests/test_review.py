@@ -1190,7 +1190,7 @@ class ReviewTests(Fixture):
                 self.body("import", payload=payload, preview_token=preview["token"]),
             )
 
-    def test_access_rules_and_dirty_ledger_refusal(self):
+    def test_access_rules(self):
         rows = self.seed()
         body = self.body("resolve", rows[0]["id"], decision=self.decide())
         with self.client(worker=False) as client:
@@ -1207,12 +1207,6 @@ class ReviewTests(Fixture):
             saved = client.post("/api/review/actions", json=body)
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertEqual(len(records(self.view)), 1)
-            return
-            (self.ledger / "unfinished").write_text("Human work")
-            response = client.post("/api/review/actions", json=body)
-            self.assertEqual(response.status_code, 409, response.text)
-            self.assertIn("uncommitted", response.json()["detail"])
-        self.assertEqual(records(self.view), [])
 
     def test_same_day_card_match_requires_a_unique_candidate_and_compatible_merchant(
         self,

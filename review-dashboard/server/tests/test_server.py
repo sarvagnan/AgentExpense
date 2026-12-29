@@ -5,7 +5,6 @@ import io
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 import threading
 from unittest.mock import patch
@@ -325,32 +324,7 @@ class LifecycleTests(Fixture):
             with self.subTest(kind=kind):
                 self.set_answers({"kind": kind})
 
-                # Gate/login/probe use the ordinary generous fixture deadline.
-                # The agent timeout itself is triggered only after the fake process
-                # has recorded its invocation and reached its explicit sync point.
-                def synchronized_communicate(process, timeout, data=None):
-                    if (
-                        kind != "timeout"
-                        or json.loads(self.config.read_text())["steps"][0].get("kind")
-                        != "timeout"
-                    ):
-                        return process.communicate(input=data)
-                    process.stdin.write(data)
-                    process.stdin.close()
-                    process.stdin = None
-                    while True:
-                        line = process.stdout.readline()
-                        if line.strip() == "FAKE_TIMEOUT_READY":
-                            raise subprocess.TimeoutExpired(process.args, timeout)
-                        if not line:
-                            self.fail(
-                                "Fake agent exited before its timeout synchronization point"
-                            )
-
-                with (
-                    patch("agent.communicate", side_effect=synchronized_communicate),
-                    self.client(timeout=20) as client,
-                ):
+                with self.client(timeout=20) as client:
                     identity = self.create(client)
                     self.save(client, identity)
                     draft = self.wait(client, identity, "failed")
@@ -375,13 +349,6 @@ class LifecycleTests(Fixture):
                 answer = ready()
                 if defect == "invisible":
                     answer["entry"]["postings"][0]["account"] += "\u200b"
-                if defect == "inr_original":
-                    answer["entry"]["original-amount"] = dict(
-                        amount="100.00", commodity="INR"
-                    )
-                if defect == "unknown_parent":
-                    answer["new-accounts"] = ["Unknown:Merchant"]
-                    answer["entry"]["postings"][0]["account"] = "Unknown:Merchant"
                 if defect == "unbalanced":
                     answer["entry"]["postings"][0]["amount"] = "99.00"
                 if defect == "text_control":

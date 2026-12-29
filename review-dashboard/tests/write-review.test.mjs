@@ -237,7 +237,6 @@ test("Discard stays visible until committed, including a held DELETE; retry uses
     },
   );
   const changed = [];
-  h.events.addEventListener("item-removed", () => changed.push("removed"));
   h.events.addEventListener("item-restored", () => changed.push("restored"));
   const discarded = h.exports.api.discard("item");
   await h.settle();
@@ -248,10 +247,9 @@ test("Discard stays visible until committed, including a held DELETE; retry uses
   await direct.retryWrite(direct.writeSnapshot()[0].id);
   await h.settle();
   assert.equal(h.exports.isRemoved("item"), true);
-  assert.deepEqual(changed, ["removed"]);
   await h.exports.resumeWrite("drafts/item/restore", { method: "POST" }, 12000, true);
   assert.equal(h.exports.isRemoved("item"), false);
-  assert.deepEqual(changed, ["removed", "restored"]);
+  assert.deepEqual(changed, ["restored"]);
   h.close();
 });
 for (const fresh of [false, true]) {

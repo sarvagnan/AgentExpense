@@ -236,7 +236,6 @@ class LedgerCheck:
                     finding=found,
                     output=f"{type(exc).__name__}: {exc}"[-3000:],
                     app_problem=True,
-                    json_check=None,
                     changed=None,
                     base_missing=bool(record.get("missing_good")),
                 ),
@@ -276,7 +275,6 @@ class LedgerCheck:
                         "finding",
                         "output",
                         "app_problem",
-                        "json_check",
                         "changed",
                         "base_missing",
                     )
@@ -426,8 +424,6 @@ class LedgerCheck:
             if changes == "known"
             else None,
             changes=changes,
-            changes_known=changed is not None,
-            accounts=involved,
             block=dict(accounts=involved, reason=reason),
             fix=self.fix_state(record) if with_fix else None,
         )

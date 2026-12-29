@@ -15,16 +15,12 @@ const escape = (value) =>
     (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char],
   );
 export async function capture(page, manifest, info) {
-  // Observer captures run while the next gesture may already be underway.
-  // Only an explicitly awaited capture may restyle or restore the document.
-  const scroll = info.background ? null : await page.evaluate(() => ({ x: scrollX, y: scrollY }));
+  const scroll = await page.evaluate(() => ({ x: scrollX, y: scrollY }));
   await mkdir(shots, { recursive: true });
   const name = [info.engine, info.persona, info.state, info.theme, info.width].join("-");
   const file = name + ".png";
   await page.screenshot({ path: join(shots, file), animations: "disabled" });
-  const tall =
-    !info.background &&
-    (await page.evaluate(() => document.documentElement.scrollHeight > innerHeight + 2));
+  const tall = await page.evaluate(() => document.documentElement.scrollHeight > innerHeight + 2);
   let full;
   if (tall) {
     full = name + "-full.png";
@@ -40,18 +36,12 @@ export async function capture(page, manifest, info) {
       await page.evaluate(({ x, y }) => window.scrollTo(x, y), scroll);
     }
   }
-  const entry = {
+  manifest.push({
     ...info,
     file,
     full,
     route: new URL(page.url()).pathname + new URL(page.url()).search,
-  };
-  manifest.push(entry);
-  const aliases = {
-    "statement-mismatch": "add-r3-currency-mismatch",
-    "statement-add-account": "add-r3-currency-add",
-  };
-  if (aliases[info.state]) manifest.push({ ...entry, state: aliases[info.state] });
+  });
 }
 export async function contactSheet(manifest) {
   await mkdir(shots, { recursive: true });

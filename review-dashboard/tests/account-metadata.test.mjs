@@ -22,7 +22,7 @@ test("display categories inherit from the nearest Expenses ancestor and retain t
   assert.equal(expenseCategory("Expenses:Corner Store"), "Corner Store");
   assert.equal(expenseCategory("Expenses"), "Other");
 });
-test("two ledgers share a browser without sharing decisions, draft edits or export reminders; overrides retain legacy keys", () => {
+test("two ledgers share a browser without sharing decisions or draft edits; overrides retain legacy keys", () => {
   const one = reviewKeys({ id: "one", review: { storageKey: null } }),
     two = reviewKeys({ id: "two" });
   const browser = new Map(Object.values(one).map((key) => [key, "saved work"]));
@@ -31,13 +31,11 @@ test("two ledgers share a browser without sharing decisions, draft edits or expo
   assert.deepEqual(reviewKeys({ id: "two", review: { storageKey: "agentexpense-review-v2" } }), {
     decisions: "agentexpense-review-v2",
     drafts: "agentexpense-review-drafts-v1",
-    exported: "agentexpense-review-exported-at",
   });
   const override = reviewKeys({ id: "one", review: { storageKey: "custom" } });
   assert.deepEqual(override, {
     decisions: "custom",
     drafts: "custom-drafts-v1",
-    exported: "custom-exported-at",
   });
 });
 test("default account follows declaration order and falls back to the first metadata account or empty", () => {

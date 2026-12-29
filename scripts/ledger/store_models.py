@@ -1343,18 +1343,6 @@ class LedgerModels:
     def empty_extensions(self) -> dict:
         return {item.name: None for item in self.extensions}
 
-    def store_schema(self) -> dict:
-        return _store_schema(
-            (
-                Accounts,
-                self.expense_year,
-                Forecast,
-                Statements,
-                RecurringSettings,
-                self.trash,
-            )
-        )
-
     def answer_schema(self, *, keep_limits=False) -> dict:
         return wire_schema(self.answer, keep_limits=keep_limits)
 
@@ -1679,18 +1667,15 @@ def _tidy(node: Any, *, wire: bool = False, keep_limits: bool = False) -> Any:
     return node
 
 
-DOCUMENT_PATHS = tuple(DOCUMENTS)
-
-
-def _store_schema(models: tuple) -> dict:
+def store_schema() -> dict:
+    """The core store schema: a ledger without extensions."""
     refs, definitions = models_json_schema(
-        [(model, "validation") for model in models],
+        [(model, "validation") for model in DOCUMENTS.values()],
         schema_generator=_Generator,
         ref_template="#/$defs/{model}",
     )
     documents = {
-        path: refs[(model, "validation")]["$ref"]
-        for path, model in zip(DOCUMENT_PATHS, models)
+        path: refs[(model, "validation")]["$ref"] for path, model in DOCUMENTS.items()
     }
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1704,11 +1689,6 @@ def _store_schema(models: tuple) -> dict:
         "x-documents": documents,
         **_tidy(definitions),
     }
-
-
-def store_schema() -> dict:
-    """The core store schema: a ledger without extensions."""
-    return _store_schema(tuple(DOCUMENTS.values()))
 
 
 def wire_schema(model: type[BaseModel], *, keep_limits: bool = False) -> dict:

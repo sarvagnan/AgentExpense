@@ -290,7 +290,7 @@ class LedgerCheckTests(Fixture):
             "Expenses:Drinks, which isn’t in the ledger’s list of accounts",
             item["summary"],
         )
-        self.assertEqual(item["accounts"], ["Assets:Cash", "Expenses:Drinks"])
+        self.assertEqual(item["block"]["accounts"], ["Assets:Cash", "Expenses:Drinks"])
         self.assertEqual(item["since"], record["good"]["checked_at"])
         self.assertTrue((self.ledger / "drafts/ledger-check.json").is_file())
 
@@ -589,7 +589,9 @@ class LedgerCheckTests(Fixture):
 
             self.run_now(check)
             item = check.item()
-            self.assertEqual(item["accounts"], ["Assets:Cash", "Expenses:Food"])
+            self.assertEqual(
+                item["block"]["accounts"], ["Assets:Cash", "Expenses:Food"]
+            )
             involved, other = (
                 self.session(client, "Assets:Cash"),
                 self.session(client, "Assets:Bank"),
@@ -611,7 +613,7 @@ class LedgerCheckTests(Fixture):
                 changed=None,
             )
             check.write(record)
-            self.assertIsNone(check.item()["accounts"])
+            self.assertIsNone(check.item()["block"]["accounts"])
             again = self.session(client, "Assets:Bank")
             self.assertEqual(apply_statement(again).status_code, 409)
             self.assertIn("every statement waits", check.blocked("Assets:Bank"))
@@ -892,8 +894,8 @@ class LedgerCheckTests(Fixture):
         self.assertIsNone(record["good"])
         item = check.item()
         self.assertEqual(
-            (item["changes"], item["since"], item["changes_known"]),
-            ("missing", None, False),
+            (item["changes"], item["since"]),
+            ("missing", None),
         )
 
     def test_a_record_of_another_shape_never_breaks_the_status(self):

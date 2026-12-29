@@ -6,7 +6,6 @@ import {
   isRemovalPending,
   removedItem,
   rememberRemoved,
-  forgetRemoved,
   isRemoved,
 } from "./api";
 import { clientTime } from "../date-time";
@@ -19,7 +18,6 @@ export type StatementRow = {
   page: number;
   citation?: { page?: number; line?: number; sheet?: string; row?: number };
   balance?: string | null;
-  reference?: string | null;
   disposition?: string;
   foreignAmount: string | null;
   foreignCurrency: string | null;
@@ -47,17 +45,11 @@ export type StatementItem = {
 };
 export type Summary = {
   account: string;
-  start: string;
   end: string;
   source: string;
-  "previous-balance"?: string;
-  purchases?: string;
-  credits: string;
   "total-due"?: string;
   kind?: "bank";
-  "opening-balance"?: string;
   "closing-balance"?: string;
-  debits?: string;
   rows: number;
 };
 export type StatementSession = {
@@ -84,16 +76,13 @@ export type StatementSession = {
   file_currency?: string;
   candidate_accounts?: string[];
   reader?: string;
-  reader_name?: string;
   suggested_account?: string;
   assigned_account?: string;
   original_name: string;
   client_time?: string;
-  client_zone?: string;
   created_at: string;
   updated_at?: string;
   discarded_until?: string;
-  handover_until?: string;
   trashed_at?: string | null;
   duplicate_of?: string;
   apply_started?: boolean;
@@ -102,14 +91,11 @@ export type StatementSession = {
   replanned?: { time: string; reset: number };
   error: string | null;
   waiting: string | null;
-  handover_draft?: string;
   statement?: {
     kind?: "bank";
     sourceBalanceStyle?: "debt";
     readerName?: string;
     readerPersonal?: boolean;
-    openingBalance?: string;
-    closingBalance?: string;
     currency: string;
     account: string;
     accountLabel: string;
@@ -124,10 +110,8 @@ export type StatementSession = {
   checks?: { ok: boolean; text: string }[];
   plan?: {
     items: StatementItem[];
-    counts: Record<string, number>;
     unmatched: { entry_id: string; date: string; description: string; amount: string }[];
   };
-  filed?: Summary;
   result?: {
     changed: number;
     added: number;
@@ -135,7 +119,6 @@ export type StatementSession = {
     confirmed?: AppliedMatch[];
     pending_matches?: (AppliedMatch & { reason: string })[];
     end: string;
-    source: string;
     data_stale?: boolean;
     data_pending?: boolean;
     refresh_error?: string;
@@ -169,13 +152,6 @@ export type StatementList = {
   recoverable?: StatementSession[];
   filed: Summary[];
   accounts: string[];
-  readers?: {
-    id: string;
-    name: string;
-    extensions: string[];
-    kinds: string[];
-    personal: boolean;
-  }[];
 };
 const json = (method: string, body?: unknown): RequestInit => ({
   method,
@@ -238,7 +214,6 @@ export const statementsApi = {
   },
   cancelUpload: (token: string) => request<void>(`statements/uploads/${token}`, json("DELETE")),
   cancelApply: (id: string) => request<StatementSession>(`statements/${id}/cancel`, json("POST")),
-  keep: (id: string) => request<StatementSession>(`statements/${id}/keep`, json("POST")),
   unlock: (id: string, password: string) =>
     request<StatementSession>(`statements/${id}/unlock`, json("POST", { password })),
   review: (id: string) => request<StatementSession>(`statements/${id}/review`, json("POST")),
@@ -247,7 +222,6 @@ export const statementsApi = {
   apply: (id: string, checklist_revision: string) =>
     request<StatementSession>(`statements/${id}/apply`, json("POST", { checklist_revision })),
   discard: (id: string) => request<void>(`statements/${id}`, json("DELETE")),
-  restore: (id: string) => request<StatementSession>(`statements/${id}/restore`, json("POST")),
   filed: (end: string, signal?: AbortSignal, account?: string) =>
     request<{ summary: Summary; rows: StatementRow[] }>(
       `statements/filed/${end}${account ? `?account=${encodeURIComponent(account)}` : ""}`,

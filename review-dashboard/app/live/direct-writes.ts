@@ -100,13 +100,10 @@ export function writeDescription(
   }
   if (/^rules\/operations\//.test(path)) return { scope: "rules", label: "Rule change" };
   if (/^statements\/[^/]+\/apply$/.test(path)) return { scope: "statement", label: "Statement" };
-  if (
-    (method === "DELETE" && /^(drafts|statements)\/[^/]+$/.test(path)) ||
-    /^(drafts|statements)\/[^/]+\/restore$/.test(path)
-  )
+  if (method === "DELETE" && /^(drafts|statements)\/[^/]+$/.test(path))
     return {
       scope: "retention",
-      label: path.endsWith("/restore") ? "Restore Queue item" : "Move Queue item to Trash",
+      label: "Move Queue item to Trash",
     };
   if (path === "review/actions") return { scope: "review", label: "Review decision" };
   if (["setup/accounts", "accounts"].includes(path)) {
@@ -534,8 +531,6 @@ export async function committedResult<T>(
     if (apply && value.state === "review" && !value.error && cancelledApplies.has(source))
       throw Object.assign(new Error("Apply cancelled. Your checklist is kept."), {
         applyCancelled: true,
-        retryable: false,
-        terminal: true,
       });
     if (!progress(value)) throw failure(value);
     return true;

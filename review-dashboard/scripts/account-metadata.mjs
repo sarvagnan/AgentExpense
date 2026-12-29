@@ -125,9 +125,6 @@ export function reviewKeys(ledger) {
     drafts: legacy
       ? `${legacy.replace(/-v2$/, "")}-drafts-v1`
       : `agentexpense-review-drafts-v1:${ledger.id}`,
-    exported: legacy
-      ? `${legacy.replace(/-v2$/, "")}-exported-at`
-      : `agentexpense-review-exported-at:${ledger.id}`,
   };
 }
 

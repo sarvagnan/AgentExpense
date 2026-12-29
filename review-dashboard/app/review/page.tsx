@@ -57,7 +57,6 @@ type Action = {
   other_id?: string;
   versions?: Record<string, string>;
   decision?: Decision;
-  undoes?: string;
   payload?: unknown;
   preview_token?: string;
 };
@@ -138,7 +137,7 @@ function DoubtChecks({ entry }: { entry: Entry }) {
 }
 /** The saved outcome of a Review action, shown as a success notice rather than a plain line. */
 const reviewDone = (text: string) =>
-  /^(Marked as separate|Separation undone|Same expense settled|Marked for follow-up|Saved decisions moved|Review saved to the ledger)/.test(
+  /^(Marked as separate|Same expense settled|Marked for follow-up|Saved decisions moved|Review saved to the ledger)/.test(
     text,
   );
 export default function Review({
@@ -616,17 +615,15 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       actionNotice(
         action.action === "separate"
           ? "Marked as separate."
-          : action.action === "undo-separate"
-            ? "Separation undone."
-            : action.action === "merge"
-              ? "Same expense settled. Receipt and notes moved."
-              : action.action === "followup"
-                ? action.decision?.label === "Repayment details"
-                  ? "Details saved for the next weekly review."
-                  : "Marked for follow-up. It stays in Review."
-                : action.action === "import"
-                  ? "Saved decisions moved into the ledger."
-                  : "Review saved to the ledger.",
+          : action.action === "merge"
+            ? "Same expense settled. Receipt and notes moved."
+            : action.action === "followup"
+              ? action.decision?.label === "Repayment details"
+                ? "Details saved for the next weekly review."
+                : "Marked for follow-up. It stays in Review."
+              : action.action === "import"
+                ? "Saved decisions moved into the ledger."
+                : "Review saved to the ledger.",
       );
     } catch (e) {
       actionNotice((e as Error).message);

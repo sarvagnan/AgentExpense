@@ -232,7 +232,6 @@ export function accountActivity<T extends Entry>(
       balance: held / factor,
       costChange: (paise - beforePaise) / 100,
       cost: paise / 100,
-      costCurrency,
       costs: outCosts,
       costChanges: outCostChanges,
     });

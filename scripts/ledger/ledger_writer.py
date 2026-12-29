@@ -336,11 +336,6 @@ class Session:
 
         return apply
 
-    def compute(self, family, command, snapshot, context):
-        """Compute one part of a save without applying it."""
-        plan, _ = self._plan(family, command, snapshot(), context())
-        return plan.inspect()
-
     def validate_documents(self, documents):
         """Validate candidate documents with the active store's manifest and models."""
         from store import snapshot_models, validate

@@ -1,16 +1,11 @@
 {
   "$schema": "./review-dashboard/node_modules/oxfmt/configuration_schema.json",
   "ignorePatterns": [
-    "review-dashboard/app/data/",
-    "review-dashboard/public/data/",
     "/extensions/fuel.json",
     "/schema/",
     "/ledger/",
     "/templates/ledger/**/*.json",
-    "/tmp/",
     "**/fixtures/",
-    "**/vendor/",
-    "**/vendored/",
     "**/*.md"
   ]
 }

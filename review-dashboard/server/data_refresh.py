@@ -68,7 +68,6 @@ class DataRefresh:
         self.ready = self.wanted = None
         self.generation = None
         self.error = None
-        self.runs = 0
         self.version = 0
         self.epoch = secrets.token_hex(16)
         self.committed_at = None
@@ -94,13 +93,9 @@ class DataRefresh:
         with temporary.open("w") as handle:
             json.dump(
                 dict(
-                    wanted=self.wanted,
                     ready=self.ready,
                     generation=self.generation,
                     stale=self.stale,
-                    error=self.error,
-                    builder=self.provenance.get("builder"),
-                    day=self.provenance.get("day"),
                     force=self.force_version > self.satisfied_force,
                 ),
                 handle,
@@ -467,7 +462,6 @@ class DataRefresh:
                 started = time.perf_counter()
                 self.runner(candidate)
                 with self.condition:
-                    self.runs += 1
                     if (
                         not self.closed
                         and candidate["id"] == self.latest_candidate

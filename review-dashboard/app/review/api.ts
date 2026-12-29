@@ -42,7 +42,6 @@ export type Item = {
   pendingReason?: string;
   canConfirm?: boolean;
   reviewAccount?: string;
-  machineReason?: string;
   doubts?: string[];
   matches?: { id: string; description: string; date: string; version: string }[];
   personOffset?: { id: string; description: string };
@@ -61,7 +60,6 @@ export type ReviewChange = {
   reason?: string;
   decision?: Decision;
   kept_id?: string;
-  removed_id?: string;
   sources?: string[];
   notes?: string[];
 };
@@ -69,7 +67,6 @@ export type History = {
   id: string;
   time: string;
   action: string;
-  canUndo: boolean;
   changes: ReviewChange[];
 };
 export type Snapshot = {

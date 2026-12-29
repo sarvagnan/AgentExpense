@@ -4,7 +4,6 @@ import json
 import os
 from subprocess import CompletedProcess, TimeoutExpired
 from typing import Any
-import unittest
 
 from support import Fixture
 from full_check import FullCheck
@@ -77,7 +76,3 @@ class FullCheckTests(Fixture):
                 self.assertTrue(response.json()["running"])
             self.assertEqual(len(started), 1)
             self.assertTrue(client.get("/api/full-check").json()["running"])
-
-
-if __name__ == "__main__":
-    unittest.main()

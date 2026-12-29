@@ -171,15 +171,7 @@ export async function disposableDashboard(work = undefined) {
   const application = join(work, "application"),
     dash = join(application, "review-dashboard");
   const filter = (path) =>
-    ![
-      "node_modules",
-      "dist",
-      ".venv",
-      "__pycache__",
-      ".git",
-      ".jj",
-      ".source-ledger.json",
-    ].includes(path.split(sep).at(-1));
+    ![".venv", "__pycache__", ".source-ledger.json"].includes(path.split(sep).at(-1));
   await mkdir(application, { recursive: true });
   for (const name of [
     "scripts",
@@ -229,9 +221,7 @@ export async function disposableDashboard(work = undefined) {
       VIRTUAL_ENV: venv,
       LEDGER_PYTHON: join(venv, "bin/python"),
       PATH: `${join(venv, "bin")}${delimiter}${process.env.PATH || ""}`,
-      EXPENSES_TEST_APPLICATION: application,
       DASHBOARD_DATA_DIR: dash,
-      npm_config_update_notifier: "false",
       LEDGER_DIR: resolve(process.env.LEDGER_DIR || join(sourceApplication, "ledger")),
     },
   };

@@ -10,7 +10,6 @@ import { hasExtension, moduleSettings } from "../scripts/ledger-modules.mjs";
 import { ExtensionFacts } from "./extensions";
 import { money as amountMoney, axisMoney } from "./formatting";
 import { today, calendarMonths, formatTimestamp } from "./date-time";
-import { reviewKeys } from "../scripts/account-metadata.mjs";
 import {
   lazy,
   memo,
@@ -23,7 +22,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
   Fragment,
 } from "react";
 import { createPortal } from "react-dom";
@@ -84,7 +82,6 @@ import {
   Dialog,
   Icon,
   MonthStepper,
-  accountLabel,
   EvidenceName,
   evidenceKind,
   rowTitle,
@@ -542,21 +539,6 @@ function SettingsButton({ ready, onSettings }: { ready: boolean; onSettings: () 
   );
 }
 
-export function EmptyView({ title, expenses = false }: { title: string; expenses?: boolean }) {
-  return (
-    <section className="page">
-      <PageHeader title={title} />
-      <div className="panel empty viewing-empty">
-        <strong>{expenses ? "No expenses yet." : "No entries yet."}</strong>
-        <p>Your {title.toLowerCase()} will appear as you add expenses.</p>
-        <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
-          Add your first expense
-        </a>
-      </div>
-    </section>
-  );
-}
-
 function EmptyMonth({
   title,
   month,
@@ -852,7 +834,6 @@ function EntryDetails({
     setCopied(null);
     setLinkCopied(null);
   }, [transaction.id]);
-  const closeRef = useRef<HTMLButtonElement>(null);
   const linked = transaction.source.startsWith("Bills/");
   const content = (
     <div
@@ -962,7 +943,6 @@ function EntryDetails({
                 ↓
               </button>
               <button
-                ref={closeRef}
                 type="button"
                 className="icon-button"
                 onClick={onClose}

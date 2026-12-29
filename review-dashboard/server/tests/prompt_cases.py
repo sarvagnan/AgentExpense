@@ -1,9 +1,8 @@
-"""Fixed fictional inputs shared by the offline goldens and the opt-in prompt comparison."""
+"""Fixed fictional inputs for the offline prompt tests."""
 
 from copy import deepcopy
 from dataclasses import replace
 import json
-from pathlib import Path
 import shutil
 
 from corrections import wire_entry
@@ -14,7 +13,6 @@ from support import entry, metadata, posting
 from test_agent import pdf_bytes
 
 
-GOLDENS = Path(__file__).with_name("prompts")
 STATEMENT_ID = "Prompt-case-private-identifier"
 
 

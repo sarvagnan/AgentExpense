@@ -77,7 +77,7 @@ type UsualPayload = UsualRequest &
   ReturnType<typeof clientTime> & {
     file_kinds: Record<string, "receipt">;
   };
-const EMPTY: PatternData = { patterns: {}, people: [], accounts: [] };
+const EMPTY: PatternData = { people: [] };
 /** Mounted across routes so requests, File objects and recovery outlive Add's page. */
 export function useComposer(active: boolean) {
   const [form, setForm] = useState(recover),
@@ -98,7 +98,6 @@ export function useComposer(active: boolean) {
     [error, setError] = useState(""),
     [saving, setSaving] = useState(false),
     [savingStage, setSavingStage] = useState(""),
-    [success, setSuccess] = useState(""),
     [lastSavedId, setLastSavedId] = useState(""),
     [recovering, setRecovering] = useState(!!form.id);
   const [passwords, setPasswords] = useState<Record<string, string>>({});
@@ -217,7 +216,6 @@ export function useComposer(active: boolean) {
     }
     current.current = next;
     setForm(next);
-    setSuccess("");
     if (!deferLocal) persist(next);
     else if (localTimer.current === null) localTimer.current = setTimeout(() => persist(), 0);
   }
@@ -498,7 +496,6 @@ export function useComposer(active: boolean) {
           setDraftNow(null);
           setSyncedNow("");
         }
-        setSuccess("Your previous item is in Queue.");
       }
     } catch (e) {
       if (run !== generation.current) return;
@@ -708,7 +705,7 @@ export function useComposer(active: boolean) {
     submitted: Recovery;
   } | null>(null);
   const completedUsual = useRef(new Set<string>());
-  function finishUsual(id: string, bill: boolean, submitted: Recovery) {
+  function finishUsual(id: string, submitted: Recovery) {
     if (completedUsual.current.has(id)) return;
     completedUsual.current.add(id);
     rememberResults([{ id, type: "draft" }]);
@@ -725,9 +722,6 @@ export function useComposer(active: boolean) {
     }
     setError("");
     setLastSavedId(id);
-    setSuccess(
-      bill ? "Saved. Your unpaid bill is recorded." : "Saved. Your usual payment is recorded.",
-    );
   }
   useEffect(() => {
     const saved = (event: Event) => {
@@ -735,9 +729,9 @@ export function useComposer(active: boolean) {
         match = detail?.path.match(/^drafts\/([^/]+)\/(bill|usual)$/);
       if (!match) return;
       const attempt = usualRetry.current;
-      if (attempt?.id === match[1]) finishUsual(attempt.id, match[2] === "bill", attempt.submitted);
+      if (attempt?.id === match[1]) finishUsual(attempt.id, attempt.submitted);
       else if (current.current.id === match[1] && detail.result.state === "added")
-        finishUsual(match[1], match[2] === "bill", {
+        finishUsual(match[1], {
           ...current.current,
           text: detail.result.text,
           edits: restorePieceEdits(detail.result.pieces),
@@ -765,7 +759,6 @@ export function useComposer(active: boolean) {
           return;
       }
       usualRetry.current = null;
-      lastSave.current = null;
       setRuleSaveRefusals((count) => count + 1);
       setError(`Could not save. ${failure.message}`);
       draftsChanged();
@@ -794,7 +787,6 @@ export function useComposer(active: boolean) {
       throw new ApiError(409, "A confirmed balance would change.", { detail: result.refusal });
     return result;
   }
-  const lastSave = useRef<UsualRequest | null | undefined>(undefined);
   async function save(usual?: UsualRequest) {
     if (savingRef.current || uploads.current.some((p) => p.busy)) return;
     const fileKinds: UsualPayload["file_kinds"] = {};
@@ -817,7 +809,6 @@ export function useComposer(active: boolean) {
       }
       for (const file of preview) fileKinds[file.id] = "receipt";
     }
-    lastSave.current = usual;
     savingRef.current = true;
     setSaving(true);
     setError("");
@@ -875,7 +866,7 @@ export function useComposer(active: boolean) {
         await saveUsual(d.id, usualRetry.current.body);
       } else throw Error("This item has already been sent. Open Queue to see it.");
       if (usual) {
-        finishUsual(d.id, !!usual.bill_only, submitted);
+        finishUsual(d.id, submitted);
         return true;
       }
       if (current.current.id === d.id)
@@ -889,7 +880,6 @@ export function useComposer(active: boolean) {
       changeUploads(() => []);
       setSyncedNow("");
       setLastSavedId(d.id);
-      setSuccess("Saved. The agent is working on it in Queue.");
       draftsChanged();
       announce("Saved to Queue. Ready for the next expense.");
       return true;
@@ -943,28 +933,7 @@ export function useComposer(active: boolean) {
     persist();
     void sync();
   }
-  async function retrySave() {
-    const attempt = usualRetry.current;
-    if (lastSave.current === null) return;
-    if (!attempt || completedUsual.current.has(attempt.id)) return save(lastSave.current);
-    if (savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true);
-    setError("");
-    try {
-      await saveUsual(attempt.id, attempt.body);
-      finishUsual(attempt.id, !!attempt.body.bill_only, attempt.submitted);
-      return true;
-    } catch (e) {
-      setError(`Could not save. ${(e as Error).message}`);
-      return false;
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
-  }
   return {
-    retrySave,
     directPath,
     ruleSaveRefusals,
     usualCard,
@@ -981,7 +950,6 @@ export function useComposer(active: boolean) {
     error,
     saving,
     savingStage,
-    success,
     forgetDiscarded,
     lastSavedId,
     recovering,

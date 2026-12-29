@@ -1,13 +1,10 @@
 import "./test-isolation.mjs";
 import path from "node:path";
-import { ledgerRoot } from "../../scripts/project-paths.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import { createTestServer as createServer } from "./test-isolation.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { loadPublishedData } from "./load-data.mjs";
 
 import { personaData } from "./persona-data.mjs";
 const persona = await personaData("asha");

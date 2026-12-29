@@ -11,7 +11,6 @@ export type InterpretedFile = {
   kind: "statement" | "receipt" | "ambiguous";
   account?: string;
   account_label?: string;
-  account_currency?: string;
   currency?: string;
   start?: string;
   end?: string;
@@ -25,9 +24,7 @@ export type InterpretedFile = {
   can_choose_kind?: boolean;
   mismatch?: boolean;
   checks: string[];
-  candidates?: string[];
   error?: string;
-  password_error?: boolean;
   new_account?: { name: string; kind: string; currency: string };
 };
 export function canUseForPayment(file: InterpretedFile) {

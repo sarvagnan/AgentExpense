@@ -518,7 +518,7 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sqlite::format3::{CREATE_SCHEMA, Format3, schema_version};
+    use crate::sqlite::format3::{CREATE_SCHEMA, Format3};
     use rusqlite::params;
 
     struct StubHost;
@@ -549,7 +549,7 @@ mod tests {
         }
     }
 
-    fn seed_ledger(root: &Path) -> (PathBuf, Format3<StubHost>) {
+    fn seed_ledger(root: &Path) -> Format3<StubHost> {
         fs::create_dir_all(root.join("Bills/2026")).unwrap();
         let bill = root.join("Bills/2026/receipt.txt");
         fs::write(&bill, b"fictional receipt").unwrap();
@@ -575,8 +575,7 @@ mod tests {
         )
         .unwrap();
         drop(db);
-        let store = Format3::open(&db_path, root, StubHost).unwrap();
-        (db_path, store)
+        Format3::open(&db_path, root, StubHost).unwrap()
     }
 
     #[test]
@@ -586,7 +585,7 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("ae-export-modes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let (_db_path, store) = seed_ledger(&root);
+        let store = seed_ledger(&root);
 
         // Evidence-free export does not require or block on evidence::guard(root).
         let held_guard = evidence::guard(&root).unwrap();
@@ -633,8 +632,6 @@ mod tests {
         assert!(!backup.join(PROJECTION_COMPLETE_MARKER).exists());
         assert!(store.publish(&backup_dir).is_err());
 
-        // Silence unused import warning for schema_version when running clippy.
-        let _ = schema_version;
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -645,7 +642,7 @@ mod tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("ae-export-complete-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let (_db_path, store) = seed_ledger(&root);
+        let store = seed_ledger(&root);
 
         let out_dir = root.join("out-full");
         let full = store.publish(&out_dir).unwrap();

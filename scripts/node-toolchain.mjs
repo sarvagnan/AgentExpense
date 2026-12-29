@@ -4,16 +4,6 @@ import path from "node:path";
 import { realpathSync } from "node:fs";
 import { applicationRoot } from "./project-paths.mjs";
 
-export function nodeRuntime() {
-  return {
-    node: process.version,
-    icu: process.versions.icu,
-    zlib: process.versions.zlib,
-    locale: Intl.DateTimeFormat().resolvedOptions().locale,
-    collation: Intl.Collator().resolvedOptions().locale,
-  };
-}
-
 export function useProjectNode() {
   const bin = execFileSync("python3", [path.join(applicationRoot, "scripts/node_toolchain.py")], {
     encoding: "utf8",

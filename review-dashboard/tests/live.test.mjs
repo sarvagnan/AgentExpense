@@ -67,8 +67,6 @@ test("prototype examples identify all seven familiar patterns and something new"
   ])
     assert.equal(build(text).pattern, pattern, text);
   assert.equal(PATTERN_DEFS.length, 7);
-  assert.equal(build("").empty, true);
-  assert.equal(build("", {}, true).empty, false);
 });
 test("fuel quantities, history, edits and source provenance survive structured serialization", () => {
   const b = build("petrol 875.25 8.5l 190km");

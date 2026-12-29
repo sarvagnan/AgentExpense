@@ -54,9 +54,7 @@ test("precompressDirectory emits .br and .gz sidecars for compressible assets >=
     );
     symlinkSync(outside, join(root, "bills"));
 
-    const summary = precompressDirectory(root);
-    assert.equal(summary.brFiles, Object.keys(compressibleFiles).length);
-    assert.equal(summary.gzFiles, Object.keys(compressibleFiles).length);
+    precompressDirectory(root);
 
     for (const [relativePath, expected] of Object.entries(compressibleFiles)) {
       const fullPath = join(root, relativePath);

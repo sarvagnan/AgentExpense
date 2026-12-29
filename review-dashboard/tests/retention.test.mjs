@@ -55,7 +55,7 @@ test("Discard suppresses later result GETs and stale list rows", async () => {
                 },
               }
             : name === "./add-visit"
-              ? { readVisit: () => [{ id: d.id, type: "draft" }], forgetResult() {} }
+              ? { readVisit: () => [{ id: d.id, type: "draft" }] }
               : {},
     });
     return exports.useAddResults({

@@ -365,7 +365,6 @@ export function RuleEditor({
           <label>
             <span className="field-label">Description</span>
             <input
-              data-testid="rule-description"
               id="rule-description"
               className="field"
               value={description}

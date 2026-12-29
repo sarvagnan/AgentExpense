@@ -179,34 +179,6 @@ export type DashboardData = {
   }[];
   transactions: DashboardTransaction[];
 };
-export type ReviewData = {
-  meta: {
-    ledger: string;
-    pendingTransactionCount: number;
-    pendingNetAmount: Record<string, number>;
-    pendingAbsoluteAmount: Record<string, number>;
-    byKind: Record<string, number>;
-    bySource: Record<string, number>;
-  };
-  transactions: {
-    id: string;
-    storeId?: string;
-    date: string;
-    originalDate: string;
-    description: string;
-    pattern: string;
-    currency: string;
-    amount: number;
-    signedAmount: number;
-    kind: string;
-    currentAccount: string;
-    source: string;
-    sourceType: string;
-    sourceReference: string;
-    statementEnd: string;
-    classification: string;
-  }[];
-};
 export type FuelData = {
   meta: Record<string, unknown>;
   entries: {

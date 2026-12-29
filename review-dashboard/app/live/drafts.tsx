@@ -47,7 +47,7 @@ import { statementHref, type StatementQueueItem, type StatementSession } from ".
 import { FilePreview } from "./file-preview";
 import { StatementHandover } from "./statement-handover";
 import { LABELS, SOURCES } from "./builder";
-import { isRunning, type LiveDrafts } from "./use-drafts";
+import { type LiveDrafts } from "./use-drafts";
 import { useInteractionSnapshot } from "./interaction";
 import { isRemoved } from "./api";
 import { LedgerCheckDetail, LEDGER_CHECK_HREF } from "./ledger-check";
@@ -196,7 +196,6 @@ export function DraftDetail({
   initialEditing?: boolean;
   onDiscard?: typeof api.discard;
   blocked?: boolean;
-  online?: boolean | null;
   progressPoll?: readonly Draft[];
 }) {
   const answer = useAnswer(d),
@@ -226,7 +225,7 @@ export function DraftDetail({
       </p>
     ) : null;
   const pending = useRef<Promise<unknown>>(Promise.resolve()),
-    [patterns, setPatterns] = useState<PatternData>({ patterns: {}, people: [], accounts: [] });
+    [patterns, setPatterns] = useState<PatternData>({ people: [] });
   useEffect(() => {
     let alive = true;
     if (d.state === "editing")
@@ -508,16 +507,7 @@ export function DraftDetail({
               ))}
           </ul>
           {d.correction.reason && <p>Reason: {d.correction.reason}</p>}
-          {d.ledger_fix && (
-            <LedgerFixNotice
-              fix={d.ledger_fix}
-              busy={busy}
-              summary
-              actions={false}
-              onDiscard={() => void act(discardCurrent, "Proposal discarded.")}
-              onEdit={() => setHand(true)}
-            />
-          )}
+          {d.ledger_fix && <LedgerFixNotice fix={d.ledger_fix} busy={busy} />}
           <div className="detail-footer">
             {discard}
             <span className="footer-actions">

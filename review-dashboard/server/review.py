@@ -532,7 +532,6 @@ def snapshot(
                         kind="overlap",
                         important=True,
                         reason=REASONS["overlapping-statements"],
-                        machineReason="overlapping-statements",
                         statement_id=statement["id"],
                         row_serial=row["serial"],
                         row=row,

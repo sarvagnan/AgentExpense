@@ -1,5 +1,4 @@
 from contextlib import ExitStack, contextmanager, redirect_stdout
-import atexit
 from dataclasses import replace
 import io
 import json
@@ -59,28 +58,6 @@ def external_locks(*paths):
         finally:
             stdin.close()
             holder.wait(timeout=5)
-
-
-# Every test retains its own writable repository. Only exact hledger oracle
-# results are shared across the many nested make verify calls in this process.
-_oracle_cache = None
-
-
-def oracle_cache():
-    global _oracle_cache
-    if _oracle_cache is None:
-        _oracle_cache = tempfile.TemporaryDirectory(
-            prefix="expense-hledger-oracles-",
-            dir=os.environ.get(
-                "AGENTEXPENSE_TEST_ROOT", os.environ.get("EXPENSES_TEST_TMP", "/tmp")
-            ),
-        )
-        atexit.register(_oracle_cache.cleanup)
-    if os.environ.get("AGENTEXPENSE_TEST_ROOT") and not Path(
-        _oracle_cache.name
-    ).resolve().is_relative_to(Path(os.environ["AGENTEXPENSE_TEST_ROOT"]).resolve()):
-        raise AssertionError("Worker oracle cache escaped the owned test root")
-    return _oracle_cache.name
 
 
 def ready(*, new=True):
@@ -544,9 +521,6 @@ class Fixture(unittest.TestCase):
         (self.ledger / "AGENTS.md").write_text(
             (APPLICATION / "fixtures/ledgers/asha/AGENTS.md").read_text()
         )
-        (self.ledger / ".gitignore").write_text(
-            "/drafts/\n/.lock\n/expense_ledger.ledger\n"
-        )
         self.old = self.base / "old.ledger"
         self.old.write_text(
             "2020-01-01 * Cafe\n    Expenses:Food  100 INR\n    Assets:Cash  -100 INR\n"
@@ -577,7 +551,6 @@ class Fixture(unittest.TestCase):
                 "DASHBOARD_DATA_DIR": str(dash),
                 "TMPDIR": str(artifacts),
                 "PYTHONDONTWRITEBYTECODE": "1",
-                "EXPENSES_TEST_ORACLE_CACHE": oracle_cache(),
             },
         )
         self.environment.start()

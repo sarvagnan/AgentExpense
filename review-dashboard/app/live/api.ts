@@ -150,7 +150,6 @@ export type Draft = {
   statement_file?: string;
   handover_session?: string;
   client_time?: string;
-  client_zone?: string;
   created_at: string;
   updated_at?: string;
   saved_at: string | null;
@@ -167,7 +166,6 @@ export type Draft = {
     next_due?: string;
     made_rules?: string[];
     resume_rules?: { id: string; description: string }[];
-    weekly_review_note?: string;
     audit_id?: string;
     usual_payment?: { estimated: boolean };
     outcome: string;
@@ -553,7 +551,6 @@ function completeWrite(path: string, options: RequestInit, result: unknown) {
       forgetRemoved(queue[2]);
     } else {
       rememberRemoved({ id: queue[2] });
-      window.dispatchEvent(new Event("item-removed"));
     }
   }
   if (queue && queue[3] && method === "POST") {
@@ -590,10 +587,6 @@ async function readJson<T>(response: Response): Promise<T> {
 export type SnapshotRead<T> = { etag: string | null; value: T; fresh?: false };
 const conditionalCache = new Map<string, SnapshotRead<unknown>>();
 const conditionalOrder = new Map<string, { issued: number; shown: number }>();
-export function clearConditionalCache() {
-  conditionalCache.clear();
-  conditionalOrder.clear();
-}
 function withIfNoneMatch(
   headers: HeadersInit | undefined,
   etag: string | null | undefined,
@@ -972,7 +965,6 @@ export const api = {
       `drafts/${id}/unsent-answer`,
       json("PATCH", { question_index, answer, updated_at }),
     ),
-  restore: (id: string) => request<Draft>(`drafts/${id}/restore`, json("POST")),
   cancelUpload: (id: string, token: string) =>
     request<Draft>(`drafts/${id}/uploads/${token}`, json("DELETE")),
   discard: (id: string, claim_token?: string) =>

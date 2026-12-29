@@ -29,7 +29,6 @@ export type RetentionResult = {
   data_pending?: boolean;
 };
 
-export const retentionChanged = () => window.dispatchEvent(new Event("drafts-changed"));
 const operations = new Map<string, object>();
 
 export async function retentionOperation(

@@ -145,7 +145,6 @@ def main():
     record = {
         "kind": "browser-box-client",
         "parent": parent,
-        "deadline": args.deadline,
         "watcher": {"pid": os.getpid(), "birth": process_identity(os.getpid())},
     }
     atomic_json(args.record, record)

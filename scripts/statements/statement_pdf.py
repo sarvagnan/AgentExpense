@@ -67,7 +67,6 @@ def account_currency(statement, currency):
             f"Statement currency {printed} differs from account currency {currency}; choose a matching account. Nothing has been saved."
         )
     statement["currency"] = currency
-    return statement
 
 
 def recognised(text, expected_last4=""):

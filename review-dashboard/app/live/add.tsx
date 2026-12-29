@@ -17,7 +17,6 @@ import type { StatementQueueItem } from "./statements-api";
 import { intakeView } from "./add-intake";
 import { firstRunDone } from "../first-run-state";
 import { AgentNotice, FallbackNotice, type AgentStatus } from "./agent-status";
-export { FilePreview };
 /** The save bar never reads as ready while the agent or the connection keeps Continue disabled. */
 export function blockedSaveText(
   agent: AgentStatus,

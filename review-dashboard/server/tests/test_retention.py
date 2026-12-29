@@ -42,8 +42,6 @@ class RetentionTests(Fixture):
             entry["evidence"] = [source]
             (self.ledger / source).parent.mkdir(parents=True, exist_ok=True)
             (self.ledger / source).write_bytes(b"Fictional receipt\n")
-            docs = self.load()
-            docs[self.ledger / f"data/expenses/{entry['date'][:4]}.json"] = [entry]
             dump(self.ledger / f"data/expenses/{entry['date'][:4]}.json", [entry])
             self.checkpoint("File fictional evidence")
         return entry

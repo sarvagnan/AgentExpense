@@ -527,17 +527,6 @@ class Retention:
         ):
             raise ValueError("Choose one of the offered time limits")
 
-    def recover(self, store):
-        for folder in store.root.iterdir():
-            path = folder / "record.json"
-            if not path.exists():
-                continue
-            record = json.loads(path.read_text())
-            if record.get("committed_result") and record.get("runtime_pending"):
-                self.runtime(record["runtime_pending"])
-                record.pop("runtime_pending")
-                store.put(record)
-
     def runtime(self, changes):
         with self.drafts.mutex:
             for change in changes:
@@ -1196,16 +1185,6 @@ class Retention:
         if not path.is_file():
             raise ValueError("Trash evidence is missing")
         return path
-
-    def estimate(self, docs, rule, lines):
-        from recurring import recompute_estimate
-
-        ignored = ignored_entries(lines)
-        recompute_estimate(
-            rule,
-            [e for e in entries(docs) if e["id"] not in ignored],
-            docs[self.settings.ledger / "data/accounts.json"]["accounts"],
-        )
 
     def sweep(self, force=False, *, approved=None):
         if not force and time.monotonic() < self.next_sweep:

@@ -429,7 +429,6 @@ def operate(
                 if item["id"] == rule_id
             )
             check_forecast([changed], set(accounts["accounts"]), commodities(accounts))
-        return updated
 
     command = dict(
         operate=dict(

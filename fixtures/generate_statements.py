@@ -4,10 +4,9 @@ Run: uv run --directory review-dashboard/server python ../../fixtures/generate_s
 All names/amounts below and in the source personas are invented. account.json
 contains the metadata to use in a disposable import ledger, including exact mappings.
 """
-from datetime import datetime, date, timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 import csv
-import io
 import json
 import re
 from pathlib import Path

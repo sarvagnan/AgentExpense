@@ -170,9 +170,6 @@ class Format3ToolsTests(Fixture):
                 price_job.update(self.ledger, date(2026, 10, 2), date(2026, 10, 3))
             )
         self.assertEqual(self.head(), saved)
-        with patch.object(sys, "argv", ["fetch_fund_navs", "--configured"]):
-            with patch.object(price_job, "ledger_root", return_value=self.ledger):
-                self.assertEqual(price_job.main(), 0)
 
     def make_verify(self, root, hledger):
         result = subprocess.run(

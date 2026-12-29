@@ -101,16 +101,12 @@ def validate_event(validator, record):
         reject_invisible(record, record["kind"], allow=TEXT)
 
 
-class UnknownAuditField(ValueError):
-    """An unsupported field whose name and location can be shown during upgrade."""
-
-
 def _older_audit_view(record):
     """Read old audit facts in the current shape, leaving the original JSONL intact."""
     if not isinstance(record, dict):
         return record
     if "legacy" in record:
-        raise UnknownAuditField(
+        raise ValueError(
             "Unexpected audit field 'legacy'; it is reserved for the read view"
         )
     kind = record.get("kind")
@@ -228,14 +224,8 @@ def records(root=ROOT, *, check=False):
                 if int(record["time"][:4]) != expected_year:
                     raise ValueError("Audit event is in the wrong year")
             except ValidationError as exc:
-                if exc.validator == "additionalProperties":
-                    raise UnknownAuditField(
-                        f"{path.relative_to(root)}:{number}: {exc.json_path}: {exc.message}"
-                    ) from None
-                raise ValueError(f"{path.relative_to(root)}:{number}: {exc}") from exc
-            except UnknownAuditField as exc:
-                raise UnknownAuditField(
-                    f"{path.relative_to(root)}:{number}: {exc}"
+                raise ValueError(
+                    f"{path.relative_to(root)}:{number}: {exc.json_path}: {exc.message}"
                 ) from None
             except Exception as exc:
                 raise ValueError(f"{path.relative_to(root)}:{number}: {exc}") from exc

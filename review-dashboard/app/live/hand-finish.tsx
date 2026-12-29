@@ -29,16 +29,10 @@ export function LedgerFixNotice({
   fix,
   busy,
   onDiscard,
-  onEdit,
-  summary = false,
-  actions = true,
 }: {
   fix: NonNullable<Draft["ledger_fix"]>;
   busy: boolean;
-  onDiscard: () => void;
-  onEdit?: () => void;
-  summary?: boolean;
-  actions?: boolean;
+  onDiscard?: () => void;
 }) {
   // The check passed since (the entry was fixed another way): the proposal is no longer needed.
   if (fix.state === "resolved")
@@ -53,16 +47,11 @@ export function LedgerFixNotice({
             This proposal for “{fix.title}” is no longer needed. Discard it, or save it only if you
             still want the change.
           </p>
-          {actions && (
+          {onDiscard && (
             <div className="notice-actions">
               <button type="button" className="button" disabled={busy} onClick={onDiscard}>
                 Discard proposal
               </button>
-              {onEdit && (
-                <button type="button" className="button" disabled={busy} onClick={onEdit}>
-                  Edit entry
-                </button>
-              )}
             </div>
           )}
         </div>
@@ -84,7 +73,7 @@ export function LedgerFixNotice({
         </p>
         {fix.state === "ready" ? (
           <p>
-            {summary
+            {!onDiscard
               ? "The agent proposed a change. Continue editing to review and save it."
               : "Review the agent’s proposal below. Save checks it before updating the entry."}
           </p>
@@ -99,16 +88,11 @@ export function LedgerFixNotice({
         {fix.state === "ready" && !!fix.doubts?.length && (
           <p className="live-hint">Doubts: {fix.doubts.join("; ")}</p>
         )}
-        {actions && (
+        {onDiscard && (
           <div className="notice-actions">
             <button type="button" className="button" disabled={busy} onClick={onDiscard}>
               Discard proposal
             </button>
-            {onEdit && (
-              <button type="button" className="button" disabled={busy} onClick={onEdit}>
-                Edit entry
-              </button>
-            )}
           </div>
         )}
       </div>
@@ -968,7 +952,6 @@ export default function HandFinish({
                 <input
                   aria-label="Description"
                   {...fieldAttrs("entry.description")}
-                  data-testid="entry-description"
                   className="field"
                   value={entry.description}
                   onChange={(e) =>
@@ -1500,12 +1483,7 @@ export default function HandFinish({
             <p className="correction-save-sizer" aria-hidden={true}>
               {unknownSaveText}
             </p>
-            <p
-              role="status"
-              aria-live="polite"
-              id="cancel-save-unknown"
-              className="correction-save-status"
-            >
+            <p role="status" aria-live="polite">
               {unknownCorrection ? unknownSaveText : ""}
             </p>
             {error && (

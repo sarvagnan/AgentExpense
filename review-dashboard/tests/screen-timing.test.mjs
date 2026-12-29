@@ -182,9 +182,8 @@ test("A held Review poll that fails after a newer refresh shows no error", async
   }
 });
 
-function ruleGuessHarness(instant, fresh = undefined) {
-  const requests = [],
-    updates = [];
+function ruleGuessHarness(instant) {
+  const requests = [];
   const composer = {
     form: { text: "Clover", declined_rules: ["birch"] },
     built: { fields: {} },
@@ -193,7 +192,6 @@ function ruleGuessHarness(instant, fresh = undefined) {
     interpretation: { busy: false, value: null },
     update(change) {
       const next = typeof change === "function" ? change(composer.form) : change;
-      updates.push(next);
       composer.form = next;
     },
     save() {},
@@ -218,7 +216,7 @@ function ruleGuessHarness(instant, fresh = undefined) {
       ruleAmounts: () => ({}),
     },
     "./rules-api": {
-      useRules: () => ({ data: { rules, stamp: "v1", fresh }, ready: true }),
+      useRules: () => ({ data: { rules, stamp: "v1" }, ready: true }),
       rulesApi: {
         match: (text, _currency, _day, signal) => {
           const hold = deferred();
@@ -245,12 +243,10 @@ function ruleGuessHarness(instant, fresh = undefined) {
   return {
     h,
     requests,
-    updates,
     composer,
     render,
     button: (text) =>
       nodes(h.current).find((n) => n.type === "button" && n.props.children === text),
-    choice: () => nodes(h.current).find((n) => n.type?.name === "RuleGuessChoice"),
   };
 }
 
@@ -410,7 +406,6 @@ function handHarness(
   return {
     h,
     api,
-    ApiError,
     calls,
     holds,
     stored,
@@ -576,12 +571,11 @@ test("The hand form autosaves 500ms after a change and serializes a held save be
   }
 });
 
-function statementHarness(onChange) {
+function statementHarness() {
   const lists = [],
     applies = [],
     stored = new Map(),
-    reloads = { count: 0, events: 0 },
-    frames = [];
+    reloads = { count: 0, events: 0 };
   let selectedSession = "s".repeat(32);
   const row = {
     serial: "S1",
@@ -703,10 +697,7 @@ function statementHarness(onChange) {
         setItem: (k, v) => stored.set(k, v),
         removeItem: (k) => stored.delete(k),
       },
-      requestAnimationFrame: (fn) => {
-        frames.push(fn);
-        return frames.length;
-      },
+      requestAnimationFrame: () => 1,
       cancelAnimationFrame() {},
       innerHeight: 900,
     },
@@ -717,7 +708,7 @@ function statementHarness(onChange) {
       : Array.isArray(node)
         ? node.flatMap(nodes)
         : [node, ...nodes(node.props?.children)];
-  h.render((m) => m.default({ initialId: "s".repeat(32), onChange }));
+  h.render((m) => m.default({ initialId: "s".repeat(32) }));
   const list = (s) => ({ sessions: [s], filed: [], accounts: [] });
   h.events.addEventListener("drafts-changed", () => reloads.events++);
   return {
@@ -727,9 +718,7 @@ function statementHarness(onChange) {
     session,
     list,
     reloads,
-    frames,
     document,
-    statementsApi,
     nodes: () => nodes(h.current),
     button: (text) =>
       nodes(h.current).find((n) => n.type === "button" && n.props.children === text),

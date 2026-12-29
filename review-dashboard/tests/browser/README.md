@@ -357,15 +357,6 @@ The light save case checks a long ledger name after publication while the
 owner is typing a new expense. The Settings button stays in the sidebar
 footer or phone header when the name changes.
 
-`BROWSER_FOCUS=capture-interference` tests the capture harness with a small native
-fixture document and fixed phone controls. It holds a screenshot reply across
-pointerdown, then holds any full-page screenshot. Upload must stay within 2px and
-the date click, editing and newer words must survive. Background observer captures
-are viewport-only: they never add the full-page companion's layout styles or
-restore an earlier scroll. Explicit awaited captures retain their full-page
-companions. The native capture regression runs in the full suite when captures
-are enabled.
-
 The reader suite holds Queue list replies through a committed Apply and newer
 detail focus. The applied row must disappear before release and stay gone after
 the late replies, with focus and link geometry retained. First-run Import holds

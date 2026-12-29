@@ -39,16 +39,6 @@ from typing import Any
 from store import bare_symbol, commodities
 from store_models import unbalanced
 
-KINDS = (
-    "parseable",
-    "balanced",
-    "assertions",
-    "commodities",
-    "accounts",
-    "ordereddates",
-    "forecast",
-)
-
 # A posting comment that hledger reads as a posting date (or refuses as one), measured on 1.52.4:
 # a date: or date2: tag after a space or at the start, or brackets holding only 0-9 / . = -
 # with a digit and a date separator. "[1]", "[2026]", "[-]" and "a,date:" stay plain text.
@@ -66,7 +56,7 @@ PERIOD = re.compile(
 
 
 class StrictCheckError(ValueError):
-    """A store the strict check refuses: ``kind`` is one of KINDS."""
+    """A store refusal with a kind listed in the module docstring."""
 
     def __init__(self, kind: str, message: str, *, refusal: dict | None = None):
         super().__init__(message)

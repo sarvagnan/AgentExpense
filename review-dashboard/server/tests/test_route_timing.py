@@ -21,6 +21,22 @@ from support import (
 )
 
 
+def retention_reader(retention, settings, export):
+    from retention_service import Retention
+
+    reader = replace(settings, ledger=export)
+    service = Retention(reader, retention.drafts, retention.clock)
+    service.statements = retention.statements
+    rows = json.loads((reader.ledger / "ledger-format3.json").read_bytes())["tables"][
+        "entry_origins"
+    ]
+    service.history.initial.update(row["entry_id"] for row in rows if row["first_root"])
+    service.history.times.update(
+        (row["entry_id"], row["addition_time"]) for row in rows if row["addition_time"]
+    )
+    return service
+
+
 class CommittedReadTests(Fixture):
     @staticmethod
     def addition(identity, at, *, draft_id=None, doubts=()):
@@ -200,7 +216,6 @@ class CommittedReadTests(Fixture):
         from app import create_app
         from audit import records
         from currency_settings import account_details
-        from format3_server import retention_reader
         from format3_store import generation_lock, pinned_export
         from ledger_manifest import read_manifest
         from retention_service import limits
@@ -256,17 +271,11 @@ class CommittedReadTests(Fixture):
             committed = queue_projection(
                 self.settings, exported.name, exported, documents, rows, history
             )
-            with (
-                retention_reader(retention, self.settings, exported) as trash,
-                patch.object(
-                    weekly,
-                    "published",
-                    return_value=(
-                        exported.name,
-                        manifest["modules"],
-                        rows,
-                    ),
-                ),
+            trash = retention_reader(retention, self.settings, exported)
+            with patch.object(
+                weekly,
+                "published",
+                return_value=(exported.name, manifest["modules"], rows),
             ):
                 expected = {
                     "/api/review": {
@@ -389,7 +398,6 @@ class CommittedReadTests(Fixture):
     def test_retention_inspector_checks_leased_receipt_after_live_file_removal(self):
         from app import create_app
         from audit import append, records
-        from format3_server import retention_reader
         from format3_store import generation_lock, pinned_export
         from store import dump, load
 
@@ -410,10 +418,8 @@ class CommittedReadTests(Fixture):
         app = create_app(self.settings, start_worker=False, agent_clock=lambda: at)
         route = "/api/entries/" + payment["id"] + "/retention"
         with TestClient(app) as client:
-            with (
-                pinned_export(self.ledger) as generation,
-                retention_reader(app.state.retention, self.settings, generation) as old,
-            ):
+            with pinned_export(self.ledger) as generation:
+                old = retention_reader(app.state.retention, self.settings, generation)
                 expected = old.entry_status(
                     load(generation), payment, records(generation)
                 )

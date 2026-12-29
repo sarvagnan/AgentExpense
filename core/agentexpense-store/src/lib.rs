@@ -18,30 +18,16 @@ mod evidence;
 pub mod sqlite;
 pub mod write;
 
-/// Read and validate the selected directory. Callers coordinate with writers
-/// before publishing the resulting immutable snapshot under a revision key.
-pub fn load(root: &Path, application: &Path) -> Result<Snapshot, DocumentError> {
-    load_inner(root, application, |_, _| {})
-}
-
 /// Keep original object order for Python read responses and cursor digests.
 pub fn load_with_documents(
     root: &Path,
     application: &Path,
 ) -> Result<(Snapshot, serde_json::Map<String, Value>), DocumentError> {
     let mut documents = serde_json::Map::new();
-    let snapshot = load_inner(root, application, |path, value| {
+    let ledger = read_ledger(root, application, |path, value| {
         documents.insert(path.to_owned(), value);
     })?;
-    Ok((snapshot, documents))
-}
-
-fn load_inner(
-    root: &Path,
-    application: &Path,
-    keep: impl FnMut(&str, Value),
-) -> Result<Snapshot, DocumentError> {
-    read_ledger(root, application, keep).map(Snapshot::new)
+    Ok((Snapshot::new(ledger), documents))
 }
 
 /// The validated documents alone, for a caller that needs no indexes.
