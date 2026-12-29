@@ -273,7 +273,7 @@ test("Pick-list Not this stays dismissed when the held authoritative match arriv
   }
 });
 
-function handHarness(correction = false, stored = new Map()) {
+function handHarness(correction = false, stored = new Map(), writes = []) {
   const calls = [],
     holds = {};
   const hold = (name) => {
@@ -315,6 +315,7 @@ function handHarness(correction = false, stored = new Map()) {
     {
       "../review/suggestion-diff": { SuggestionBanner: () => null },
       "./retained-state": "actual",
+      "./direct-writes": { subscribeWrites: () => () => {}, writeSnapshot: () => writes },
       "./balance-refusal": { BalanceNotice: "notice", balanceSource: () => "" },
       "../date-time": { formatCalendarDate: (x) => x },
       "../ui": {
@@ -566,6 +567,27 @@ test("Back to Queue leaves a correction that another page is finishing and keeps
     assert.deepEqual(
       g.calls.map((c) => c[0]),
       ["claim"],
+    );
+    assert.equal(g.done, 1);
+    assert.equal(JSON.parse(g.stored.get(recoveredReason)), "Kept reason");
+  } finally {
+    g.h.close();
+  }
+});
+
+test("Back to Queue after a Save of unknown outcome keeps the edits it could not send", async () => {
+  const path = `entries/entry/corrections/${"d".repeat(32)}`;
+  const g = handHarness(true, recovered(), [{ id: "write", path, state: "interrupted" }]);
+  try {
+    g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
+    await g.h.settle();
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    g.holds.release[0].resolve({});
+    await g.h.settle();
+    assert.deepEqual(
+      g.calls.map((c) => c[0]),
+      ["claim", "release"],
     );
     assert.equal(g.done, 1);
     assert.equal(JSON.parse(g.stored.get(recoveredReason)), "Kept reason");

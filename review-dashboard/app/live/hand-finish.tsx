@@ -632,11 +632,12 @@ export default function HandFinish({
       // Without a claim nothing can be saved, so edits recovered from this browser stay.
       if (token.current) {
         const retained = retainedSnapshot(names);
-        await persist(true);
+        // An earlier Save of unknown outcome blocks this write, so its edits stay here.
+        const written = await persist(true);
         if (!active.current) return;
         await api.release(draft.id, token.current, latest.current || undefined);
         saved.current = true;
-        clearEditRecovery(draft.id, retained);
+        if (written) clearEditRecovery(draft.id, retained);
         clearClaim();
       }
       if (active.current) await onDone();
@@ -717,7 +718,7 @@ export default function HandFinish({
         },
       });
       if (result?.trashed === false) {
-        discarding.current = false;
+        discarding.current = departing.current = false;
         if (active.current) {
           setBusy(false);
           setLeaving(false);
@@ -872,6 +873,7 @@ export default function HandFinish({
                   className="button"
                   disabled={!remoteForm.current}
                   onClick={() => {
+                    if (leaving) return;
                     setSources(correction!.sources);
                     setReason("");
                     setNotesText(null);
