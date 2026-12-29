@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::Result;
 use crate::accounts::Book;
 use crate::js::{Locale, compact, decimal, fixed2, unit_order};
-use crate::json::{Json, Writer};
+use crate::json::Writer;
 
 type Stored = agentexpense_core::documents::Posting;
 
@@ -72,12 +72,6 @@ impl<'a> Posting<'a> {
             writer.field("costCurrency", currency);
             writer.field("cost", cost);
         }
-    }
-}
-
-impl Json for Posting<'_> {
-    fn write(&self, writer: &mut Writer) {
-        writer.object(|writer| self.write_fields(writer));
     }
 }
 
@@ -329,39 +323,6 @@ impl<'a> Transaction<'a> {
         self.sources
             .first()
             .map_or("Derived ledger entry", |source| source)
-    }
-
-    /// The stored entry with the dashboard's names and numbers in it.
-    pub fn document(&self, link: Option<(&str, &str)>) -> TransactionDocument<'_, 'a> {
-        let mut stored =
-            serde_json::to_value(self.entry.expect("an actual entry")).expect("an entry is JSON");
-        if let Some((id, occurrence)) = link {
-            stored["rule"] = serde_json::json!({"id": id, "occurrence": occurrence});
-        }
-        TransactionDocument {
-            transaction: self,
-            stored,
-        }
-    }
-}
-
-pub struct TransactionDocument<'t, 'a> {
-    transaction: &'t Transaction<'a>,
-    stored: Value,
-}
-
-impl Json for TransactionDocument<'_, '_> {
-    fn write(&self, writer: &mut Writer) {
-        writer.object(|writer| {
-            for (key, value) in self.stored.as_object().expect("an entry object") {
-                match key.as_str() {
-                    "description" => writer.field(key, &self.transaction.description),
-                    "postings" => writer.field(key, &self.transaction.postings),
-                    _ => writer.field(key, value),
-                }
-            }
-            writer.field("sources", self.transaction.sources);
-        });
     }
 }
 

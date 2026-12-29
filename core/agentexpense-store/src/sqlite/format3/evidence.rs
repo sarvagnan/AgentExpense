@@ -46,14 +46,7 @@ pub fn sha256_bytes(data: &[u8]) -> String {
 pub fn sha256_file(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
+    std::io::copy(&mut file, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
 }
 
@@ -100,8 +93,7 @@ pub(super) fn write_guard(root: &Path, progress: impl Fn(&str)) -> Result<File> 
     guard_within(root, GUARD_WAIT, progress)
 }
 
-/// Wait with a capped backoff. Callers that hold the Python GIL release it first,
-/// because an export holding the guard needs the GIL for its digest callbacks.
+/// Release the Python GIL before waiting: a writer holding the guard may call Python.
 fn guard_within(root: &Path, wait: Duration, progress: impl Fn(&str)) -> Result<File> {
     let path = checked_path(root, &format!("{PRIVATE}/lock"))?;
     dirs(path.parent().expect("lock has a parent"))?;
@@ -252,16 +244,16 @@ pub(super) fn cite(
     Ok(())
 }
 
-fn identity(path: &Path, host: &impl Compatibility) -> Result<(String, u64)> {
+fn identity(path: &Path) -> Result<(String, u64)> {
     let stat = fs::metadata(path)?;
     if !stat.is_file() {
         return Err(invalid("Evidence must be a regular file"));
     }
-    Ok((host.file_sha256(path)?, stat.len()))
+    Ok((sha256_file(path)?, stat.len()))
 }
 
-fn verify(path: &Path, digest: &str, size: u64, host: &impl Compatibility) -> Result<()> {
-    if identity(path, host)? != (digest.into(), size) {
+fn verify(path: &Path, digest: &str, size: u64) -> Result<()> {
+    if identity(path)? != (digest.into(), size) {
         Err(invalid("Evidence hash or size changed"))
     } else {
         Ok(())
@@ -312,8 +304,7 @@ impl Prepared {
             } else {
                 old.map(|path| checked_path(root, path)).transpose()?
             };
-            let (digest, size) =
-                identity(input.as_ref().expect("every operation has input"), host)?;
+            let (digest, size) = identity(input.as_ref().expect("every operation has input"))?;
             intents.push(Intent {
                 id,
                 input,
@@ -358,11 +349,11 @@ impl Prepared {
             let stage = checked_path(root, &format!("{PRIVATE}/{}", op.id))?;
             let final_path = checked_path(root, new)?;
             if final_path.exists() {
-                check_install(&stage, &final_path, &op.digest, op.size, host)?;
+                check_install(&stage, &final_path, &op.digest, op.size)?;
                 File::open(final_path.parent().expect("evidence parent"))?.sync_all()?;
                 continue;
             }
-            if verify(&stage, &op.digest, op.size, host).is_err() {
+            if verify(&stage, &op.digest, op.size).is_err() {
                 unlink(&stage)?;
                 let mut destination = OpenOptions::new()
                     .write(true)
@@ -374,7 +365,7 @@ impl Prepared {
                     &mut destination,
                 )?;
                 destination.sync_all()?;
-                verify(&stage, &op.digest, op.size, host)?;
+                verify(&stage, &op.digest, op.size)?;
                 File::open(stage.parent().expect("stage has parent"))?.sync_all()?;
             }
             host.fault("evidence_staged")?;
@@ -458,17 +449,11 @@ fn unlink(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_install(
-    stage: &Path,
-    path: &Path,
-    digest: &str,
-    size: u64,
-    host: &impl Compatibility,
-) -> Result<()> {
+fn check_install(stage: &Path, path: &Path, digest: &str, size: u64) -> Result<()> {
     if !owns_install(stage, path)? {
         return Err(invalid("Evidence destination is occupied by another file"));
     }
-    verify(path, digest, size, host)
+    verify(path, digest, size)
 }
 
 fn owns_install(stage: &Path, path: &Path) -> Result<bool> {
@@ -528,7 +513,7 @@ pub(super) fn recover(
             let path = checked_path(root, &path)?;
             // A cancelled copy may only remove a hard link it installed.
             if path.exists() && (switched || owns_install(&stage, &path)?) {
-                verify(&path, &digest, size, host)?;
+                verify(&path, &digest, size)?;
                 if switched {
                     archive(root, &path, &digest, size)?;
                 }
@@ -562,7 +547,6 @@ pub(super) fn copy_export(
     files: Vec<(String, String, u64)>,
     root: &Path,
     target: &Path,
-    host: &impl Compatibility,
     share: bool,
 ) -> Result<()> {
     for (path, digest, size) in files {
@@ -572,7 +556,7 @@ pub(super) fn copy_export(
         if !share || !link_export(&source, &output)? {
             fs::copy(source, &output)?;
         }
-        verify(&output, &digest, size, host)?;
+        verify(&output, &digest, size)?;
     }
     Ok(())
 }
@@ -592,9 +576,9 @@ fn link_export(source: &Path, output: &Path) -> Result<bool> {
     }
 }
 
-pub(super) fn verify_export(db: &Connection, root: &Path, host: &impl Compatibility) -> Result<()> {
+pub(super) fn verify_export(db: &Connection, root: &Path) -> Result<()> {
     for (path, digest, size) in export_files(db)? {
-        verify(&checked_path(root, &path)?, &digest, size, host)?;
+        verify(&checked_path(root, &path)?, &digest, size)?;
     }
     Ok(())
 }
@@ -728,21 +712,8 @@ pub(super) mod tests {
         fn audit_line(&self, _: &serde_json::Value) -> Result<Vec<u8>> {
             unreachable!()
         }
-        fn sha256(&self, _: &[u8]) -> Result<String> {
-            unreachable!()
-        }
         fn render(&self, _: &Path) -> Result<Vec<u8>> {
             unreachable!()
-        }
-        fn file_sha256(&self, path: &Path) -> Result<String> {
-            if fs::read(path)? == b"abc" {
-                Ok(
-                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // pragma: allowlist secret (SHA-256 test vector)
-                        .into(),
-                )
-            } else {
-                Err(invalid("unexpected test bytes"))
-            }
         }
         fn fault(&self, point: &str) -> Result<()> {
             if self.0.get() == "exit after removal" && point == "evidence_removed" {
@@ -774,7 +745,7 @@ pub(super) mod tests {
         .unwrap();
         db.execute(
             "INSERT INTO evidence_files(path,sha256,byte_size,lifecycle,created_change) VALUES (?,?,3,'live',1)",
-            params![old, host.file_sha256(&root.join(old)).unwrap()],
+            params![old, sha256_file(&root.join(old)).unwrap()],
         )
         .unwrap();
         let operation = [EvidenceOperation::Move {
@@ -845,7 +816,7 @@ pub(super) mod tests {
         db.execute(
             "INSERT INTO evidence_operations(id,old_path,anticipated_sha256,byte_size,state)
              VALUES ('operation-0',?,?,3,'switched')",
-            params![old, host.file_sha256(&root.join(old)).unwrap()],
+            params![old, sha256_file(&root.join(old)).unwrap()],
         )
         .unwrap();
         drop(lease);
@@ -974,7 +945,7 @@ pub(super) mod tests {
         fs::create_dir(root.join("Bills")).unwrap();
         fs::write(root.join(old), b"abc").unwrap();
         let host = Host(Cell::new(""));
-        let digest = host.file_sha256(&root.join(old)).unwrap();
+        let digest = sha256_file(&root.join(old)).unwrap();
         let db = Connection::open(root.join("test.sqlite")).unwrap();
         db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
         db.execute(

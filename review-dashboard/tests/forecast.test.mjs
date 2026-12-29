@@ -146,7 +146,6 @@ const server = await createServer({
 try {
   (await server.ssrLoadModule("/app/data.ts")).setData({
     dashboard: data,
-    review: persona.review,
     fuel: persona.fuel,
   });
   const { default: Forecast } = await server.ssrLoadModule("/app/forecast.tsx");

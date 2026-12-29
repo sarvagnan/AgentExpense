@@ -6,18 +6,17 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::add_edit::Move;
+use super::statements::cents;
 use super::{
-    Context, EvidenceOperation, MANIFEST, Plan, Receipt, Refusal, Snapshot, missing_facts,
-    settings_plan,
+    Context, EvidenceOperation, MANIFEST, Plan, Refusal, Snapshot, missing_facts, settings_plan,
 };
 use crate::documents::scalars::whitespace;
 use crate::money::{DEFAULT_PRECISION, Decimal};
 
-const ACCOUNTS: &str = "data/accounts.json";
+use crate::ledger::{ACCOUNTS, FORECAST, STATEMENTS, TRASH};
+
 const EQUITY: &str = "Equity:Opening Balances";
-const FORECAST: &str = "data/forecast.json";
 const PRICES: &str = "data/prices/mutual-funds.prices";
-const STATEMENTS: &str = "data/card-statements.json";
 const EXTENSION_GROUP: &str = "(the extension)";
 
 #[derive(Debug, Deserialize)]
@@ -25,15 +24,6 @@ const EXTENSION_GROUP: &str = "(the extension)";
 pub enum Command {
     ChangeName {
         name: String,
-    },
-    About {
-        name: String,
-        currency: String,
-    },
-    Schedule {
-        enabled: bool,
-        day: String,
-        enabled_on: Option<String>,
     },
     Currency {
         code: String,
@@ -71,7 +61,6 @@ pub enum Command {
         previous: Vec<Price>,
         current: Vec<Price>,
         fetched: Vec<Price>,
-        scheduled: bool,
     },
     MatchPayment {
         documents: Map<String, Value>,
@@ -87,7 +76,6 @@ pub enum Command {
         #[serde(default)]
         moves: Vec<Move>,
         /// The weekly review finding that these changes settle.
-        #[serde(default)]
         resolution: Option<MatchResolution>,
     },
 }
@@ -153,42 +141,6 @@ pub(super) fn plan(
 ) -> Result<Plan, Refusal> {
     let (documents, result) = match command {
         Command::ChangeName { name } => return change_name(name, snapshot, context),
-        Command::About { name, currency } => {
-            let mut manifest = snapshot.manifest()?;
-            let unchanged = manifest["name"] == name && manifest["defaultCurrency"] == currency;
-            manifest.insert("name".into(), json!(name));
-            manifest.insert("defaultCurrency".into(), json!(currency));
-            let documents = if unchanged {
-                Map::new()
-            } else {
-                manifest_document(manifest)
-            };
-            (documents, json!({ "name": name, "currency": currency }))
-        }
-        Command::Schedule {
-            enabled,
-            day,
-            enabled_on,
-        } => {
-            let mut manifest = snapshot.manifest()?;
-            let modules = manifest
-                .entry("modules")
-                .or_insert(json!({}))
-                .as_object_mut()
-                .ok_or_else(missing_facts)?;
-            if let Some(enabled_on) = enabled_on {
-                modules.insert("weeklyReviewEnabledOn".into(), json!(enabled_on));
-            }
-            if !enabled {
-                modules.shift_remove("weeklyReviewEnabledOn");
-            }
-            modules.insert("weeklyReview".into(), json!(enabled));
-            modules.insert("weeklyReviewDay".into(), json!(day));
-            (
-                manifest_document(manifest),
-                json!({ "enabled": enabled, "day": day }),
-            )
-        }
         Command::Currency { code, account } => currency(&mut snapshot, &code, account.as_deref())?,
         Command::Declare {
             account,
@@ -257,7 +209,6 @@ pub(super) fn plan(
             previous,
             current,
             fetched,
-            scheduled,
         } => {
             let mut plan = output(snapshot, context, Map::new(), json!(false));
             if configured.as_deref() == Some(&identity)
@@ -266,9 +217,7 @@ pub(super) fn plan(
             {
                 plan.text_files.insert(PRICES.into(), text);
                 plan.receipt.result = json!({ "latest": latest });
-                if scheduled {
-                    plan.message = Some(format!("Add fund prices through {latest}"));
-                }
+                plan.message = Some(format!("Add fund prices through {latest}"));
             }
             return Ok(plan);
         }
@@ -488,13 +437,9 @@ fn change_name(name: String, mut snapshot: Snapshot, context: Context) -> Result
         ("paths".into(), paths),
         ("note".into(), json!("Settings via dashboard")),
     ]);
-    let receipt = Receipt {
-        operation_id: context.operation_id.clone(),
-        request_hash: None,
-        result: json!({ "name": name }),
-    };
+    let result = json!({ "name": name });
     Ok(settings_plan(
-        snapshot, manifest, audit, message, receipt, context,
+        snapshot, manifest, audit, message, result, context,
     ))
 }
 
@@ -547,7 +492,7 @@ fn is_parent(parent: &str, child: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with(':'))
 }
 
-fn expense_path(path: &str) -> bool {
+pub(super) fn expense_path(path: &str) -> bool {
     path.starts_with("data/expenses/")
 }
 
@@ -789,45 +734,11 @@ fn relabel(
         if remainder.is_zero() && postings[equity]["assert"].is_null() {
             postings[equity]["commodity"] = json!(code);
         } else {
-            postings[equity]["amount"] = json!(two_places(&remainder));
-            postings.push(posting(
-                EQUITY,
-                &two_places(&delta.negate()),
-                code,
-                Value::Null,
-            ));
+            postings[equity]["amount"] = json!(cents(&remainder)?);
+            postings.push(posting(EQUITY, &cents(&delta.negate())?, code, Value::Null));
         }
     }
     Ok(())
-}
-
-fn two_places(value: &Decimal) -> String {
-    let text = value.fixed();
-    let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
-    if fraction.len() <= 2 {
-        return format!("{whole}.{fraction:0<2}");
-    }
-    // For values smaller than one cent there may be no significant digit to keep.
-    let precision = value.integer_digits() + 2;
-    let leading = fraction.bytes().take_while(|digit| *digit == b'0').count();
-    if whole.trim_start_matches('-') == "0" && leading >= 2 {
-        let cents = fraction.as_bytes()[2] > b'5'
-            || fraction.as_bytes()[2] == b'5'
-                && fraction.as_bytes()[3..].iter().any(|digit| *digit != b'0');
-        return format!(
-            "{}0.0{}",
-            if text.starts_with('-') { "-" } else { "" },
-            u8::from(cents)
-        );
-    }
-    let precision = if whole.trim_start_matches('-') == "0" {
-        precision - leading
-    } else {
-        precision
-    };
-    let rounded = value.clone().rounded(precision).fixed();
-    let (whole, fraction) = rounded.split_once('.').unwrap_or((&rounded, ""));
-    format!("{whole}.{:0<2}", &fraction[..fraction.len().min(2)])
 }
 
 fn extension(
@@ -841,11 +752,11 @@ fn extension(
     let (mut added, mut removed, mut held, mut changed) =
         (BTreeSet::new(), BTreeSet::new(), BTreeMap::new(), 0);
     for (path, rows) in &mut documents {
-        if !expense_path(path) && path != "data/trash.json" {
+        if !expense_path(path) && path != TRASH {
             continue;
         }
         for row in rows.as_array_mut().ok_or_else(missing_facts)? {
-            let entry = if path == "data/trash.json" {
+            let entry = if path == TRASH {
                 row.get_mut("entry").ok_or_else(missing_facts)?
             } else {
                 row
@@ -1135,7 +1046,7 @@ mod tests {
             ("9.985", "9.98"),
             ("9.995", "10.00"),
         ] {
-            assert_eq!(two_places(&Decimal::parse(amount).unwrap()), expected);
+            assert_eq!(cents(&Decimal::parse(amount).unwrap()).unwrap(), expected);
         }
     }
 }

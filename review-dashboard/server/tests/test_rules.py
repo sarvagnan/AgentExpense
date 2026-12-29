@@ -778,6 +778,33 @@ class RuleTests(Fixture):
                 self.assertEqual(bool(result["made_rules"]), made)
                 self.assertEqual(bool(new["rule"]), made)
 
+    def test_native_automatic_rule_reads_account_words_as_python_does(self):
+        from rules_commands import addition
+
+        for account, made in (
+            ("Expenses:Dıscount", True),
+            ("Expenses:Discount", False),
+        ):
+            with self.subTest(account=account):
+                template = payment_rule(amount="20.00")
+                template["postings"][0]["account"] = account
+                old = as_entry(template, id="1" * 16, date="2026-09-15")
+                new = as_entry(template, id="2" * 16, date="2026-10-15")
+                documents = self.load()
+                accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
+                accounts[account] = {"category": None}
+                documents[self.ledger / "data/forecast.json"] = []
+                result = addition(
+                    self.ledger,
+                    documents,
+                    [old, new],
+                    new,
+                    dict(text="Willow club", client_time="2026-10-15T12:00:00+00:00"),
+                    None,
+                    False,
+                )
+                self.assertEqual(bool(result["made_rules"]), made)
+
     def test_native_automatic_rule_requires_two_new_payments_after_removal(self):
         from rules_commands import addition
 
@@ -1493,6 +1520,7 @@ class RuleTests(Fixture):
             self.assertEqual(result["action"], action)
             self.assertTrue(operate(self.settings, op_id, body)["replayed"])
             self.assertEqual(records(self.view)[-1]["rule_action"], action)
+            self.assertEqual(self.last_change().splitlines()[0], f"Rules: {action}")
             with self.assertRaisesRegex(ValueError, "different payload"):
                 operate(self.settings, op_id, {**body, "entry_id": "1" * 16})
         with self.assertRaisesRegex(ValueError, "changed"):

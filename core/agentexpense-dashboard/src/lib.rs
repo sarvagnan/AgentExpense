@@ -1,6 +1,6 @@
 //! The files the dashboard's pages read, built from a ledger's documents.
 //!
-//! `app/data/*.json` hold the complete documents; `public/data/*.json.gz` and `.br` hold
+//! `app/data/*.json` hold readable documents; `public/data/*.json.gz` and `.br` hold
 //! what the browser fetches.
 
 mod accounts;
@@ -13,7 +13,6 @@ mod page;
 mod patterns;
 mod publish;
 mod records;
-mod review;
 mod rules;
 mod store;
 mod transactions;
@@ -25,8 +24,7 @@ use std::thread;
 use crate::forecast::expected;
 use crate::fuel::fuel_log;
 use crate::page::{Page, split};
-use crate::patterns::{Form, Patterns};
-use crate::review::Review;
+use crate::patterns::Patterns;
 use crate::store::{Source, Store};
 
 pub use publish::Built;
@@ -48,21 +46,12 @@ pub fn build(
     let fuel = fuel_log(root, &store)?;
     let rows = split(&store.transactions, &store)?;
     let planned = expected(&store, today)?;
-    let (page, review, patterns) = thread::scope(|scope| {
+    let (page, patterns) = thread::scope(|scope| {
         let patterns = scope.spawn(|| Patterns::new(&store));
         let page = Page::new(&store, &rows, &planned, today, generated)?;
-        let review = Review::new(&rows, &store)?;
         let patterns = patterns.join().expect("patterns panicked");
-        Ok::<_, Error>((page, review, patterns))
+        Ok::<_, Error>((page, patterns))
     })?;
-    let full = Form {
-        patterns: &patterns,
-        slim: false,
-    };
-    let slim = Form {
-        patterns: &patterns,
-        slim: true,
-    };
     let mut built = publish::publish(
         output,
         [
@@ -72,14 +61,9 @@ pub fn build(
                 wire: Box::new(|| json::compact(&wire::Wire(&page))),
             }),
             Some(publish::File {
-                name: "pending-transactions",
-                document: Box::new(|| json::pretty(&review)),
-                wire: Box::new(|| json::compact(&review)),
-            }),
-            Some(publish::File {
                 name: "add-patterns",
-                document: Box::new(|| json::pretty(&full)),
-                wire: Box::new(|| json::compact(&slim)),
+                document: Box::new(|| json::pretty(&patterns)),
+                wire: Box::new(|| json::compact(&patterns)),
             }),
             fuel.as_ref().map(|log| publish::File {
                 name: "fuel-log",
@@ -89,6 +73,5 @@ pub fn build(
         ],
     )?;
     built.transactions = page.records.len();
-    built.pending = review.len();
     Ok(built)
 }

@@ -169,9 +169,8 @@ impl Documents {
         account_order: &[String],
         prices: Option<&str>,
         forecast: impl FnMut(usize) -> Result<Vec<(String, Vec<Posting>)>, E>,
-        repr: impl Fn(&str) -> String,
     ) -> Result<Result<HistoryIndex, StrictError>, E> {
-        strict::check(self, baseline, account_order, prices, forecast, repr)
+        strict::check(self, baseline, account_order, prices, forecast)
     }
 
     pub fn check_price_coverage<E>(
@@ -179,7 +178,6 @@ impl Documents {
         lines: &str,
         configured: bool,
         mut split: impl FnMut(&str) -> Result<Vec<String>, E>,
-        repr: impl Fn(&str) -> String,
     ) -> Result<Result<(), String>, E> {
         use crate::documents::BalanceKind::Investment;
 
@@ -193,10 +191,7 @@ impl Documents {
                         .get(&posting.account)
                         .and_then(|a| a.balance_kind())
                         == Some(Investment)
-                        && posting
-                            .cost
-                            .as_ref()
-                            .is_some_and(|c| c.commodity != posting.commodity)
+                        && posting.cost.is_some()
                         && !posting.amount.value.is_zero()
                     {
                         first_held
@@ -210,7 +205,7 @@ impl Documents {
         for line in strict::lines(lines).filter(|line| !line.is_empty() && !line.starts_with(';')) {
             let parts = split(line)?;
             if parts.len() < 5 || parts[0] != "P" {
-                return Ok(Err(format!("Unrecognized price directive: {}", repr(line))));
+                return Ok(Err(format!("Unrecognized price directive: {line:?}")));
             }
             if first_held
                 .get(parts[2].as_str())

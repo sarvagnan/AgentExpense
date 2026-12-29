@@ -210,14 +210,20 @@ class StoreParityTests(unittest.TestCase):
                     check(row["postings"])
 
         def row(amount, commodity="USD", cost=None):
-            return {"amount": amount, "commodity": commodity, "cost": cost}
+            return {
+                "account": "Assets:Sample",
+                "amount": amount,
+                "commodity": commodity,
+                "cost": cost,
+                "assert": None,
+                "notes": [],
+            }
 
         total = dict(amount="1.2000", commodity="USD", per="total")
         unit = dict(amount="0.00000001", commodity="USD", per="unit")
         for postings in (
             [row("1.0001"), row("-1.00")],
             [row("99.00"), row("-0.0000")],
-            [row("-0.000", "FUND", total)],
             [row("0.01", "FUND", unit), row("-0.00000000009")],
             [row("-1.40", "FUND", total), row("1.20")],
             [row("2.0", "USD"), row("-2.0", "GBP")],
@@ -228,6 +234,15 @@ class StoreParityTests(unittest.TestCase):
         ):
             with self.subTest(postings=postings):
                 check(postings)
+
+        invalid = row("-0.000", "FUND", total)
+        for check in (self.rust.balance, self.rust.unbalanced):
+            with self.assertRaisesRegex(
+                ValueError, "a total cost needs a non-zero amount"
+            ):
+                check([invalid])
+        with self.assertRaisesRegex(ValueError, "a total cost needs a non-zero amount"):
+            store_models.Posting.model_validate(invalid)
 
     def test_bank_trash_and_nonempty_groups(self):
         root = self.work / "extra"

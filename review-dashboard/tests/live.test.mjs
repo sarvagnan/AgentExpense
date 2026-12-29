@@ -12,17 +12,7 @@ import { buildSentence, draftPieces, PATTERN_DEFS, payLabel } from "../app/live/
 const PAYS = { savings: bank, card, cash: "Pocket", wallet };
 const data = {
   extensions: { fuel: { ask: true } },
-  patterns: {
-    fuel: {
-      count: 19,
-      usualPay: PAYS.savings,
-      usualShare: 15,
-      usualExpense: "Expenses:Transport:Fuel",
-      last: [],
-    },
-  },
   people: ["Casey"],
-  accounts: Object.keys(metadata),
   payments: metadata,
 };
 let sequence = 0;
@@ -101,7 +91,7 @@ test("Add shows the inherited display category while retaining the suggested pos
     entries: [payment("2026-01-02", "Corner Store meal", account, 20)],
   });
   const built = buildSentence("Corner Store dinner 20", patterns, {}, false, "2026-01-02");
-  assert.equal(patterns.patterns.dining.usualCategory, "Meals");
+  assert.equal(patterns.merchants["corner store"].category, "Meals");
   assert.equal(built.fields.category.shown, "Meals");
   assert.equal(built.fields.category.value, account);
   assert.equal(draftPieces(built).fields.category.value, account);
@@ -163,31 +153,10 @@ test("dates, payment hints, merchant text and word boundaries handle edge cases"
     "Typed account paths are payment pieces, not description debris",
   );
 });
-test("pattern statistics count the ledger's entries and keep the last three", async () => {
-  const account = "Expenses:Transport:Fuel";
-  const accounts = { ...metadata, [account]: {} };
-  const b = await patternsOf({
-    fuel: true,
-    accounts,
-    entries: [
-      payment("2026-01-02", "Petrol", account, 20),
-      payment("2026-01-03", "Petrol", account, 25),
-      payment("2026-01-04", "Petrol", account, 30),
-      payment("2026-01-05", "Petrol", account, 35, "Pocket"),
-    ],
-  });
-  assert.equal(b.patterns.fuel.count, 4);
-  assert.equal(b.patterns.fuel.usualPay, bank);
-  assert.equal(b.patterns.fuel.usualShare, 3);
-  assert.deepEqual(
-    b.patterns.fuel.last.map((x) => x.amount),
-    ["35", "30", "25"],
-  );
-  assert.equal(b.patterns.fuel.usualExpense, account);
+test("empty Add suggestions keep the compatibility key and expose no accounts list", async () => {
   assert.deepEqual(await patternsOf({ accounts: {} }), {
     patterns: {},
     people: [],
-    accounts: [],
     payments: {},
     merchants: {},
     rules: [],
@@ -680,7 +649,7 @@ test("metadata labels, history names and ambiguity determine composer suggestion
   });
   assert.equal(result.pattern, "fuel");
   assert.equal(result.fields.outlet.value, "Fern Station");
-  assert.equal(history.patterns.rewards.count, 1);
+  assert.equal(history.merchants.rewards, undefined);
 });
 
 test("merchant defaults use latest actual entry, forecast fallback and no pattern-wide account", async () => {

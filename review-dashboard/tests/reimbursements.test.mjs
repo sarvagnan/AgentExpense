@@ -28,7 +28,6 @@ const server = await createServer({
 try {
   (await server.ssrLoadModule("/app/data.ts")).setData({
     dashboard: data,
-    review: persona.review,
     fuel: persona.fuel,
   });
   const { TransactionDetails } = await server.ssrLoadModule("/app/dashboard.tsx");

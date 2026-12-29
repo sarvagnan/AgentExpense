@@ -7,7 +7,7 @@ use std::path::Path;
 use agentexpense_core::documents::{BankStatement, CardStatement, Entry, Posting, Statement};
 use agentexpense_core::ledger::Ledger;
 use agentexpense_store::load_ledger;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::accounts::Book;
 use crate::js::{Locale, space};
@@ -20,7 +20,7 @@ use crate::{Result, audit};
 pub struct Source {
     pub ledger: Ledger,
     /// `ledger.json` with its defaults filled in.
-    pub manifest: Map<String, Value>,
+    pub manifest: Value,
     /// The listed extensions with their fields, for entry details and Edit entry.
     pub extensions: Vec<Value>,
     pub minor_units: Value,
@@ -38,7 +38,22 @@ impl Source {
             _ => return Err("ledger.json is not an object".into()),
         };
         let extensions = extensions(root, application, &manifest)?;
-        complete(&mut manifest);
+        let typed = &ledger.manifest.modules;
+        let mut modules = serde_json::json!({
+            "investments": typed.investments,
+            "history": typed.history,
+            "weeklyReview": typed.weekly_review,
+        });
+        for key in ["weeklyReviewDay", "weeklyReviewEnabledOn"] {
+            if let Some(value) = manifest.get("modules").and_then(|given| given.get(key)) {
+                modules[key] = value.clone();
+            }
+        }
+        manifest.insert("modules".into(), modules);
+        manifest.insert(
+            "review".into(),
+            serde_json::to_value(&ledger.manifest.review)?,
+        );
         let prices = if manifest["modules"]["investments"] == false {
             Vec::new()
         } else {
@@ -49,7 +64,7 @@ impl Source {
             }
         };
         Ok(Self {
-            manifest,
+            manifest: Value::Object(manifest),
             extensions,
             minor_units: read_json(&application.join("schema/currency-minor-units.json"))?,
             audit: audit::read(root)?,
@@ -132,34 +147,6 @@ fn only_asserts(entry: &Entry) -> bool {
 pub fn read_json(path: &Path) -> Result<Value> {
     let text = fs::read_to_string(path)?;
     serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()).into())
-}
-
-/// The defaults the pages rely on, written into the published manifest.
-fn complete(manifest: &mut Map<String, Value>) {
-    let given = manifest.get("modules").cloned().unwrap_or_default();
-    let investments = if given["investments"] == false {
-        json!(false)
-    } else {
-        json!({"prices": given["investments"]["prices"]})
-    };
-    let mut modules = json!({
-        "investments": investments,
-        "history": {"oldLedger": given["history"]["oldLedger"]},
-        "weeklyReview": given.get("weeklyReview").filter(|v| !v.is_null()).unwrap_or(&json!(false)),
-    });
-    for key in ["weeklyReviewDay", "weeklyReviewEnabledOn"] {
-        if let Some(value) = given.get(key) {
-            modules[key] = value.clone();
-        }
-    }
-    manifest.insert("modules".into(), modules);
-    let mut review = json!({"storageKey": null});
-    if let Some(Value::Object(given)) = manifest.get("review") {
-        for (key, value) in given {
-            review[key] = value.clone();
-        }
-    }
-    manifest.insert("review".into(), review);
 }
 
 fn extensions(

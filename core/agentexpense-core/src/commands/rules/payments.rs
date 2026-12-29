@@ -34,9 +34,7 @@ pub struct Addition {
     pub usual: Option<Usual>,
     pub rule_hash_matches: bool,
     pub update_rule: bool,
-    #[serde(default)]
     pub statement: bool,
-    #[serde(default)]
     pub pending: BTreeSet<String>,
 }
 
@@ -56,14 +54,12 @@ pub struct Correction {
     pub bill_payments: BTreeSet<String>,
     pub ignored: BTreeSet<String>,
     /// Payments whose due date the owner chose.
-    #[serde(default)]
     pub chosen: BTreeSet<String>,
     /// Where the rule returns when a chosen payment stops counting for it.
-    #[serde(default)]
     pub due: Option<String>,
 }
 
-const PAYING_KINDS: &[&str] = &["bank", "card", "cash", "wallet"];
+pub const PAYING_KINDS: &[&str] = &["bank", "card", "cash", "wallet"];
 const ANCILLARY: &[&str] = &[
     "fee",
     "fees",
@@ -73,7 +69,7 @@ const ANCILLARY: &[&str] = &[
     "discounts",
     "rounding",
 ];
-const GENERIC: &[&str] = &[
+pub const GENERIC: &[&str] = &[
     "subscription",
     "membership",
     "renewal",
@@ -89,7 +85,7 @@ const GENERIC: &[&str] = &[
     "for",
 ];
 
-fn rows(value: &Value) -> &[Value] {
+pub(in crate::commands) fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 

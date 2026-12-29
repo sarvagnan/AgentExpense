@@ -96,20 +96,17 @@ fn moment(s: &str) -> bool {
     {
         return false;
     }
-    let Ok([hour, minute, second]): Result<[&str; 3], _> =
-        hms.split(':').collect::<Vec<_>>().try_into()
-    else {
+    let mut parts = hms.split(':');
+    let [Some(hour), Some(minute), Some(second)] = std::array::from_fn(|_| {
+        parts
+            .next()
+            .and_then(|part| digit_group(part.as_bytes(), 2))
+    }) else {
         return false;
     };
-    let Some(hour) = digit_group(hour.as_bytes(), 2) else {
+    if parts.next().is_some() {
         return false;
-    };
-    let Some(minute) = digit_group(minute.as_bytes(), 2) else {
-        return false;
-    };
-    let Some(second) = digit_group(second.as_bytes(), 2) else {
-        return false;
-    };
+    }
     (hour < 24 && minute < 60 && second < 60)
         || (hour == 24
             && minute == 0

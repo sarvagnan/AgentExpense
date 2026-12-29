@@ -32,6 +32,34 @@ class DataOutputTests(Fixture):
             self.assertEqual(client.get("/data/dashboard.json.gz").content, b"existing")
             self.assertEqual(client.get("/data/.source-ledger.json").status_code, 404)
 
+    def test_first_refresh_removes_retired_pending_exports(self):
+        self.activate_format3()
+        output = self.base / "upgrade-output"
+        paths = [
+            output / "app/data/pending-transactions.json",
+            output / "public/data/pending-transactions.json.gz",
+            output / "public/data/pending-transactions.json.br",
+        ]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"stale pending rows")
+        with self.client(worker=False, dashboard_data=output) as client:
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle(60))
+            self.assertFalse(refresh.status()["data_stale"], refresh.status())
+            for path in paths:
+                with self.subTest(path=path.name):
+                    self.assertFalse(path.exists())
+            for suffix in ("", ".gz", ".br"):
+                with self.subTest(suffix=suffix):
+                    self.assertEqual(
+                        client.get(
+                            "/data/pending-transactions.json" + suffix
+                        ).status_code,
+                        404,
+                    )
+            self.assertEqual(client.get("/data/dashboard.json.gz").status_code, 200)
+
     def test_data_file_replaced_while_served_is_sent_whole(self):
         # A save's data rebuild can replace a published file between the size check and
         # the read. The response must be one whole version with a matching length.

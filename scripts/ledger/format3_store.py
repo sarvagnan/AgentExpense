@@ -61,7 +61,6 @@ _VERIFIED_PROJECTIONS: OrderedDict[
         tuple[int, int, int, int, int],
         tuple[int, int, int, int, int],
         tuple[tuple[str, int], ...],
-        bool,
     ],
 ] = OrderedDict()
 _VERIFIED_PROJECTIONS_MAX = 64
@@ -91,7 +90,6 @@ def _scan_projection_tree(
         tuple[tuple[str, int], ...],
         tuple[int, int, int, int, int] | None,
         tuple[int, int, int, int, int] | None,
-        bool,
     ]
     | None
 ):
@@ -99,7 +97,6 @@ def _scan_projection_tree(
     entries: list[tuple[str, int]] = []
     table_sig: tuple[int, int, int, int, int] | None = None
     journal_sig: tuple[int, int, int, int, int] | None = None
-    has_no_evidence = False
     stack: list[tuple[Path, str]] = [(generation, "")]
     try:
         while stack:
@@ -111,13 +108,12 @@ def _scan_projection_tree(
                     if stat.S_ISLNK(mode):
                         return None
                     rel = f"{prefix}/{child.name}" if prefix else child.name
+                    if rel == NO_EVIDENCE_MARKER:
+                        return None
                     if stat.S_ISDIR(mode):
                         stack.append((Path(child.path), rel))
                     elif stat.S_ISREG(mode):
                         if rel == PROJECTION_COMPLETE_MARKER:
-                            continue
-                        if rel == NO_EVIDENCE_MARKER:
-                            has_no_evidence = True
                             continue
                         entries.append((rel, info.st_size))
                         if rel == "ledger-format3.json":
@@ -129,11 +125,11 @@ def _scan_projection_tree(
     except OSError:
         return None
     entries.sort(key=lambda pair: pair[0])
-    return tuple(entries), table_sig, journal_sig, has_no_evidence
+    return tuple(entries), table_sig, journal_sig
 
 
 def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
-    """True only when a published projection directory matches its full completion manifest."""
+    """Check the completion manifest of a full export before reusing it."""
     try:
         gen_info = generation.lstat()
     except OSError:
@@ -154,7 +150,7 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
         with _VERIFIED_PROJECTIONS_LOCK:
             _VERIFIED_PROJECTIONS.pop(gen_resolved, None)
         return False
-    actual_inventory, table_sig, journal_sig, has_no_evidence = scanned
+    actual_inventory, table_sig, journal_sig = scanned
     if (
         table_sig is None
         or journal_sig is None
@@ -173,7 +169,6 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
                 and cached[1] == table_sig
                 and cached[2] == journal_sig
                 and cached[3] == actual_inventory
-                and cached[4] == has_no_evidence
             ):
                 _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
                 return True
@@ -187,10 +182,7 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
         return False
     if not isinstance(meta, dict) or meta.get("format") != 3:
         return False
-    mode = meta.get("mode")
-    if mode not in ("full", "no-evidence"):
-        return False
-    if (mode == "no-evidence") != has_no_evidence:
+    if meta.get("mode") != "full":
         return False
     file_count = meta.get("file_count")
     total_bytes = meta.get("total_bytes")
@@ -251,7 +243,6 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
             table_sig,
             journal_sig,
             expected_inventory,
-            has_no_evidence,
         )
         _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
         while len(_VERIFIED_PROJECTIONS) > _VERIFIED_PROJECTIONS_MAX:
@@ -439,10 +430,16 @@ def pinned_export(root, requested=None, *, maintenance=False):
             if not _projection_complete(generation, use_cache=True):
                 if requested is not None and requested != current:
                     raise RevisionMoved("revision_unavailable")
+                damaged = generation.name
                 generation = Path(
-                    connect(root, maintenance=maintenance).publish(output)
+                    connect(root, maintenance=maintenance).publish(
+                        output, rebuild_generation=damaged
+                    )
                 )
-                if requested is not None and generation.name != requested:
+                if generation.name != damaged and (
+                    requested is not None
+                    or not _projection_complete(generation, use_cache=True)
+                ):
                     raise RevisionMoved("revision_unavailable")
                 current = generation.name
             reader.enter_context(generation_lock(generation, fcntl.LOCK_SH))

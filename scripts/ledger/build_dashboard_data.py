@@ -14,7 +14,13 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import agentexpense_core
-from dashboard_data import check_source, dashboard_data_root, local_today, write_source
+from dashboard_data import (
+    check_source,
+    dashboard_data_root,
+    local_today,
+    remove_retired_pending_data,
+    write_source,
+)
 from format3_store import connect
 from ledger_manifest import activated
 from project_paths import APPLICATION_ROOT, ledger_root
@@ -23,11 +29,12 @@ from project_paths import APPLICATION_ROOT, ledger_root
 def build_data(ledger, output, day, application=APPLICATION_ROOT):
     """Write every data file of the ledger folder into `output`, and return a report."""
     now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    transactions, pending, gzip, brotli = agentexpense_core.build_dashboard_data(
+    transactions, gzip, brotli = agentexpense_core.build_dashboard_data(
         ledger, output, application, day, now.replace("+00:00", "Z")
     )
+    remove_retired_pending_data(output)
     return (
-        f"Built dashboard data for {transactions} transactions, {pending} pending: "
+        f"Built dashboard data for {transactions} transactions: "
         f"{gzip / 1024:.1f} KB gzip, {brotli / 1024:.1f} KB Brotli."
     )
 

@@ -431,14 +431,12 @@ def operate(
             check_forecast([changed], set(accounts["accounts"]), commodities(accounts))
 
     command = dict(
-        operate=dict(
-            action=action or "",
-            rule_id=rule_id,
-            selected_ids=selected_ids,
-            request_hash=request_hash,
-            day=action_day,
-            stale=stale,
-        )
+        action=action or "",
+        rule_id=rule_id,
+        selected_ids=selected_ids,
+        request_hash=request_hash,
+        day=action_day,
+        stale=stale,
     )
 
     def state():

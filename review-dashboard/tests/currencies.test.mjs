@@ -171,7 +171,7 @@ test("Sam spends in GBP before July, both in July and EUR afterward with separat
   }
   for (const forecast of sam.dashboard.forecasts) walk(forecast);
   for (const group of sam.dashboard.reimbursementGroups) walk(group);
-  assert.deepEqual(sam.review.meta.pendingNetAmount, {});
+  assert.ok(sam.dashboard.transactions.every((row) => row.status !== "Pending"));
   const transfer = sam.dashboard.transactions.find(
     (row) => row.description === "Move money to Germany",
   );
@@ -517,7 +517,6 @@ test("USD income, investment funding, reimbursement and EUR forecasts stay in th
   );
   (await server.ssrLoadModule("/app/data.ts")).setData({
     dashboard: data,
-    review: { meta: {}, transactions: [] },
     fuel: { meta: {}, entries: [] },
   });
   // The fund is worth EUR 16; its USD 20 basis is not subtracted from that value.

@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::super::{BUILTIN, FUEL_LOG, PRICE_BOOK, PRICE_OPTIONS, price_key};
 use super::evidence::cite;
-use super::{Compatibility, Result, invalid};
+use super::{Result, invalid};
 
 pub(super) fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
@@ -110,11 +110,10 @@ fn accounts(db: &Connection, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn extensions(
+pub(super) fn sync_extensions(
     db: &Connection,
     manifest: &Value,
     files: &BTreeMap<String, Vec<u8>>,
-    host: &impl Compatibility,
 ) -> Result<()> {
     let listed = object(&manifest["extensions"])?;
     let old = db
@@ -140,7 +139,7 @@ fn extensions(
         db.execute(
             "INSERT INTO extensions VALUES (?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET
              position=excluded.position,ask=excluded.ask,definition_sha256=excluded.definition_sha256",
-            params![name,position,options["ask"].as_bool().unwrap_or(false),path,host.sha256(raw)?],
+            params![name,position,options["ask"].as_bool().unwrap_or(false),path,super::evidence::sha256_bytes(raw)],
         )?;
         let definition: Value = serde_json::from_slice(raw)?;
         for (index, (key, body)) in object(&definition["fields"])?.iter().enumerate() {
@@ -234,15 +233,6 @@ pub(super) fn document(db: &Connection, path: &str, value: &Value) -> Result<()>
         SETTINGS => ordered_list(db, "never_automatic", items(&value["never-automatic"])),
         _ => Ok(()), // Row families are applied together so an ID can move between documents.
     }
-}
-
-pub(super) fn sync_extensions(
-    db: &Connection,
-    manifest: &Value,
-    files: &BTreeMap<String, Vec<u8>>,
-    host: &impl Compatibility,
-) -> Result<()> {
-    extensions(db, manifest, files, host)
 }
 
 use super::history::Change;

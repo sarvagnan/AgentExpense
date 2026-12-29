@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use agentexpense_core::documents::{Account, Accounts, BalanceKind};
+use agentexpense_core::documents::{Account, Accounts};
 use serde_json::Value;
 
 use crate::json::{Json, Writer, key_order};
@@ -11,7 +11,6 @@ const PAYMENT_KINDS: [&str; 6] = ["bank", "card", "cash", "wallet", "loan", "per
 
 struct Metadata<'a> {
     name: &'a str,
-    kind: Option<&'static str>,
     currency: Option<&'a str>,
     label: Option<&'a str>,
     category: Option<&'a str>,
@@ -25,18 +24,6 @@ pub struct Book<'a> {
     points: HashSet<&'a str>,
 }
 
-fn kind_name(kind: BalanceKind) -> &'static str {
-    match kind {
-        BalanceKind::Bank => "bank",
-        BalanceKind::Card => "card",
-        BalanceKind::Cash => "cash",
-        BalanceKind::Wallet => "wallet",
-        BalanceKind::Loan => "loan",
-        BalanceKind::Investment => "investment",
-        BalanceKind::Person => "person",
-    }
-}
-
 impl<'a> Book<'a> {
     pub fn new(declared: &'a Accounts) -> Self {
         let mut accounts: Vec<_> = declared
@@ -44,10 +31,6 @@ impl<'a> Book<'a> {
             .iter()
             .map(|(name, account)| Metadata {
                 name,
-                kind: match account {
-                    Account::Points(_) => Some("points"),
-                    account => account.balance_kind().map(kind_name),
-                },
                 currency: account.currency(),
                 label: account.label().filter(|label| !label.is_empty()),
                 category: match account {
@@ -66,7 +49,7 @@ impl<'a> Book<'a> {
                 .collect(),
             points: accounts
                 .iter()
-                .filter(|account| account.kind == Some("points"))
+                .filter(|account| account.document["kind"] == "points")
                 .filter_map(|account| account.currency)
                 .collect(),
             accounts,
@@ -77,8 +60,8 @@ impl<'a> Book<'a> {
         self.index.get(account).map(|&index| &self.accounts[index])
     }
 
-    pub fn kind(&self, account: &str) -> Option<&'static str> {
-        self.get(account)?.kind
+    pub fn kind(&self, account: &str) -> Option<&str> {
+        self.get(account)?.document["kind"].as_str()
     }
 
     pub fn currency(&self, account: &str) -> Option<&'a str> {
@@ -137,14 +120,10 @@ impl<'a> Book<'a> {
         }
     }
 
-    pub fn names(&self) -> Vec<&'a str> {
-        self.accounts.iter().map(|account| account.name).collect()
-    }
-
     pub fn people(&self) -> Vec<&str> {
         self.accounts
             .iter()
-            .filter(|account| account.kind == Some("person"))
+            .filter(|account| account.document["kind"] == "person")
             .map(|account| self.label(account.name))
             .collect()
     }

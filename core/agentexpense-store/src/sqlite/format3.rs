@@ -33,7 +33,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::{DOMAINS, FUEL_LOG, PRICE_BOOK, PRICE_OPTIONS, domain};
-use crate::write::{ApplyError, WriteStore};
+use crate::write::ApplyError;
 
 pub(super) const RECONCILIATIONS: &str = "data/statements/";
 
@@ -78,8 +78,6 @@ pub trait Compatibility {
     fn application(&self) -> &Path;
     fn forecast(&self, rule: &Value) -> Result<verify::Forecast>;
     fn audit_line(&self, row: &Value) -> Result<Vec<u8>>;
-    fn sha256(&self, data: &[u8]) -> Result<String>;
-    fn file_sha256(&self, path: &Path) -> Result<String>;
     fn render(&self, projection: &Path) -> Result<Vec<u8>>;
     fn write_progress(&self, _stage: &str) {}
     fn fault(&self, _point: &str) -> Result<()> {
@@ -93,7 +91,6 @@ pub struct Format3<H> {
     root: PathBuf,
     host: H,
     baseline: Option<Baseline>,
-    request_hash: Option<String>,
     schema_version: Cell<i64>,
 }
 
@@ -342,7 +339,6 @@ impl<H: Compatibility> Format3<H> {
             root: root.canonicalize()?,
             host,
             baseline: None,
-            request_hash: None,
             schema_version: Cell::new(schema_version),
         })
     }
@@ -368,16 +364,6 @@ impl<H: Compatibility> Format3<H> {
         Ok(query
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// For a command that does not already supply a fingerprint in its plan.
-    /// The caller hashes the request before planning, independently of the clock.
-    pub fn request_fingerprint(&self, request: &[u8]) -> Result<String> {
-        self.host.sha256(request)
-    }
-
-    pub fn set_request_hash(&mut self, hash: String) {
-        self.request_hash = Some(hash);
     }
 
     pub fn recover_evidence(&self) -> Result<()> {
@@ -406,7 +392,7 @@ impl<H: Compatibility> Format3<H> {
         let files = projection::other_files(&read, false)?;
         let currencies = verify::currencies(&self.host)?;
         let checked = verify::candidate(docs, &files, &self.host, None, &currencies)?;
-        evidence::verify_export(&read, &self.root, &self.host)?;
+        evidence::verify_export(&read, &self.root)?;
         let review_objects = evidence::review_index(&read)?;
         read.commit()?;
         evidence::review_objects(review_objects, &self.root, None, false)?;
@@ -425,20 +411,13 @@ impl<H: Compatibility> Format3<H> {
         history::receipts(&self.db, operation)
     }
 
-    pub fn publish(&self, output: &Path) -> Result<PathBuf> {
-        self.publish_projection(output, true)
-    }
-
-    pub fn publish_projection(&self, output: &Path, include_evidence: bool) -> Result<PathBuf> {
-        export::publish(
-            &self.db,
-            &self.schema_version,
-            &self.root,
-            output,
-            &self.host,
-            false,
-            include_evidence,
-        )
+    pub fn publish_projection(
+        &self,
+        output: &Path,
+        include_evidence: bool,
+        rebuild_generation: Option<&str>,
+    ) -> Result<PathBuf> {
+        export::publish(self, output, false, include_evidence, rebuild_generation)
     }
 
     /// Stage dashboard inputs with the revision read in the same transaction.
@@ -454,15 +433,7 @@ impl<H: Compatibility> Format3<H> {
     }
 
     pub fn backup(&self, output: &Path) -> Result<PathBuf> {
-        export::publish(
-            &self.db,
-            &self.schema_version,
-            &self.root,
-            output,
-            &self.host,
-            true,
-            true,
-        )
+        export::publish(self, output, true, true, None)
     }
 
     pub fn drain_writer(&mut self) -> Result<()> {
@@ -512,20 +483,6 @@ fn writable(root: &Path, database: &(PathBuf, u64, u64)) -> Result<()> {
     Ok(())
 }
 
-impl<H: Compatibility> WriteStore for &mut Format3<H> {
-    type Error = Error;
-    type Receipt = Value;
-
-    fn versions(&self, expected: &Versions) -> Result<Versions> {
-        let read = self.db.unchecked_transaction()?;
-        versions(&read, expected.keys())
-    }
-
-    fn apply(self, plan: Plan) -> std::result::Result<Value, ApplyError<Error>> {
-        self.write(plan, None).map(|(result, _, _)| result)
-    }
-}
-
 impl<H: Compatibility> Format3<H> {
     /// The receipt's result, the revision of the change that recorded it, and whether this call made it.
     pub fn write(
@@ -552,7 +509,6 @@ impl<H: Compatibility> Format3<H> {
                 .receipt
                 .request_hash
                 .clone()
-                .or(self.request_hash.take())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| invalid("A request fingerprint is required"))?;
             if schema_version(&self.db)? == self.schema_version.get()
@@ -772,7 +728,7 @@ impl<H: Compatibility> Format3<H> {
                 rows::document(&tx, path, body)?;
             }
             if changed_extensions {
-                rows::sync_extensions(&tx, manifest, &files, &self.host)?;
+                rows::sync_extensions(&tx, manifest, &files)?;
                 affected.insert("extensions");
             }
             if changed_objects {
@@ -787,7 +743,7 @@ impl<H: Compatibility> Format3<H> {
                     files_checked.contains(file)
                         || (file.is_file() && files_checked.insert(file.to_owned()))
                 })
-                .map_err(|error| invalid(error.message(|path| format!("{path:?}"))))?;
+                .map_err(invalid)?;
                 for path in paths {
                     if !paths_checked.contains(&path) {
                         evidence::checked_path(&self.root, &path)?;

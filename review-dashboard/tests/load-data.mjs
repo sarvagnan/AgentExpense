@@ -11,11 +11,11 @@ export async function loadPublishedData(server) {
         "utf8",
       ),
     );
-  const [rawDashboard, review] = await Promise.all(["dashboard", "pending-transactions"].map(read));
+  const rawDashboard = await read("dashboard");
   const dashboard = unpackDashboard(rawDashboard);
   const fuel = dashboard.meta.ledger.extensions?.fuel
     ? await read("fuel-log")
     : { meta: {}, entries: [] };
-  (await server.ssrLoadModule("/app/data.ts")).setData({ dashboard, review, fuel });
-  return { dashboard, review, fuel };
+  (await server.ssrLoadModule("/app/data.ts")).setData({ dashboard, fuel });
+  return { dashboard, fuel };
 }

@@ -410,7 +410,7 @@ class SqliteAuditTests(SqliteCase):
             "Answer Who made this change? for it in the dashboard's Queue, under Needs you.\n",
         )
 
-    def review(self, *verdicts, operation="1" * 32):
+    def review(self, *verdicts, sources, operation="1" * 32):
         with LedgerWriter(self.root).session() as session:
             return review(
                 session,
@@ -418,6 +418,23 @@ class SqliteAuditTests(SqliteCase):
                 "Offline reviewer",
                 "Review the week",
                 operation=operation,
+                marker=event(
+                    "weekly-review-run",
+                    run_id="9" * 32,
+                    trigger="manual",
+                    slot=None,
+                    started="2026-11-04T12:00:00+00:00",
+                    ended="2026-11-04T12:01:00+00:00",
+                    batch=1,
+                    status="batch",
+                    checked=1,
+                    issues=0,
+                    period=[None, None],
+                    adapter="offline",
+                    model="fixture",
+                    effort="low",
+                ),
+                rule_sources=sources,
             )
 
     def test_verdicts_on_lines_and_rules_save_together_and_leave_the_rule(self):
@@ -425,6 +442,7 @@ class SqliteAuditTests(SqliteCase):
         dump(self.root / "data/forecast.json", [rule])
         line = outcome()
         self.seed(line)
+        sources = {rule["id"]: [line["id"]]}
         saved = dict(rule=rule["id"], verdict="confirm", reason="Checked")
         before = self.revision()
         for verdicts, message in (
@@ -437,7 +455,7 @@ class SqliteAuditTests(SqliteCase):
                 self.subTest(message=message),
                 self.assertRaisesRegex(ValueError, message),
             ):
-                self.review(*verdicts)
+                self.review(*verdicts, sources=sources)
             self.assertEqual(self.revision(), before)
         self.review(
             dict(line=line["id"], verdict="ok", note="Checked complete payment"),
@@ -446,10 +464,12 @@ class SqliteAuditTests(SqliteCase):
                 verdict="propose-removal",
                 reason="Covered by another active rule",
             ),
+            sources=sources,
         )
         lines = self.audit()
         self.assertEqual(
-            [row["kind"] for row in lines], ["draft", "review", "rule-review"]
+            [row["kind"] for row in lines],
+            ["draft", "review", "rule-review", "weekly-review-run"],
         )
         self.assertEqual(
             (lines[1]["line_id"], lines[1]["note"], lines[1]["reviewer"]),

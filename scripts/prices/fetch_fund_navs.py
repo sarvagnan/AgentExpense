@@ -163,7 +163,6 @@ def merge(root, identity, previous, fetched, *, post_commit=None, manual=False):
                 previous=list(price_rows(previous)),
                 current=list(price_rows(prices)),
                 fetched=list(price_rows(fetched)),
-                scheduled=True,
             ),
             lambda: dict(versions=session.versions("ledger"), documents={}),
             lambda: dict(

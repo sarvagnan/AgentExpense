@@ -20,7 +20,6 @@ pub struct File<'a> {
 #[derive(Debug, Default)]
 pub struct Built {
     pub transactions: usize,
-    pub pending: usize,
     pub gzip: usize,
     pub brotli: usize,
 }
@@ -36,14 +35,15 @@ pub fn publish<const N: usize>(output: &Path, files: [Option<File<'_>>; N]) -> R
         fs::create_dir_all(output.join(folder))?;
     }
     let files: Vec<_> = files.into_iter().flatten().collect();
-    if !files.iter().any(|file| file.name == "fuel-log") {
-        for path in FUEL_LOG {
-            match fs::remove_file(output.join(path)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
+    for path in FUEL_LOG
+        .into_iter()
+        .filter(|_| !files.iter().any(|file| file.name == "fuel-log"))
+    {
+        match fs::remove_file(output.join(path)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error.into());
             }
+            _ => {}
         }
     }
     thread::scope(|scope| {
