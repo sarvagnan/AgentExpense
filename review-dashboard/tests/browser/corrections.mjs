@@ -179,6 +179,7 @@ export async function runCorrections({
   });
   await snap("correction-saved");
   await page.getByRole("button", { name: "Back to Queue", exact: true }).click();
+  await page.waitForURL(base + "queue/");
   const entryId = added.result.entry_id,
     month = yesterday.slice(0, 7);
   let savedName = "Birch rent corrected";
