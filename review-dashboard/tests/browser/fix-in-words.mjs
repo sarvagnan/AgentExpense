@@ -227,10 +227,14 @@ export async function runOwnerTools({ page, base, persona, expect, go, overflow,
   }
   await amount.fill(saved + "x");
   await editor.getByRole("button", { name: "Preview" }).click();
-  await expect(editor.getByText(`Opening balance · ${saved} → ${saved}x`)).toBeVisible();
+  await expect(editor.getByRole("alert")).toContainText("Enter a number");
+  const previous = await editor.locator('input[name="previous"]').inputValue();
+  await amount.fill("1234");
+  await editor.getByRole("button", { name: "Preview" }).click();
+  await expect(editor.getByText(`Opening balance · ${previous} → 1234`)).toBeVisible();
   await overflow("Starting balances");
   await snap("settings-openings");
   await editor.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(amount).toHaveValue(saved + "x");
+  await expect(amount).toHaveValue("1234");
   record("settings: a starting balance is offered with its correction");
 }
