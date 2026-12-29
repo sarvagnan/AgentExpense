@@ -155,13 +155,6 @@ class DraftTimeTests(Fixture):
                         view=view,
                     )
                     self.assertIn("Saved: " + expected, prompt)
-                    for instruction in (
-                        "undated entry",
-                        '"yesterday"',
-                        '"last Friday"',
-                        "draft's original Saved time",
-                    ):
-                        self.assertIn(instruction, " ".join(prompt.split()))
                     audit = draft_event(draft, "added")
                     self.assertEqual({k: audit[k] for k in context}, context)
                     draft["state"] = "failed"

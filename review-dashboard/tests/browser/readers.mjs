@@ -1,3 +1,4 @@
+import { fixtureFile, foundStatement, apiGet } from "./idle.mjs";
 // Production intake, readers, checklist and verified Apply; only fictional files.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -19,27 +20,25 @@ export async function runReaderWorkflows({
   record,
   quiesce,
 }) {
-  const get = async (path) => {
-    const response = await fetch(base + "api/" + path);
-    assert.ok(response.ok, await response.clone().text());
-    return response.json();
+  const get = apiGet(base);
+  const waitApplied = async (id) => {
+    let result;
+    await expect
+      .poll(async () => (result = await get("statements/" + id)).state, { timeout: 180000 })
+      .toBe("applied");
+    return result;
   };
-  const applyOnly = process.env.BROWSER_READER_APPLY_ONLY === "1";
-  for (const extension of applyOnly ? ["csv"] : ["csv", "xlsx", "xls"]) {
+  for (const extension of ["csv", "xlsx", "xls"]) {
     await quiesce();
     await control("reset-workflows", {});
     const config = await control("reader-scenario", {
       extension,
       tag: `${engine}-${theme}-${width}`,
       matching: true,
-      pending_match: applyOnly,
+      pending_match: extension === "csv",
     });
     const name = `Fictional-${persona}-${engine}-${theme}-${width}.${extension}`;
-    const response = await fetch(base + "__test/reader-file?extension=" + extension, {
-      method: "POST",
-    });
-    assert.ok(response.ok);
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = await fixtureFile(base, "reader-file?extension=" + extension);
     await go("add/");
     await expect(page.getByLabel("Upload files", { exact: true })).toHaveAttribute(
       "accept",
@@ -53,13 +52,7 @@ export async function runReaderWorkflows({
     await expect(page.locator(".pending-upload")).toHaveCount(0);
     await expect(page.locator(".file-interpretation")).toContainText("Statement");
     await page.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect
-      .poll(
-        async () => (await get("statements")).sessions.find((s) => s.original_name === name)?.state,
-        { timeout: 30000 },
-      )
-      .toBe("found");
-    let session = (await get("statements")).sessions.find((s) => s.original_name === name);
+    let session = await foundStatement(expect, get, name, 30000);
     assert.equal(session.statement.account, config.account);
     assert.equal(session.statement.readerName, config.reader);
     assert.ok(session.checks.every((c) => c.ok));
@@ -106,14 +99,11 @@ export async function runReaderWorkflows({
     );
     await page.getByRole("button", { name: "Apply statement", exact: true }).click();
     assert.equal((await applying).postDataJSON()?.checklist_revision, preview.checklist_revision);
-    await expect
-      .poll(async () => (await get("statements/" + session.id)).state, { timeout: 180000 })
-      .toBe("applied");
-    session = await get("statements/" + session.id);
+    session = await waitApplied(session.id);
     assert.equal(session.result.added, 1);
     assert.equal(session.result.changed, 2);
     assert.ok(session.result.commit_id);
-    if (applyOnly) {
+    if (extension === "csv") {
       const [confirmed] = session.result.confirmed;
       assert.equal(confirmed.id, automatic.entry_id);
       const link = page.getByRole("link", { name: confirmed.description, exact: true });
@@ -146,12 +136,9 @@ export async function runReaderWorkflows({
   }
   await quiesce();
   await control("reset-workflows", {});
-  if (applyOnly) return;
   await control("gate", { state: "ready" });
   const config = await control("agent-statement-scenario", { tag: `${engine}-${theme}-${width}` });
-  const response = await fetch(base + "__test/agent-statement-file", { method: "POST" });
-  assert.ok(response.ok);
-  const buffer = Buffer.from(await response.arrayBuffer()),
+  const buffer = await fixtureFile(base, "agent-statement-file"),
     name = `Unmapped-${persona}-${engine}-${theme}-${width}.csv`;
   await go("add/");
   await page
@@ -164,13 +151,7 @@ export async function runReaderWorkflows({
     "Source values · Printed totals will be checked.",
   );
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect
-    .poll(
-      async () => (await get("statements")).sessions.find((s) => s.original_name === name)?.state,
-      { timeout: 30000 },
-    )
-    .toBe("found");
-  let session = (await get("statements")).sessions.find((s) => s.original_name === name);
+  let session = await foundStatement(expect, get, name, 30000);
   assert.equal(session.extraction, "agent");
   assert.equal(session.agent_verified, true);
   assert.ok(session.learning);
@@ -194,11 +175,9 @@ export async function runReaderWorkflows({
   await snap("draft-agent-statement");
   await page.getByRole("button", { name: "Review apply", exact: true }).click();
   await page.getByRole("button", { name: "Apply statement", exact: true }).click();
-  await expect
-    .poll(async () => (await get("statements/" + session.id)).state, { timeout: 180000 })
-    .toBe("applied");
+  session = await waitApplied(session.id);
   await expect(page.getByRole("heading", { name: "Statement applied", exact: true })).toBeVisible();
-  // B-2 P15: the applied box keeps the reader box's hairline, not a heavier control border.
+  // the applied box keeps the reader box's hairline, not a heavier control border.
   const hairlines = await page.evaluate(() => {
     const applied = document.querySelector(".statement-applied"),
       probe = document.createElement("div");
@@ -213,7 +192,6 @@ export async function runReaderWorkflows({
     hairlines.separator,
     "Statement applied uses the separator hairline",
   );
-  session = await get("statements/" + session.id);
   assert.ok(session.result.commit_id);
   const accounts = (await stage.json("data/accounts.json")).accounts;
   assert.equal(accounts[config.account].statement.reader, "generic-csv");
@@ -256,28 +234,22 @@ export async function runReaderWorkflows({
       await page.getByLabel("Statement account", { exact: true }).selectOption(early.account);
     }
     await page.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect
-      .poll(
-        async () => (await get("statements")).sessions.find((s) => s.original_name === name)?.state,
-        { timeout: 30000 },
-      )
-      .toBe("found");
-    let session = (await get("statements")).sessions.find((s) => s.original_name === name);
-    assert.equal(session.statement.account, early.account);
+    let earlySession = await foundStatement(expect, get, name, 30000);
+    assert.equal(earlySession.statement.account, early.account);
     assert.deepEqual(
-      session.plan.items.map((i) => i.row.date),
+      earlySession.plan.items.map((i) => i.row.date),
       ["2026-10-31", "2026-10-29"],
     );
-    assert.ok(session.checks.every((c) => c.ok));
-    assert.equal(session.extraction, useAgent ? "agent" : "parser");
-    await go("queue/?session=" + session.id);
+    assert.ok(earlySession.checks.every((c) => c.ok));
+    assert.equal(earlySession.extraction, useAgent ? "agent" : "parser");
+    await go("queue/?session=" + earlySession.id);
     await page.getByRole("button", { name: "Review checklist", exact: true }).click();
-    for (const { row } of session.plan.items.filter((i) => i.needs_user))
+    for (const { row } of earlySession.plan.items.filter((i) => i.needs_user))
       await page
         .getByRole("combobox", { name: "Decision for " + row.description, exact: true })
         .selectOption("pending");
     for (const day of ["2026-10-31", "2026-10-29"]) {
-      const item = session.plan.items.find((i) => i.row.date === day),
+      const item = earlySession.plan.items.find((i) => i.row.date === day),
         row = page.locator(`[data-serial="${item.row.serial}"]`);
       await row.locator(".statement-row-details > summary").click();
       await expect(row.locator(".statement-row-details")).toContainText(
@@ -292,11 +264,8 @@ export async function runReaderWorkflows({
     await snap(`early-card-${useAgent ? "agent" : "reader"}-checklist`);
     await page.getByRole("button", { name: "Review apply", exact: true }).click();
     await page.getByRole("button", { name: "Apply statement", exact: true }).click();
-    await expect
-      .poll(async () => (await get("statements/" + session.id)).state, { timeout: 180000 })
-      .toBe("applied");
-    session = await get("statements/" + session.id);
-    assert.ok(session.result.commit_id);
+    earlySession = await waitApplied(earlySession.id);
+    assert.ok(earlySession.result.commit_id);
     await go("queue/?filed=2026-11-28&account=" + encodeURIComponent(early.account));
     await expect(page.locator(".stored-statement .statement-row")).toHaveCount(2);
     await overflow("7A2 filed early card");

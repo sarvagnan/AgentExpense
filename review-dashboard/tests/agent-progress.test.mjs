@@ -1,19 +1,12 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deferred, hookHarness } from "./hook-harness.mjs";
+import { deferred, hookHarness, jsx, nodes } from "./hook-harness.mjs";
 
 test("Queue progress follows the current item and cursor, preserves ordered steps, and has no timer", async () => {
-  const reads = [],
-    node = (type, props) => ({ type, props }),
-    nodes = (tree) =>
-      !tree || typeof tree !== "object"
-        ? []
-        : Array.isArray(tree)
-          ? tree.flatMap(nodes)
-          : [tree, ...nodes(tree.props?.children)];
+  const reads = [];
   const h = hookHarness("../app/live/agent-progress.tsx", {
-    "react/jsx-runtime": { jsx: node, jsxs: node },
+    "react/jsx-runtime": { jsx, jsxs: jsx },
     "./api": {
       request: (url, { signal }) => {
         const read = deferred();

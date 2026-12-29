@@ -12,8 +12,10 @@ If an edit would unlink a recurring payment or move its next due date earlier,
 **Edit entry** shows the rule and the resulting due date. Check the forecast
 before choosing **Save anyway**. Changing the form resets this confirmation.
 
-The Python logic is `scripts/ledger/recurring.py`. A whole payment is identified by
-its main expense or investment destinations and one paying account with bank/card/cash/wallet metadata.
+Add uses the rule planner in `core/agentexpense-core/src/commands/rules/payments.rs`.
+The rules view uses `scripts/ledger/recurring.py` for read-only history detection.
+A whole payment is identified by its main expense or investment destinations
+and one paying account with bank/card/cash/wallet metadata.
 Fees, taxes, discounts and rounding do not supply main expense destinations. Amounts
 can vary. Detection additionally requires shared payee words and same-commodity
 amounts within 10% of the earlier payment. A costed investment compares its money

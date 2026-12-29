@@ -1,17 +1,50 @@
 """Weekly review decisions through the fake batch adapter and normal save routes."""
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from secrets import token_hex
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from support import Fixture, posting, rule
+from support import Fixture, entry, metadata, posting, rule
 
-import audit
 from adapters.base import Result
+import audit
 from corrections import wire_entry
-from store import dump
+from ledger_writer import revision
+from payment_matches import apply
+from replacements import entry_hash
+from review_checks import (
+    REPAYMENT,
+    already_confirmed,
+    observations,
+    settled,
+    settled_group,
+)
+from review_decisions import (
+    EDIT_FIELDS,
+    REFRESH_EDIT,
+    VARIABLE_ESTIMATE,
+    changed_evidence,
+    current_suggestion,
+    entry_card_limit,
+    open_issues,
+    owner_answer,
+    preview,
+    prune_choices,
+    recent_exchange,
+    second_choice,
+)
+from review_followup import evidence_versions, evidence_waits
+from review_lookup import ReviewLookup, issue_grant
+from rules_service import digest, snapshot
+from store import dump, entries, load
 import test_review
 import test_weekly_review_batch as batch_tests
+from weekly_review_batch import freeze_run
+from weekly_review_report import carry_plan
 
 
 class WeeklyReviewDecisionTests(Fixture):
@@ -20,9 +53,17 @@ class WeeklyReviewDecisionTests(Fixture):
     reviewer = batch_tests.WeeklyReviewBatchTests.reviewer
     run_batch = batch_tests.WeeklyReviewBatchTests.run_batch
 
-    def review_suggestions(self, *items, rules=(), questions=None, decide=()):
-        from weekly_review_batch import freeze_run
+    def queue_review(self, client):
+        response = client.get("/api/drafts?include_review=true")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["review"]
 
+    def review_card(self, client, issue_id):
+        return next(
+            row for row in self.queue_review(client)["items"] if row["id"] == issue_id
+        )
+
+    def review_suggestions(self, *items, rules=(), questions=None, decide=()):
         def review(task):
             evidence = {}
             for item in task.lookups.call("review_pending", {})["items"]:
@@ -74,8 +115,6 @@ class WeeklyReviewDecisionTests(Fixture):
         }
 
     def purchase(self):
-        from support import entry
-
         item = entry(
             token_hex(8),
             "2026-11-01",
@@ -86,8 +125,6 @@ class WeeklyReviewDecisionTests(Fixture):
         return item
 
     def test_match_repayment_multiple_partial_and_close(self):
-        from support import entry, metadata
-
         person = "Assets:People:Willow"
         path = self.ledger / "data/accounts.json"
         accounts = json.loads(path.read_text())
@@ -153,9 +190,6 @@ class WeeklyReviewDecisionTests(Fixture):
                 client.post(path, json=dict(body, version="old")).status_code, 409
             )
             # A failed verification must leave both the ledger and finding untouched.
-            from unittest.mock import patch
-            from payment_matches import apply
-
             failure = "ledger_writer.Session.validate_documents"
             before = audit.records(self.view)
             with patch(failure, side_effect=ValueError("verification refused")):
@@ -169,20 +203,14 @@ class WeeklyReviewDecisionTests(Fixture):
             saved = client.post(path, json=body)
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertTrue(client.post(path, json=body).json()["replayed"])
-            remaining = client.get("/api/drafts?include_review=true").json()["review"][
-                "items"
-            ]
+            remaining = self.queue_review(client)["items"]
             self.assertNotIn(issue, [row["id"] for row in remaining])
             items = json.loads((self.view / "data/expenses/2026.json").read_text())
             self.assertEqual(len({e["reimbursement"]["group"] for e in items}), 1)
-            from review_checks import settled_group
-
             self.assertEqual(
                 settled_group(items[-1], items, accounts["accounts"])["purchases"], 2
             )
             self.assertIsNone(settled_group(items[-1], items[1:], accounts["accounts"]))
-            from review_checks import REPAYMENT, observations
-
             card = dict(
                 id=paid["id"], kind="doubt", doubts=[REPAYMENT, "Check the date."]
             )
@@ -210,8 +238,6 @@ class WeeklyReviewDecisionTests(Fixture):
             )
 
     def test_train_repayment_only_exact_scoped_owner_match_closes(self):
-        from support import entry, metadata
-
         person = "Assets:People:Willow"
         path = self.ledger / "data/accounts.json"
         accounts = json.loads(path.read_text())
@@ -249,13 +275,7 @@ class WeeklyReviewDecisionTests(Fixture):
             questions={source: "Did this repay the train fare?"},
         )[source]
         with self.client(worker=False) as client:
-            card = next(
-                r
-                for r in client.get("/api/drafts?include_review=true").json()["review"][
-                    "items"
-                ]
-                if r["id"] == issue["id"]
-            )
+            card = self.review_card(client, issue["id"])
             fact = card["confirmation"]
             self.assertIn("Train fare", fact["note"])
             keep = f"/api/review/issues/{issue['id']}/keep/{token_hex(16)}"
@@ -264,13 +284,8 @@ class WeeklyReviewDecisionTests(Fixture):
             )
             response = client.post(keep, json=dict(confirm=fact["token"]))
             self.assertEqual(response.status_code, 200, response.text)
-            from review_checks import settled
-
             rows = audit.records(self.view)
             self.assertEqual(settled(rows), {purchase["id"]: payment["id"]})
-            from review_checks import already_confirmed
-            from types import SimpleNamespace
-
             proposal = dict(
                 kind="confirmation",
                 field="repayment",
@@ -305,13 +320,7 @@ class WeeklyReviewDecisionTests(Fixture):
             (source, dict(kind="entry", target=item["id"], answer=form))
         )[source]
         with self.client(worker=False) as client:
-            card = next(
-                r
-                for r in client.get("/api/drafts?include_review=true").json()["review"][
-                    "items"
-                ]
-                if r["id"] == issue["id"]
-            )
+            card = self.review_card(client, issue["id"])
             keep = f"/api/review/issues/{issue['id']}/keep/{token_hex(16)}"
             for _ in range(2):
                 response = client.post(keep, json=dict(confirm=card["invoice_move"]))
@@ -334,12 +343,7 @@ class WeeklyReviewDecisionTests(Fixture):
             (source, dict(kind="entry", target=item["id"], answer=proposed))
         )[source]
         with self.client(worker=False) as client:
-            queue = "/api/drafts?include_review=true"
-            card = next(
-                r
-                for r in client.get(queue).json()["review"]["items"]
-                if r["id"] == issue["id"]
-            )
+            card = self.review_card(client, issue["id"])
             self.assertTrue(card["invoice_move"])
             suggestion = card["suggestion"]
             body = dict(
@@ -353,10 +357,7 @@ class WeeklyReviewDecisionTests(Fixture):
             )
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertFalse(
-                any(
-                    r["id"] == issue["id"]
-                    for r in client.get(queue).json()["review"]["items"]
-                )
+                any(r["id"] == issue["id"] for r in self.queue_review(client)["items"])
             )
             self.assertEqual(
                 audit.records(self.view)[-1]["after"]["references"],
@@ -376,12 +377,7 @@ class WeeklyReviewDecisionTests(Fixture):
             questions={source: "Was this the payment date?"},
         )[source]
         with self.client(worker=False) as client:
-            url = "/api/drafts?include_review=true"
-            card = next(
-                r
-                for r in client.get(url).json()["review"]["items"]
-                if r["id"] == issue["id"]
-            )
+            card = self.review_card(client, issue["id"])
             fact = card["confirmation"]
             self.assertIn(item["date"], fact["note"])
             path = f"/api/review/issues/{issue['id']}/keep/{token_hex(16)}"
@@ -392,10 +388,7 @@ class WeeklyReviewDecisionTests(Fixture):
                 saved = client.post(path, json=dict(confirm=fact["token"]))
                 self.assertEqual(saved.status_code, 200, saved.text)
             self.assertFalse(
-                any(
-                    r["id"] == issue["id"]
-                    for r in client.get(url).json()["review"]["items"]
-                )
+                any(r["id"] == issue["id"] for r in self.queue_review(client)["items"])
             )
             rows = audit.records(self.view)
             self.assertEqual(
@@ -418,15 +411,7 @@ class WeeklyReviewDecisionTests(Fixture):
             )
         )[source]
         with self.client(worker=False) as client:
-            card = next(
-                r
-                for r in client.get("/api/drafts?include_review=true").json()["review"][
-                    "items"
-                ]
-                if r["id"] == issue["id"]
-            )
-            from replacements import entry_hash
-
+            card = self.review_card(client, issue["id"])
             form = wire_entry(self.reader, item)
             form["entry"]["date"] = "2026-11-02"
             saved = client.post(
@@ -445,8 +430,6 @@ class WeeklyReviewDecisionTests(Fixture):
             )
 
     def test_manual_edit_only_closes_selected_finding_on_same_entry(self):
-        from replacements import entry_hash
-
         item = self.purchase()
         lines = [self.add(entry_id=item["id"]) for _ in range(2)]
         issues = self.review_suggestions(
@@ -480,22 +463,17 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(
                 [
                     r["id"]
-                    for r in client.get("/api/drafts?include_review=true").json()[
-                        "review"
-                    ]["items"]
+                    for r in self.queue_review(client)["items"]
                     if r["kind"] == "review-issue"
                 ],
                 [second],
             )
 
     def test_waiting_finding_survives_reload_skips_carry_and_resumes(self):
-        from weekly_review_batch import freeze_run
-
         entry = self.purchase()
         line = self.add(entry_id=entry["id"])
         issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
         base = f"/api/review/issues/{issue}/"
-        url = "/api/drafts?include_review=true"
         with self.client(worker=False) as client:
             wait = base + "wait/" + token_hex(16)
             self.assertEqual(client.post(wait, json={}).status_code, 200)
@@ -506,21 +484,21 @@ class WeeklyReviewDecisionTests(Fixture):
             )
             self.assertFalse(any(batch.get("carry") for batch in plan["batches"]))
         with self.client(worker=False) as client:
-            queue = client.get(url).json()["review"]
+            queue = self.queue_review(client)
             other = sum(i["kind"] != "review-issue" for i in queue["items"])
             self.assertEqual(queue["needs_you"], other)
             self.assertTrue(queue["items"][0]["waiting_evidence"])
             self.assertEqual(
                 client.post(base + "resume/" + token_hex(16), json={}).status_code, 200
             )
-            self.assertEqual(client.get(url).json()["review"]["needs_you"], other + 1)
+            self.assertEqual(self.queue_review(client)["needs_you"], other + 1)
             self.assertEqual(
                 client.post(
                     base + "answer/" + token_hex(16), json={"text": "My own expense"}
                 ).status_code,
                 200,
             )
-            item = client.get(url).json()["review"]["items"][0]
+            item = self.queue_review(client)["items"][0]
             self.assertEqual(item["owner_answer"], "My own expense")
             self.assertFalse(item["choices"])
             self.assertEqual(
@@ -528,9 +506,6 @@ class WeeklyReviewDecisionTests(Fixture):
             )
 
     def test_retry_keeps_prior_decision_and_upload_in_a_long_conversation(self):
-        from review_decisions import REFRESH_EDIT, recent_exchange, owner_answer
-        from rules_service import digest
-
         text = "Does this change my next renewal?"
         question = dict(
             actor="user",
@@ -563,9 +538,6 @@ class WeeklyReviewDecisionTests(Fixture):
         )
 
     def test_only_related_new_evidence_breaks_a_wait(self):
-        from review_followup import evidence_waits, evidence_versions
-        from review_decisions import open_issues, changed_evidence
-
         rows = [
             dict(id="purchase", kind="draft", entry_id="one"),
             dict(id="finding", line_id="purchase", kind="review", verdict="issue"),
@@ -610,10 +582,6 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertFalse(evidence_waits([*rows, dict(id="proof", **update)], state))
 
     def test_linked_receipt_cleanup_keeps_renewal_and_closes_only_approved_pair(self):
-        from support import entry
-        from store import load, entries
-        from review_decisions import entry_card_limit
-
         postings = [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")]
         renewal = rule(token_hex(8), "2026-12-01", "Willow club", postings)
         path = "Bills/club.md"
@@ -652,9 +620,8 @@ class WeeklyReviewDecisionTests(Fixture):
                 dict(rule=renewal["id"], verdict="confirm", reason="Regular payment")
             ],
         )
-        url = "/api/drafts?include_review=true"
         with self.client(worker=False) as client:
-            queue = client.get(url).json()["review"]
+            queue = self.queue_review(client)
             a, b = [i for i in queue["items"] if i["kind"] == "review-issue"]
             self.assertEqual(queue["needs_you"], len(queue["items"]) - 1)
             self.assertEqual(a["same_edit"], b["id"])
@@ -678,7 +645,7 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(
                 [
                     v["id"]
-                    for v in client.get(url).json()["review"]["items"]
+                    for v in self.queue_review(client)["items"]
                     if v["kind"] == "review-issue"
                 ],
                 [b["id"]],
@@ -691,7 +658,7 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertFalse(
                 any(
                     i["kind"] == "review-issue"
-                    for i in client.get(url).json()["review"]["items"]
+                    for i in self.queue_review(client)["items"]
                 )
             )
             docs = load(self.view)
@@ -700,8 +667,6 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(saved, {**item, "notes": proposed["entry"]["notes"]})
 
     def test_initial_edit_repair_cannot_change_verdict_or_target(self):
-        from weekly_review_batch import freeze_run
-
         entry = self.purchase()
         line = self.add(entry_id=entry["id"])
         self.checkpoint("Fictional purchase for isolated repair")
@@ -757,10 +722,6 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(review["suggestion"]["form"]["entry"], form["entry"])
 
     def test_variable_suggestion_must_match_the_actual_save(self):
-        from review_decisions import EDIT_FIELDS, VARIABLE_ESTIMATE, preview
-        from review_lookup import issue_grant, ReviewLookup
-        from ledger_writer import revision
-
         payment = self.purchase()
         recurring = rule(
             "a" * 16,
@@ -791,8 +752,6 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual(info["estimate_on_save"], "12.50")
         self.assertEqual(info["sample_size"], 1)
         form["postings"] = payment["postings"]
-        from dataclasses import replace
-
         preview(replace(self.settings, ledger=lookup.ledger), "rule", identity, form)
 
     def test_review_suggestion_reuses_entry_and_rule_checks(self):
@@ -810,18 +769,7 @@ class WeeklyReviewDecisionTests(Fixture):
         locked_form["entry"]["postings"][1]["amount"] = "-13.50"
         entry_form = wire_entry(self.reader, ordinary)
         entry_form["entry"]["description"] = "Willow Workshop admission"
-        rule_form = {
-            key: deepcopy(recurring[key])
-            for key in (
-                "description",
-                "date",
-                "status",
-                "postings",
-                "schedule",
-                "amount",
-                "notes",
-            )
-        }
+        rule_form = {key: deepcopy(recurring[key]) for key in EDIT_FIELDS}
         rule_form["postings"][0]["amount"] = "20.00"
         locked_id = self.add(entry_id=locked["id"])
         rule_id = self.add(rule_id=recurring["id"])
@@ -848,8 +796,6 @@ class WeeklyReviewDecisionTests(Fixture):
 
     def interest_and_check(self):
         """Interest dated a day late, and the balance check recorded with it."""
-        from support import entry, metadata
-
         accounts = self.stored("data/accounts.json")
         accounts["accounts"]["Income:Interest"] = metadata("Income:Interest")
         dump(self.ledger / "data/accounts.json", accounts)
@@ -888,11 +834,10 @@ class WeeklyReviewDecisionTests(Fixture):
         source = self.add(entry_id=interest["id"])
         issue = self.review_suggestions((source, self.moved(interest, check)))[source]
         self.assertEqual(issue["suggestion"]["kind"], "changes")
-        queue = "/api/drafts?include_added=true&include_review=true"
         with self.client(worker=False) as client:
 
             def cards():
-                items = client.get(queue).json()["review"]["items"]
+                items = self.queue_review(client)["items"]
                 return {i["id"]: i for i in items}
 
             card = cards()[issue["id"]]
@@ -964,8 +909,6 @@ class WeeklyReviewDecisionTests(Fixture):
         with self.client(worker=False) as client:
             form = wire_entry(self.reader, interest)
             form["entry"]["description"] = "Quarterly interest"
-            from replacements import entry_hash
-
             saved = client.post(
                 f"/api/entries/{interest['id']}/corrections/{token_hex(16)}",
                 json=dict(
@@ -977,8 +920,7 @@ class WeeklyReviewDecisionTests(Fixture):
                 ),
             )
             self.assertEqual(saved.status_code, 200, saved.text)
-            queue = "/api/drafts?include_added=true&include_review=true"
-            cards = {i["id"]: i for i in client.get(queue).json()["review"]["items"]}
+            cards = {i["id"]: i for i in self.queue_review(client)["items"]}
             self.assertTrue(cards[rows[good]["id"]]["suggestion"]["outdated"])
             stale = client.post(
                 "/api/changes/preview",
@@ -1007,13 +949,10 @@ class WeeklyReviewDecisionTests(Fixture):
             body = dict(request, version=shown["version"], operation=token_hex(16))
             saved = client.post("/api/changes", json=body)
             self.assertEqual(saved.status_code, 200, saved.text)
-            queue = "/api/drafts?include_added=true&include_review=true"
-            left = client.get(queue).json()["review"]["items"]
+            left = self.queue_review(client)["items"]
             self.assertNotIn(issue["id"], [i["id"] for i in left])
 
     def test_prepared_choices_apply_only_the_checked_alternative_once(self):
-        from review_decisions import current_suggestion, second_choice, prune_choices
-
         entry = self.purchase()
         source = self.add(entry_id=entry["id"])
         first = wire_entry(self.reader, entry)
@@ -1048,12 +987,7 @@ class WeeklyReviewDecisionTests(Fixture):
             with self.assertRaisesRegex(ValueError, "out of date"):
                 current_suggestion([*rows, change], link, root=self.ledger)
         with self.client(worker=False) as client:
-            queue = "/api/drafts?include_added=true&include_review=true"
-            card = next(
-                i
-                for i in client.get(queue).json()["review"]["items"]
-                if i["id"] == issue["id"]
-            )
+            card = self.review_card(client, issue["id"])
             self.assertEqual(card["alternative"]["id"], other["id"])
             self.assertEqual(
                 card["alternative"]["baseline"], wire_entry(self.reader, entry)
@@ -1092,7 +1026,7 @@ class WeeklyReviewDecisionTests(Fixture):
             saved = client.post(request, json=body)
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertTrue(client.post(request, json=body).json()["replayed"])
-            remaining = client.get(queue).json()["review"]["items"]
+            remaining = self.queue_review(client)["items"]
             self.assertNotIn(issue["id"], [i["id"] for i in remaining])
             self.assertEqual(
                 client.post(endpoint + token_hex(16), json=body).status_code, 409
@@ -1105,8 +1039,6 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertEqual([r["kind"] for r in decisions], ["correction"])
         self.assertEqual(decisions[0]["after"]["description"], "Willow Cafe")
         self.assertFalse(decisions[0]["review_suggestion_edited"])
-        from weekly_review_report import carry_plan
-
         unrelated = dict(id=token_hex(16), kind="draft", entry_id=token_hex(8))
         plan = carry_plan(
             [dict(lines=[decisions[0]["id"], unrelated["id"]], rules={})],
@@ -1122,18 +1054,7 @@ class WeeklyReviewDecisionTests(Fixture):
         renewal = rule("a" * 16, "2026-12-01", "Fictional membership", item["postings"])
         dump(self.ledger / "data/forecast.json", [renewal])
         source = self.add(rule_id=renewal["id"])
-        first = {
-            k: renewal[k]
-            for k in (
-                "description",
-                "date",
-                "status",
-                "postings",
-                "schedule",
-                "amount",
-                "notes",
-            )
-        }
+        first = {k: renewal[k] for k in EDIT_FIELDS}
         first["description"] = "Willow membership"
         second = dict(first, description="Willow annual pass")
         issue = self.review_suggestions(
@@ -1149,12 +1070,7 @@ class WeeklyReviewDecisionTests(Fixture):
             rules=[dict(rule=renewal["id"], verdict="confirm", reason="Renewal due")],
         )[source]
         with self.client(worker=False) as client:
-            queue = "/api/drafts?include_added=true&include_review=true"
-            card = next(
-                i
-                for i in client.get(queue).json()["review"]["items"]
-                if i["id"] == issue["id"]
-            )
+            card = self.review_card(client, issue["id"])
             self.assertEqual(card["suggestion"]["form"], first)
             other = card["alternative"]
             self.assertEqual(other["form"], second)
@@ -1173,7 +1089,7 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(saved.status_code, 200, saved.text)
             self.assertNotIn(
                 issue["id"],
-                [i["id"] for i in client.get(queue).json()["review"]["items"]],
+                [i["id"] for i in self.queue_review(client)["items"]],
             )
         self.assertEqual(
             json.loads((self.view / "data/forecast.json").read_text())[0][
@@ -1203,8 +1119,6 @@ class WeeklyReviewDecisionTests(Fixture):
                 ),
             )
         )[source]
-        from review_decisions import second_choice
-
         self.assertEqual(issue["suggestion"]["kind"], "entry")
         self.assertEqual(issue["suggestion"]["form"], first)
         self.assertIsNone(second_choice(self.ledger, issue["suggestion"]))
@@ -1286,9 +1200,6 @@ class WeeklyReviewDecisionTests(Fixture):
             )
 
     def test_queue_suggestion_direct_correction_is_exact_and_version_checked(self):
-        from replacements import entry_hash
-        from store import entries, load
-
         stale_entry, accepted_entry = test_review.ReviewTests.seed(self)[:2]
         proposals = {
             e["id"]: wire_entry(self.reader, e) for e in (stale_entry, accepted_entry)
@@ -1323,8 +1234,7 @@ class WeeklyReviewDecisionTests(Fixture):
             return body, change
 
         with self.client(worker=False) as client:
-            queue = "/api/drafts?include_added=true&include_review=true"
-            items = client.get(queue).json()["review"]["items"]
+            items = self.queue_review(client)["items"]
             accepted, change = suggestion(accepted_entry, items)
             self.assertEqual(
                 change["baseline"], wire_entry(self.reader, accepted_entry)
@@ -1350,7 +1260,7 @@ class WeeklyReviewDecisionTests(Fixture):
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual(result.json()["changed"], ["notes"])
             self.assertTrue(client.post(url, json=accepted).json()["replayed"])
-            remaining = client.get(queue).json()["review"]["items"]
+            remaining = self.queue_review(client)["items"]
             self.assertNotIn(
                 accepted["review_issue_id"], [row["id"] for row in remaining]
             )
@@ -1372,10 +1282,6 @@ class WeeklyReviewDecisionTests(Fixture):
         self.assertIn("Added-by: user (correction)", message)
 
     def test_review_owner_actions_close_only_on_verified_commit(self):
-        from threading import Event
-        from unittest.mock import patch
-        from rules_service import snapshot
-
         entry = test_review.ReviewTests.seed(self)[0]
         original = wire_entry(self.reader, entry)
         suggested = deepcopy(original)
@@ -1384,18 +1290,7 @@ class WeeklyReviewDecisionTests(Fixture):
             "a" * 16, "2026-12-01", "Fictional membership", entry["postings"]
         )
         dump(self.ledger / "data/forecast.json", [recurring])
-        rule_form = {
-            key: deepcopy(recurring[key])
-            for key in (
-                "description",
-                "date",
-                "status",
-                "postings",
-                "schedule",
-                "amount",
-                "notes",
-            )
-        }
+        rule_form = {key: deepcopy(recurring[key]) for key in EDIT_FIELDS}
         rule_form["description"] = "Willow membership"
         entry_line, rule_line, keep_line = (
             self.add(entry_id=entry["id"]),
@@ -1468,7 +1363,7 @@ class WeeklyReviewDecisionTests(Fixture):
             keep_issue = findings[keep_line]["id"]
             keep = f"/api/review/issues/{keep_issue}/keep/" + token_hex(16)
             note = dict(note="Confirmed the original details")
-            # A save that fails before its commit: format 2's verifier, or format 3's last check.
+            # The save fails at the last check before committing.
             with patch(
                 "ledger_writer.Pins.check",
                 side_effect=RuntimeError("Offline verifier refusal"),
@@ -1490,11 +1385,7 @@ class WeeklyReviewDecisionTests(Fixture):
             )
 
             proposal_id = get_rule()["review"]["id"]
-            frozen = self.format3_files is not None
-            if frozen:  # The line waits in the root file for checkpoint() to seed it.
-                self.freeze(0o644)
-            audit.append(
-                self.ledger,
+            self.add_audit(
                 audit.event(
                     "rule-review",
                     rule_id=recurring["id"],
@@ -1504,8 +1395,7 @@ class WeeklyReviewDecisionTests(Fixture):
                     run_id=token_hex(16),
                     batch=1,
                     rule_sources=[rule_line],
-                ),
-                lines=[] if frozen else None,
+                )
             )
             self.checkpoint("Fictional later automatic confirmation")
             before_edit = get_rule()

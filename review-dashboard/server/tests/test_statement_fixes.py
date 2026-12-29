@@ -1,4 +1,4 @@
-"""Fix-round lifecycle contracts; all writes go to disposable ledgers."""
+"""lifecycle contracts; all writes go to disposable ledgers."""
 
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor

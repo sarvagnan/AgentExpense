@@ -12,10 +12,7 @@ import { fuelLedgerEntry } from "../app/fuel-links.ts";
 import { personaData } from "./persona-data.mjs";
 
 const asha = await personaData("asha");
-const server = await createTestServer({
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: "custom",
-});
+const server = await createTestServer();
 after(() => server.close());
 
 const fixtureCopy = async (name) => {
@@ -272,32 +269,13 @@ test("runtime loader fetches only dashboard eagerly and lazy-loads fuel per gene
         const href = String(url);
         requested.push(href);
         if (href.endsWith("api/data-status")) return Response.json(status);
-        return new Response(
-          JSON.stringify(
-            href.includes("pending-transactions")
-              ? asha.review
-              : href.includes("fuel-log")
-                ? asha.fuel
-                : data,
-          ),
-        );
+        return Response.json(href.includes("fuel-log") ? asha.fuel : data);
       };
       await dataModule.loadData();
-      assert.equal(
-        requested.some((url) => url.includes("pending-transactions")),
-        false,
-        "loadData never fetches dead pending-transactions.json.gz",
-      );
-      assert.equal(
-        requested.some((url) => url.includes("fuel-log")),
-        false,
-        "loadData never eagerly fetches fuel-log.json.gz",
-      );
-      assert.equal(
-        requested.filter((url) => url.includes("dashboard.json.gz")).length,
-        1,
-        "loadData fetches dashboard.json.gz",
-      );
+      assert.deepEqual(requested, [
+        "/api/data-status",
+        "/api/data/" + status.generation + "/dashboard.json.gz",
+      ]);
       assert.equal(dataModule.fuel.entries.length, 0);
       if (!enabled) {
         const result = await dataModule.loadFuelLog();

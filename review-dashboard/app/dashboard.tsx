@@ -1573,8 +1573,13 @@ export const Explorer = memo(function Explorer({
       `${key}-${key === sortKey ? (sortDirection === "asc" ? "desc" : "asc") : key === "amount" || key === "date" ? "desc" : "asc"}`,
     );
   }
-  if (!current || !hasAnyExpenses)
-    return <EmptyMonth title="Explorer" month={month} setMonth={changeMonth} />;
+  if (!current || (!hasAnyExpenses && !monthTransactions.length))
+    return (
+      <>
+        <EmptyMonth title="Explorer" month={month} setMonth={changeMonth} />
+        <TransactionDetails transaction={selected} onClose={close} />
+      </>
+    );
   const columns: {
     key: SortKey;
     label: string;

@@ -1,15 +1,11 @@
-import "./test-isolation.mjs";
+import { createTestServer } from "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createTestServer } from "./test-isolation.mjs";
 
 test("Sentence dates use the ledger locale for all typed, relative and edited dates without changing values", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const { buildSentence, draftPieces } = await server.ssrLoadModule("/app/live/builder.ts");
     const { setDateLocale, formatCalendarDate } =
@@ -47,10 +43,7 @@ test("Sentence dates use the ledger locale for all typed, relative and edited da
 });
 
 test("FilePreview requests ?thumb=1 lazily on image previews while keeping lossless links", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const { FilePreview } = await server.ssrLoadModule("/app/live/file-preview.tsx");
     const draftId = "a".repeat(32);

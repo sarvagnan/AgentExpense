@@ -1,14 +1,16 @@
-import { bank, card, wallet, metadata } from "./metadata-fixture.mjs";
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
-import { test } from "node:test";
-import { moneySettings, setMoneySettings } from "../scripts/formatting.mjs";
 import { createTestServer as createServer } from "./test-isolation.mjs";
+import { bank, card, wallet, metadata } from "./metadata-fixture.mjs";
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { moneySettings, setMoneySettings } from "../scripts/formatting.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildLedger } from "./build-data.mjs";
 import * as store from "./store-fixtures.mjs";
 import { buildSentence, draftPieces, PATTERN_DEFS, payLabel } from "../app/live/builder.ts";
+const server = await createServer({ optimizeDeps: { noDiscovery: true, include: [] } });
+after(() => server.close());
+
 const PAYS = { savings: bank, card, cash: "Pocket", wallet };
 const data = {
   extensions: { fuel: { ask: true } },
@@ -126,7 +128,7 @@ test("dates, payment hints, merchant text and word boundaries handle edge cases"
   assert.equal(build("fuel 100 at Fable Fuels").fields.outlet.value, "Fable Fuels");
   assert.equal(build("cab 96 to office").fields.route.value, "to office");
   assert.equal(build("cab 96 to office").fields.service.value, "cab");
-  // An upload's unread pieces say what each one is, and "with receipt" is never a description (B-2 P3).
+  // An upload's unread pieces say what each one is, and "with receipt" is never a description.
   const filesOnly = Object.values(build("", {}, true).fields)
     .filter((f) => f.source === "agent" && f.shown.endsWith("from your upload"))
     .map((f) => f.shown);
@@ -137,7 +139,7 @@ test("dates, payment hints, merchant text and word boundaries handle edge cases"
     "Copper Finch Café",
   );
   assert.notEqual(build("Lunch 18.60 with receipt", {}, true).fields.what?.value, "receipt");
-  // A ride's service keeps the typed name and case (B-2 P10).
+  // A ride's service keeps the typed name and case.
   assert.equal(build("Cedar Taxi, paid with my card").fields.service.value, "Cedar Taxi");
   assert.equal(build("Taxi 120 to the station").fields.service.value, "Taxi");
   assert.equal(build("taxi Cedar 80").fields.service.value, "taxi Cedar");
@@ -163,11 +165,6 @@ test("empty Add suggestions keep the compatibility key and expose no accounts li
   });
 });
 test("API URLs, action errors, timeouts and atomic concurrent data reload", async () => {
-  const server = await createServer({
-    optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
   const original = globalThis.fetch;
   try {
     const { api, apiUrl, request, errorMessage, conditionalList } =
@@ -275,11 +272,9 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     const m = await server.ssrLoadModule("/app/data.ts");
     let notified = 0;
     const off = m.subscribeData(() => notified++);
-    let calls = 0;
-    const fetchedUrls = [];
+    const requests = [];
     globalThis.fetch = async (url, init) => {
-      calls++;
-      fetchedUrls.push(String(url));
+      requests.push(String(url));
       assert.equal(init.cache, "no-store");
       return new Response(
         JSON.stringify({
@@ -295,15 +290,15 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     assert.notEqual(a, b, "A reload asked for during a read gets a read that starts after it");
     assert.equal(b, c, "Callers during one read share one follow-up");
     await Promise.all([a, b]);
-    assert.equal(
-      calls,
-      4,
-      "Two status reads and two dashboard reads: the first read and one shared follow-up",
-    );
-    assert.equal(
-      fetchedUrls.some((url) => url.includes("pending-transactions") || url.includes("fuel-log")),
-      false,
-      "reloadData fetches only dashboard eagerly (no pending-transactions or fuel-log)",
+    assert.deepEqual(
+      requests,
+      [
+        "/api/data-status",
+        "/data/dashboard.json.gz",
+        "/api/data-status",
+        "/data/dashboard.json.gz",
+      ],
+      "Only the initial and shared follow-up dashboards and their statuses are fetched",
     );
     assert.equal(notified, 2);
     const prior = m.dashboard;
@@ -361,246 +356,215 @@ test("API URLs, action errors, timeouts and atomic concurrent data reload", asyn
     off();
   } finally {
     globalThis.fetch = original;
-    await server.close();
   }
 });
 test("each draft state renders its content and permitted actions", async () => {
-  const server = await createServer({
-    optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
+  (await server.ssrLoadModule("/app/data.ts")).setData({
+    dashboard: { transactions: [{ id: "abc", month: "2026-09" }] },
+    review: {},
+    fuel: {},
   });
-  try {
-    (await server.ssrLoadModule("/app/data.ts")).setData({
-      dashboard: { transactions: [{ id: "abc", month: "2026-09" }] },
-      review: {},
-      fuel: {},
-    });
-    const { DraftDetail, draftStatus } = await server.ssrLoadModule("/app/live/drafts.tsx");
-    const { needsAttention, pollDelay, newestFirst } =
-      await server.ssrLoadModule("/app/live/use-drafts.ts");
-    const base = {
-      id: "a",
-      state: "working",
-      text: "petrol 100",
-      created_at: "2026-10-30T10:00:00Z",
-      queued_at: "2026-10-30T10:00:00Z",
-      files: [],
-      runs: [{ start: "2026-10-30T10:00:00Z", doubts: ["No reference supplied"] }],
-      questions: [],
-      result: null,
-    };
-    const render = (d) =>
-      renderToStaticMarkup(
-        createElement(DraftDetail, { draft: { ...base, ...d }, onAction: async () => {} }),
-      );
-    const info = {
-      entry_id: "e".repeat(16),
-      version: "v",
-      before: { description: "Fictional entry", postings: [] },
-      sources: [],
-    };
-    const timedOut = render({
-      state: "failed",
-      correction: info,
-      ledger_fix: { state: "failed", title: "Fictional fix", message: "Timed out" },
-    });
-    assert.match(timedOut, />Retry<\/button>/, "Timed-out fixes can retry from their summary");
-    assert.match(timedOut, /Ledger check proposal/);
-    assert.doesNotMatch(timedOut, /Unsaved entry changes/);
-    const proposal = render({
-      state: "question",
-      correction: info,
-      ledger_fix: { state: "ready", title: "Fictional fix" },
-    });
-    assert.equal((proposal.match(/>Discard proposal<\/button>/g) || []).length, 1);
-    assert.equal((proposal.match(/>Continue editing<\/button>/g) || []).length, 1);
-    assert.doesNotMatch(proposal, />Edit entry<\/button>|>Discard<\/button>/);
+  const { DraftDetail, draftStatus } = await server.ssrLoadModule("/app/live/drafts.tsx");
+  const { needsAttention, pollDelay, newestFirst } =
+    await server.ssrLoadModule("/app/live/use-drafts.ts");
+  const base = {
+    id: "a",
+    state: "working",
+    text: "petrol 100",
+    created_at: "2026-10-30T10:00:00Z",
+    queued_at: "2026-10-30T10:00:00Z",
+    files: [],
+    runs: [{ start: "2026-10-30T10:00:00Z", doubts: ["No reference supplied"] }],
+    questions: [],
+    result: null,
+  };
+  const render = (d) =>
+    renderToStaticMarkup(
+      createElement(DraftDetail, { draft: { ...base, ...d }, onAction: async () => {} }),
+    );
+  const info = {
+    entry_id: "e".repeat(16),
+    version: "v",
+    before: { description: "Fictional entry", postings: [] },
+    sources: [],
+  };
+  const timedOut = render({
+    state: "failed",
+    correction: info,
+    ledger_fix: { state: "failed", title: "Fictional fix", message: "Timed out" },
+  });
+  assert.match(timedOut, />Retry<\/button>/, "Timed-out fixes can retry from their summary");
+  assert.match(timedOut, /Ledger check proposal/);
+  assert.doesNotMatch(timedOut, /Unsaved entry changes/);
+  const proposal = render({
+    state: "question",
+    correction: info,
+    ledger_fix: { state: "ready", title: "Fictional fix" },
+  });
+  assert.equal((proposal.match(/>Discard proposal<\/button>/g) || []).length, 1);
+  assert.equal((proposal.match(/>Continue editing<\/button>/g) || []).length, 1);
+  assert.doesNotMatch(proposal, />Edit entry<\/button>|>Discard<\/button>/);
 
-    assert.match(render({}), /The agent is reading it/);
-    assert.doesNotMatch(render({}), /Discard/);
-    assert.match(render({ state: "queued" }), /In the queue/);
-    assert.match(render({ waiting: "Waiting for a clean ledger" }), /Waiting for a clean ledger/);
-    assert.match(
-      render({ state: "question", questions: [{ question: "Which bank?", answer: null }] }),
-      /Which bank\?/,
-    );
-    assert.match(render({ state: "question" }), /Send answer/);
-    assert.match(
-      render({
-        state: "question",
-        questions: [{ question: "Which account did you pay from?", answer: null }],
-      }),
-      /<select/,
-    );
-    const consent = render({
+  assert.match(render({}), /The agent is reading it/);
+  assert.doesNotMatch(render({}), /Discard/);
+  assert.match(render({ state: "queued" }), /In the queue/);
+  assert.match(render({ waiting: "Waiting for a clean ledger" }), /Waiting for a clean ledger/);
+  assert.match(
+    render({ state: "question", questions: [{ question: "Which bank?", answer: null }] }),
+    /Which bank\?/,
+  );
+  assert.match(render({ state: "question" }), /Send answer/);
+  assert.match(
+    render({
       state: "question",
-      account_question: {
-        proposal_hash: "a".repeat(64),
-        accounts: ["Shared:Accounts Receivable:Finch"],
-        postings: [
-          {
-            account: "Shared:Accounts Receivable:Finch",
-            amount: "46.80",
-            commodity: "EUR",
-            cost: { amount: "51.48", commodity: "USD" },
-          },
-        ],
-      },
-    });
-    assert.match(consent, /total cost/);
-    assert.match(consent, /51.48/);
-    const categoryQuestion = render({
-      state: "question",
-      questions: [
-        { question: "Which expense account should I use for this payment?", answer: null },
-      ],
-    });
-    assert.match(categoryQuestion, /<textarea/);
-    assert.doesNotMatch(categoryQuestion, /<select/);
-    assert.match(render({ state: "failed", error: "Upload unreadable" }), /Upload unreadable/);
-    assert.match(render({ state: "failed" }), /Retry/);
-    assert.match(render({ state: "failed" }), /Discard/);
-    const legacyFix = render({
-      state: "question",
-      ledger_fix: { state: "resolved", entry_id: "abc", title: "Fictional check", summary: "" },
-    });
-    assert.match(legacyFix, /Open current entry/);
-    assert.match(legacyFix, /kept edit details are no longer available/);
-    assert.doesNotMatch(legacyFix, /Finish it yourself|>Edit entry<|>Save and add</);
-    assert.equal(needsAttention({ ...base, state: "failed" }), true);
-    assert.equal(needsAttention({ ...base, state: "question" }), true);
-    assert.equal(needsAttention(base), false);
-    assert.equal(pollDelay([base]), 3000);
-    assert.equal(pollDelay([]), 30000);
-    assert.equal(pollDelay([{ ...base, state: "added", result: { audit_id: "receipt" } }]), 30000);
-    assert.equal(
-      pollDelay([
+      questions: [{ question: "Which account did you pay from?", answer: null }],
+    }),
+    /<select/,
+  );
+  const consent = render({
+    state: "question",
+    account_question: {
+      proposal_hash: "a".repeat(64),
+      accounts: ["Shared:Accounts Receivable:Finch"],
+      postings: [
         {
-          ...base,
-          state: "added",
-          result: { audit_id: "receipt", can_undo: false, undo_until: null },
+          account: "Shared:Accounts Receivable:Finch",
+          amount: "46.80",
+          commodity: "EUR",
+          cost: { amount: "51.48", commodity: "USD" },
         },
-      ]),
-      30000,
-    );
-    const input = [
-      { ...base, id: "old", created_at: "2026-01-01" },
-      { ...base, id: "new", created_at: "2026-10-30" },
-    ];
-    assert.equal(newestFirst(input)[0].id, "new");
-    assert.equal(input[0].id, "old");
-  } finally {
-    await server.close();
-  }
+      ],
+    },
+  });
+  assert.match(consent, /total cost/);
+  assert.match(consent, /51.48/);
+  const categoryQuestion = render({
+    state: "question",
+    questions: [{ question: "Which expense account should I use for this payment?", answer: null }],
+  });
+  assert.match(categoryQuestion, /<textarea/);
+  assert.doesNotMatch(categoryQuestion, /<select/);
+  assert.match(render({ state: "failed", error: "Upload unreadable" }), /Upload unreadable/);
+  assert.match(render({ state: "failed" }), /Retry/);
+  assert.match(render({ state: "failed" }), /Discard/);
+  const legacyFix = render({
+    state: "question",
+    ledger_fix: { state: "resolved", entry_id: "abc", title: "Fictional check", summary: "" },
+  });
+  assert.match(legacyFix, /Open current entry/);
+  assert.match(legacyFix, /kept edit details are no longer available/);
+  assert.doesNotMatch(legacyFix, /Finish it yourself|>Edit entry<|>Save and add</);
+  assert.equal(needsAttention({ ...base, state: "failed" }), true);
+  assert.equal(needsAttention({ ...base, state: "question" }), true);
+  assert.equal(needsAttention(base), false);
+  assert.equal(pollDelay([base]), 3000);
+  assert.equal(pollDelay([]), 30000);
+  assert.equal(pollDelay([{ ...base, state: "added", result: { audit_id: "receipt" } }]), 30000);
+  const input = [
+    { ...base, id: "old", created_at: "2026-01-01" },
+    { ...base, id: "new", created_at: "2026-10-30" },
+  ];
+  assert.equal(newestFirst(input)[0].id, "new");
+  assert.equal(input[0].id, "old");
 });
 
-test("Queue currency questions show the accounts they name: From and To for a transfer, the card for a conversion (B-2 D9, P9)", async () => {
-  const server = await createServer({
-    optimizeDeps: { noDiscovery: true, include: [] },
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
+test("Queue currency questions show the accounts they name: From and To for a transfer, the card for a conversion", async () => {
+  const accounts = {
+    "Assets:Bank:Alder Checking": { kind: "bank", currency: "USD", label: "Alder Checking" },
+    "Assets:Bank:Willow Travel": { kind: "bank", currency: "EUR", label: "Willow Travel" },
+    "Liabilities:Cards:Lumen Card": { kind: "card", currency: "USD", label: "Lumen Card" },
+  };
+  (await server.ssrLoadModule("/app/data.ts")).setData({
+    dashboard: {
+      transactions: [],
+      meta: { accounts, ledger: { defaultCurrency: "USD", locale: "en-US" } },
+    },
+    review: {},
+    fuel: {},
   });
-  try {
-    const accounts = {
-      "Assets:Bank:Alder Checking": { kind: "bank", currency: "USD", label: "Alder Checking" },
-      "Assets:Bank:Willow Travel": { kind: "bank", currency: "EUR", label: "Willow Travel" },
-      "Liabilities:Cards:Lumen Card": { kind: "card", currency: "USD", label: "Lumen Card" },
-    };
-    (await server.ssrLoadModule("/app/data.ts")).setData({
-      dashboard: {
-        transactions: [],
-        meta: { accounts, ledger: { defaultCurrency: "USD", locale: "en-US" } },
+  const { DraftDetail, currencyPieces } = await server.ssrLoadModule("/app/live/drafts.tsx");
+  const base = {
+    id: "a",
+    state: "question",
+    created_at: "2026-11-05T10:00:00Z",
+    files: [],
+    runs: [],
+    result: null,
+  };
+  const transfer = {
+    ...base,
+    text: "Sent 1000 from Alder Checking to Willow Travel",
+    questions: [{ question: "How much arrived in EUR?", answer: null }],
+    pieces: {
+      fields: {
+        what: { value: "Sent", source: "typed" },
+        amount: { value: "1000", source: "typed" },
+        pay: { value: "", source: "missing" },
+        date: { value: "2026-11-05", source: "usual" },
+        category: { value: "", source: "agent" },
       },
-      review: {},
-      fuel: {},
-    });
-    const { DraftDetail, currencyPieces } = await server.ssrLoadModule("/app/live/drafts.tsx");
-    const base = {
-      id: "a",
-      state: "question",
-      created_at: "2026-11-05T10:00:00Z",
-      files: [],
-      runs: [],
-      result: null,
-    };
-    const transfer = {
-      ...base,
-      text: "Sent 1000 from Alder Checking to Willow Travel",
-      questions: [{ question: "How much arrived in EUR?", answer: null }],
-      pieces: {
-        fields: {
-          what: { value: "Sent", source: "typed" },
-          amount: { value: "1000", source: "typed" },
-          pay: { value: "", source: "missing" },
-          date: { value: "2026-11-05", source: "usual" },
-          category: { value: "", source: "agent" },
-        },
+    },
+    currency_request: {
+      kind: "transfer",
+      amount: "1000",
+      sourceCurrency: "USD",
+      currency: "EUR",
+      sourceAccount: "Assets:Bank:Alder Checking",
+      account: "Assets:Bank:Willow Travel",
+      sourceLabel: "Alder Checking",
+      accountLabel: "Willow Travel",
+    },
+  };
+  const pieces = currencyPieces(transfer, transfer.pieces.fields);
+  assert.deepEqual(Object.keys(pieces), ["from", "to", "amount", "date"]);
+  assert.equal(pieces.from.value, "Assets:Bank:Alder Checking");
+  assert.equal(pieces.to.source, "typed");
+  const html = renderToStaticMarkup(
+    createElement(DraftDetail, { draft: transfer, onAction: async () => {} }),
+  );
+  assert.match(html, /From · You typed it<\/small>Alder Checking/);
+  assert.match(html, /To · You typed it<\/small>Willow Travel/);
+  assert.doesNotMatch(html, /Missing|Paid with|Category/);
+  const conversion = {
+    ...base,
+    text: "Dinner at Juniper Table, 46.80 EUR, on my card",
+    questions: [{ question: "How much was charged in USD?", answer: null }],
+    pieces: {
+      fields: {
+        amount: { value: "46.80", source: "typed" },
+        currency: { value: "EUR", source: "typed" },
+        place: { value: "Juniper Table", source: "typed" },
+        pay: { value: "", source: "missing" },
+        date: { value: "2026-11-05", source: "usual" },
       },
-      currency_request: {
-        kind: "transfer",
-        amount: "1000",
-        sourceCurrency: "USD",
-        currency: "EUR",
-        sourceAccount: "Assets:Bank:Alder Checking",
-        account: "Assets:Bank:Willow Travel",
-        sourceLabel: "Alder Checking",
-        accountLabel: "Willow Travel",
+    },
+    currency_request: {
+      kind: "expense",
+      amount: "46.80",
+      sourceCurrency: "EUR",
+      currency: "USD",
+      sourceAccount: "",
+      account: "Liabilities:Cards:Lumen Card",
+      sourceLabel: "",
+      accountLabel: "Lumen Card",
+    },
+  };
+  const paid = renderToStaticMarkup(
+    createElement(DraftDetail, { draft: conversion, onAction: async () => {} }),
+  );
+  assert.match(paid, /Paid with · From the question<\/small>Lumen Card/);
+  assert.doesNotMatch(paid, />Missing</);
+  // A payer the words already settled is kept as typed.
+  const typed = {
+    ...conversion,
+    pieces: {
+      fields: {
+        ...conversion.pieces.fields,
+        pay: { value: "Liabilities:Cards:Lumen Card", source: "typed" },
       },
-    };
-    const pieces = currencyPieces(transfer, transfer.pieces.fields);
-    assert.deepEqual(Object.keys(pieces), ["from", "to", "amount", "date"]);
-    assert.equal(pieces.from.value, "Assets:Bank:Alder Checking");
-    assert.equal(pieces.to.source, "typed");
-    const html = renderToStaticMarkup(
-      createElement(DraftDetail, { draft: transfer, onAction: async () => {} }),
-    );
-    assert.match(html, /From · You typed it<\/small>Alder Checking/);
-    assert.match(html, /To · You typed it<\/small>Willow Travel/);
-    assert.doesNotMatch(html, /Missing|Paid with|Category/);
-    const conversion = {
-      ...base,
-      text: "Dinner at Juniper Table, 46.80 EUR, on my card",
-      questions: [{ question: "How much was charged in USD?", answer: null }],
-      pieces: {
-        fields: {
-          amount: { value: "46.80", source: "typed" },
-          currency: { value: "EUR", source: "typed" },
-          place: { value: "Juniper Table", source: "typed" },
-          pay: { value: "", source: "missing" },
-          date: { value: "2026-11-05", source: "usual" },
-        },
-      },
-      currency_request: {
-        kind: "expense",
-        amount: "46.80",
-        sourceCurrency: "EUR",
-        currency: "USD",
-        sourceAccount: "",
-        account: "Liabilities:Cards:Lumen Card",
-        sourceLabel: "",
-        accountLabel: "Lumen Card",
-      },
-    };
-    const paid = renderToStaticMarkup(
-      createElement(DraftDetail, { draft: conversion, onAction: async () => {} }),
-    );
-    assert.match(paid, /Paid with · From the question<\/small>Lumen Card/);
-    assert.doesNotMatch(paid, />Missing</);
-    // A payer the words already settled is kept as typed.
-    const typed = {
-      ...conversion,
-      pieces: {
-        fields: {
-          ...conversion.pieces.fields,
-          pay: { value: "Liabilities:Cards:Lumen Card", source: "typed" },
-        },
-      },
-    };
-    assert.equal(currencyPieces(typed, typed.pieces.fields).pay.source, "typed");
-  } finally {
-    await server.close();
-  }
+    },
+  };
+  assert.equal(currencyPieces(typed, typed.pieces.fields).pay.source, "typed");
 });
 
 test("metadata labels, history names and ambiguity determine composer suggestions", async () => {
@@ -747,8 +711,8 @@ test("one combined debit appears once in each rule history while its link is cur
     kind: "change",
     entries: [{ id: entry.id, changed_fields: { rule: { before: entry.rule, after: null } } }],
   };
-  const [, after] = await history(combined, detached);
-  assert.ok(!after.payments.some((p) => p.rule?.id === lessons));
+  const [, remainingRule] = await history(combined, detached);
+  assert.ok(!remainingRule.payments.some((p) => p.rule?.id === lessons));
 });
 
 test("Add infers a recent year for a day and month while preserving an explicit year", () => {

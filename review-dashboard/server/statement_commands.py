@@ -5,7 +5,7 @@ import secrets
 
 from add_edit_commands import relative_documents
 from audit import event, records
-from reconcile_statement import foreign_mismatch
+from reconcile_statement import foreign_mismatch, reconciliation_path
 from rules_commands import ledger_facts
 from statement_readers import movement_start
 from store import commodities, currency_codes, empty_entry, entries, new_id, validate
@@ -94,20 +94,37 @@ def conversion_facts(item, entry, account, bank):
     }
 
 
-def apply_plan(
-    tx, documents, *, account, label, currency, upload, target, reconciliation
-):
+def apply_plan(tx, documents, *, account, upload):
     from ledger_manifest import read_manifest
     from rules_service import ignored_entries
     from statements import StaleChecklist
 
     root, session, writer = tx.root, tx.draft, tx.writer
     statement, checklist = session["statement"], session["plan"]["items"]
+    bank = statement.get("kind") == "bank"
+    metadata = documents[root / "data/accounts.json"]["accounts"][account]
+    currency = metadata["currency"]
+    label = metadata.get("label") or account.split(":")[-1]
+    end = statement["periodEnd"]
+    target = root / "Bills" / end / session["original_name"]
+    if not target.resolve().is_relative_to((root / "Bills").resolve()) or not (
+        root / "Bills"
+    ).resolve().is_relative_to(root.resolve()):
+        raise ValueError("Evidence directory escapes Bills")
+    if target.exists() or target.is_symlink():
+        raise ValueError(
+            "A statement file with this name is already filed"
+            if bank
+            else "A PDF with this name is already filed. Check the existing evidence first."
+        )
+    reconciliation = reconciliation_path(root, end, account, metadata)
+    if reconciliation.exists():
+        raise ValueError("This reconciliation file already exists")
+    tx.pin_targets(target, reconciliation)
     source = str(target.relative_to(root))
     reconciliation_name = str(reconciliation.relative_to(root))
     # The root is an export; the upload stays in the ledger's draft workspace.
     upload_name = str(upload.relative_to(writer.ledger))
-    bank = statement.get("kind") == "bank"
 
     @cache
     def audit_snapshot():
@@ -175,7 +192,6 @@ def apply_plan(
                     ),
                 )
             prepared.append(facts)
-        # W2 provides Python's Unicode tokenization for rule matching.
         forms = [
             dict(
                 description=i["row"]["description"],
@@ -225,13 +241,11 @@ def apply_plan(
             root / path: value for path, value in plan["documents"].items()
         }
         result = plan["receipt"]["result"]
-        planned_reconciliation = planned_documents.pop(reconciliation)
+        planned_documents.pop(reconciliation)
         if not bank:
             check_card_additions(root, planned_documents, result)
         else:
             validate(planned_documents, root)
-        planned_documents[reconciliation] = planned_reconciliation
-        return planned_documents, result
 
     from agentexpense_core import WriteConflict
 

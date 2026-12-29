@@ -11,6 +11,8 @@ from adapters.base import Result
 from store import dump
 import test_review
 import test_weekly_review_decisions as decisions
+from weekly_review_report import carry_answers, carry_plan, reject_repeated_finding
+from rules_service import digest
 
 
 class WeeklyReviewReportTests(Fixture):
@@ -48,8 +50,6 @@ class WeeklyReviewReportTests(Fixture):
         return response.json()["run_id"]
 
     def test_confirmation_carries_the_existing_decision_even_when_notes_change(self):
-        from weekly_review_report import carry_plan, reject_repeated_finding
-
         entry = token_hex(8)
         source = dict(id=token_hex(16), kind="draft", entry_id=entry)
         issue = dict(
@@ -89,8 +89,6 @@ class WeeklyReviewReportTests(Fixture):
         reject_repeated_finding(dict(verdict, decide="Was the date correct?"), carry)
 
     def test_legacy_carry_question_does_not_block_a_batch(self):
-        from weekly_review_report import carry_answers
-
         identity = "a" * 32
         item = dict(id=identity, turns=[], question="Which payment was this")
         answer = dict(carry=[dict(issue=identity, question=item["question"])])
@@ -99,8 +97,6 @@ class WeeklyReviewReportTests(Fixture):
         )
 
     def test_carry_over_answers_keep_asking_until_the_owner_answers(self):
-        from weekly_review_report import carry_answers
-
         waiting, answered = "a" * 32, "b" * 32
         items = [
             dict(id=waiting, turns=[dict(actor="agent")]),
@@ -185,8 +181,6 @@ class WeeklyReviewReportTests(Fixture):
                     for row in audit.records(self.view)
                     if row["id"] == answer_id
                 )
-                from rules_service import digest
-
                 evidence = task.lookups.call(
                     "review_evidence", {"evidence_id": digest(file["path"])[:32]}
                 )

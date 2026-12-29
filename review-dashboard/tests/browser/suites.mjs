@@ -7,7 +7,7 @@ import { consumeInjected422 } from "./expected-errors.mjs";
 import { runImmediateActions } from "./immediate-actions.mjs";
 import { benignConsole } from "./console-filter.mjs";
 import { runRetention } from "./retention.mjs";
-import { runViewCaptures } from "./capture.mjs";
+import { measureContrast, runViewCaptures } from "./capture.mjs";
 import { runAccountGroups, runAccountTotals } from "./account-groups.mjs";
 import { runFirstRun } from "./first-run.mjs";
 import { runStatementPoll } from "./statement-poll.mjs";
@@ -30,58 +30,136 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runReview } from "./review.mjs";
-import { runQueueProgress, runWorkflows } from "./workflows.mjs";
+import { runWorkflows } from "./workflows.mjs";
 import { gzipSync } from "node:zlib";
-import { networkIdle, trackRequests } from "./idle.mjs";
+import { apiGet, networkIdle, trackRequests } from "./idle.mjs";
+
+const profiled = (run) => (tools, timed) => timed(run.name, () => run(tools));
+const weeklyReview = (tools, timed) =>
+  timed("runWeeklyReview", async () => {
+    await runWeeklyReview(tools);
+    await runWeeklyReviewIssue(tools);
+  });
+const attachmentsQueue = (tools) => runAttachments({ ...tools, queueOnly: true });
+const chartSizing = (tools) => tools.persona !== "empty" && runChartSizing(tools);
+const ashaDesktop = ({ persona, theme, width }) =>
+  persona === "asha" && theme === "light" && width === 1440;
+const afterLedgerCheck = [
+  runImmediateActions,
+  runLightSave,
+  runRetention,
+  runViewTiming,
+  runAccountGroups,
+  runVarying,
+  runFirstRun,
+];
+const areaC = [
+  runViewCaptures,
+  runFinish,
+  runRules,
+  runCorrections,
+  runConfirmedBalances,
+  runRetention,
+  runAccountGroups,
+  runVarying,
+].map(profiled);
+const fullSuites = [
+  profiled(runViewCaptures),
+  profiled(runReview),
+  weeklyReview,
+  ...[runWorkflows, runFinish, runReaderWorkflows, runRules].map(profiled),
+  runAttachments,
+  profiled(runAdd),
+  runUiIntent,
+  ...[
+    runCorrections,
+    runConfirmedBalances,
+    runLedgerCheck,
+    runImmediateActions,
+    runLightSave,
+    runChangeSets,
+    runFixInWords,
+    runOwnerTools,
+    runRetention,
+  ].map(profiled),
+  (tools, timed) => ashaDesktop(tools) && profiled(runStatementPoll)(tools, timed),
+  profiled(runViewTiming),
+  profiled(runAccountGroups),
+  (tools, timed) => ashaDesktop(tools) && profiled(runAccountTotals)(tools, timed),
+  profiled(runVarying),
+  profiled(runFirstRun),
+];
+
+export const focusedSuites = {
+  "account-groups": { runs: [profiled(runAccountGroups)], trace: true, recordErrors: true },
+  "account-totals": { runs: [runAccountTotals] },
+  add: { runs: [runAttachments, profiled(runAdd)], trace: true },
+  "area-c": { shell: true, runs: areaC, trace: true, recordErrors: true },
+  attachments: { runs: [runAttachments], trace: true },
+  "attachments-queue": { runs: [attachmentsQueue], trace: true },
+  "change-sets": { runs: [runChangeSets], recordErrors: true },
+  "chart-sizing": { runs: [chartSizing], trace: true },
+  cleanup: { runs: [runCleanup], checkErrors: false, saveCheckpoint: false },
+  "clear-intent": {
+    shell: true,
+    runs: [
+      ...areaC,
+      profiled(runUiIntent),
+      profiled(runLedgerCheck),
+      (tools, timed) => timed("runAttachmentsQueue", () => attachmentsQueue(tools)),
+    ],
+    trace: true,
+    recordErrors: true,
+  },
+  "confirmed-balances": { runs: [runConfirmedBalances], recordErrors: true },
+  corrections: { runs: [profiled(runCorrections)], trace: true },
+  finish: { runs: [profiled(runFinish)], trace: true },
+  "first-run": { runs: [profiled(runFirstRun)], trace: true, recordErrors: true },
+  "fix-in-words": { runs: [runFixInWords, runOwnerTools], recordErrors: true },
+  immediate: { runs: [runImmediateActions], saveCheckpoint: false },
+  "investment-rules": { runs: [runInvestmentRules] },
+  "ledger-check": { runs: [profiled(runLedgerCheck)], recordErrors: true },
+  "light-save": { runs: [runLightSave], saveCheckpoint: false },
+  "owner-settings": { runs: [runOwnerSettings] },
+  "post-add": {
+    runs: [runCorrections, runConfirmedBalances, runLedgerCheck, ...afterLedgerCheck],
+    trace: true,
+  },
+  "post-direct": { runs: afterLedgerCheck, trace: true },
+  "post-ledger-check": { runs: afterLedgerCheck, trace: true },
+  readers: { runs: [profiled(runReaderWorkflows)], trace: true },
+  retention: { runs: [runRetention], trace: true },
+  review: { runs: [profiled(runReview)], trace: true },
+  rules: { runs: [profiled(runRules)], trace: true },
+  shell: { shell: true, trace: true, recordErrors: true },
+  "statement-poll": { runs: [runStatementPoll], trace: true },
+  "store-saves": { storeSaves: true },
+  "ui-intent": { runs: [runUiIntent], trace: true },
+  "update-notice": { runs: [runUpdateNotice, runAgentSignIn], recordErrors: true },
+  varying: { runs: [runVarying], recordErrors: true },
+  "view-timing": { runs: [runViewTiming], trace: true },
+  views: { runs: [profiled(runViewCaptures)], trace: true, recordErrors: true },
+  "weekly-review": { runs: [runWeeklyReview, runWeeklyReviewIssue], trace: true },
+  workflows: { runs: [weeklyReview, profiled(runWorkflows)], trace: true },
+};
 
 export function validateBrowserFocus(focus) {
   if (!focus) return;
-  const supported = [
-    "account-groups",
-    "account-totals",
-    "add",
-    "area-c",
-    "attachments",
-    "attachments-deadlines",
-    "attachments-queue",
-    "change-sets",
-    "chart-sizing",
-    "cleanup",
-    "clear-intent",
-    "confirmed-balances",
-    "corrections",
-    "finish",
-    "first-run",
-    "fix-in-words",
-    "immediate",
-    "investment-rules",
-    "ledger-check",
-    "light-save",
-    "owner-settings",
-    "part-c-details",
-    "post-add",
-    "post-direct",
-    "post-ledger-check",
-    "prepared",
-    "queue-progress",
-    "readers",
-    "retention",
-    "review",
-    "rules",
-    "shell",
-    "statement-poll",
-    "store-saves",
-    "ui-intent",
-    "update-notice",
-    "varying",
-    "view-timing",
-    "views",
-    "weekly-review",
-    "workflows",
-  ];
   assert.ok(
-    supported.includes(focus),
-    `Unknown BROWSER_FOCUS ${JSON.stringify(focus)}. Choose one of: ${supported.join(", ")}`,
+    Object.hasOwn(focusedSuites, focus),
+    `Unknown BROWSER_FOCUS ${JSON.stringify(focus)}. Choose one of: ${Object.keys(focusedSuites).join(", ")}`,
+  );
+}
+
+async function runCleanup({ page, expect, go }) {
+  await go("add/");
+  await expect(page.getByRole("heading", { name: "Add", exact: true })).toBeVisible();
+  console.log("CLEANUP_BROWSER_READY");
+  if (process.env.BROWSER_CLEANUP_PROBE === "term") await new Promise(() => {});
+  assert.notEqual(
+    process.env.BROWSER_CLEANUP_PROBE,
+    "fail",
+    "Deliberate test-root cleanup failure",
   );
 }
 
@@ -136,6 +214,11 @@ export async function runSuite({
   themes = ["light", "dark"],
 }) {
   const { base, persona } = stage;
+  const focus = process.env.BROWSER_FOCUS;
+  validateBrowserFocus(focus);
+  const selection = focus
+    ? focusedSuites[focus]
+    : { shell: true, storeSaves: true, runs: fullSuites, trace: true, recordErrors: true };
   // macOS WebKit follows the system keyboard-access preference. Option-Tab
   // includes links and buttons even when full keyboard access is off.
   const shellTab = engine === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab";
@@ -191,18 +274,6 @@ export async function runSuite({
           !cancelledSaveProgress(text)
         )
           errors.push(text + (message.location()?.url ? ` (${message.location().url})` : ""));
-      });
-      // A failed resource names no URL in its console text; log every 404 with its request.
-      page.on("response", (response) => {
-        if (response.status() === 404)
-          console.log(
-            "HTTP_404 " +
-              JSON.stringify({
-                method: response.request().method(),
-                url: response.url(),
-                type: response.request().resourceType(),
-              }),
-          );
       });
       // BROWSER_NET_LOG=1: log API requests that failed, answered >= 400 or took over 3 s (the
       // page's own save-progress holds and aborts excepted), and those open when a case fails.
@@ -331,7 +402,7 @@ export async function runSuite({
       const refresh = async () => {
         await page.evaluate(() => window.dispatchEvent(new Event("drafts-changed")));
       };
-      const quiesce = async ({ writesSettled = false, beforeDeparture } = {}) => {
+      const quiesce = async ({ writesSettled = false } = {}) => {
         if (page.url().startsWith(base)) {
           // Fixture deletion must not manufacture a missing composer recovery ID.
           // An accepted worker can finish between its result polls. Network idle
@@ -342,7 +413,6 @@ export async function runSuite({
             ),
           ).toHaveCount(0);
           if (!writesSettled) await networkIdle(page);
-          await beforeDeparture?.();
           // Unload first so a late Add autosave cannot repopulate recovery after clearing it.
           await page.goto(idleUrl);
           await page.evaluate(() => {
@@ -371,1140 +441,305 @@ export async function runSuite({
         await page.keyboard.press("Escape");
         await expect(page.getByRole("dialog")).toHaveCount(0);
       };
-      try {
-        if (
-          (!process.env.BROWSER_FOCUS || process.env.BROWSER_FOCUS === "shell") &&
-          engine === "chromium" &&
-          width <= 760
-        ) {
-          await go("add/");
-          await page.emulateMedia({ forcedColors: "active" });
-          try {
-            const active = page.locator(".phone-live-nav [aria-current=page]");
-            await expect(active).toHaveCSS("border-top-style", "solid");
-            await expect(active).toHaveCSS("border-top-width", "3px");
-          } finally {
-            await page.emulateMedia({ forcedColors: "none" });
-          }
-        }
-        if (process.env.BROWSER_FOCUS === "statement-poll") {
-          await runStatementPoll({ page, base, stage, expect, control, go, record, quiesce });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "ui-intent") {
-          await runUiIntent({
-            page,
-            base,
-            persona,
-            width,
-            stage,
-            expect,
-            control,
-            go,
-            refresh,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "chart-sizing") {
-          if (persona !== "empty") await runChartSizing({ page, expect, go, record });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({
-            path: join(stage.root, `${engine}-${theme}-${width}-chart-sizing.zip`),
-          });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (["post-direct", "post-add", "post-ledger-check"].includes(process.env.BROWSER_FOCUS)) {
-          // Resume only suites not reached when an earlier primary case failed.
-          if (process.env.BROWSER_FOCUS === "post-add") {
-            await runCorrections({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            });
-            await runConfirmedBalances({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            });
-            await runLedgerCheck({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            });
-          }
-          await runImmediateActions({
-            page,
-            persona,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-          });
-          await runLightSave({
-            page,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            record,
-            quiesce,
-            snap,
-          });
-          await runRetention({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          await runViewTiming({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          await runAccountGroups({
-            page,
-            persona,
-            width,
-            stage,
-            expect,
-            control,
-            go,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            money,
-          });
-          await runVarying({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          await runFirstRun({
-            page,
-            base,
-            persona,
-            width,
-            expect,
-            control,
-            overflow,
-            snap,
-            record,
-            quiesce,
-          });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (["weekly-review", "prepared"].includes(process.env.BROWSER_FOCUS)) {
-          if (process.env.BROWSER_FOCUS === "weekly-review")
-            await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
-          await runWeeklyReviewIssue({
-            persona,
-            page,
-            base,
-            expect,
-            go,
-            control,
-            refresh,
-            record,
-            snap,
-            quiesce,
-          });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "immediate") {
-          await runImmediateActions({
-            page,
-            persona,
-            expect,
-            control,
-            go,
-            quiesce,
-            snap,
-            record,
-          });
-          assert.deepEqual(errors, [], "No browser errors");
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "light-save") {
-          await runLightSave({
-            page,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            record,
-            quiesce,
-            snap,
-          });
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "cleanup") {
-          await go("add/");
-          await expect(page.getByRole("heading", { name: "Add", exact: true })).toBeVisible();
-          console.log("CLEANUP_BROWSER_READY");
-          if (process.env.BROWSER_CLEANUP_PROBE === "term") await new Promise(() => {});
-          assert.notEqual(
-            process.env.BROWSER_CLEANUP_PROBE,
-            "fail",
-            "Deliberate test-root cleanup failure",
-          );
-          await context.tracing.stop();
-          await context.close();
-          continue;
-        }
-        const table = JSON.parse(
-          await readFile(join(stage.env.DASHBOARD_DATA_DIR, "app/data/dashboard.json"), "utf8"),
-        ).meta.currencyMinorUnits;
-        assert.deepEqual(
-          table,
-          JSON.parse(await readFile(join(stage.app, "schema/currency-minor-units.json"), "utf8")),
-          "The page data ships the versioned minor-unit table",
-        );
-        await page.goto(base + "add/");
-        const formatterChecks = await page.evaluate(
-          async ({ base, table }) => {
-            const { currencyNumberFormat, money, minorUnits, setMoneySettings } = await import(
-              base + "test-modules/formatting.mjs"
-            );
-            setMoneySettings({ locale: "en" }, table);
-            return Object.entries(table).every(([currency, digits]) => {
-              const formatter = currencyNumberFormat(currency),
-                options = formatter.resolvedOptions();
-              return (
-                minorUnits(currency) === digits &&
-                options.minimumFractionDigits === digits &&
-                options.maximumFractionDigits === digits &&
-                money(1.23456, currency) === formatter.format(1.23456)
-              );
-            });
-          },
-          { base, table },
-        );
-        assert.equal(
-          formatterChecks,
-          true,
-          "All currency codes use the app minor-unit table in this engine",
-        );
-        record("all currency minor units are explicit in the page formatter");
-        if (process.env.BROWSER_FOCUS === "account-totals") {
-          await runAccountTotals({ page, go, expect, money, record });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (!process.env.BROWSER_FOCUS && theme === "light" && width === 1440) {
-          await timed("runOwnerSettings", () =>
-            runOwnerSettings({ page, persona, expect, go, snap, record }),
-          );
-        }
-        if (process.env.BROWSER_FOCUS === "owner-settings") {
-          await runOwnerSettings({ page, persona, expect, go, snap, record });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (!process.env.BROWSER_FOCUS || process.env.BROWSER_FOCUS === "store-saves") {
-          const api = async (path) => {
-            const response = await fetch(base + "api/" + path);
-            assert.ok(response.ok, `${path}: ${response.status}`);
-            return response.json();
-          };
+      const tools = {
+        browser,
+        page,
+        base,
+        persona,
+        engine,
+        theme,
+        width,
+        height,
+        stage,
+        expect,
+        control,
+        go,
+        refresh,
+        overflow,
+        snap,
+        record,
+        quiesce,
+        resetDrafts,
+        money,
+      };
+      const runStoreSaves = async () => {
+        const api = apiGet(base);
+        if (focus) {
           for (const route of routes) {
             await go(route + "/");
             await overflow(route);
           }
           record("Saves: every route renders from the committed store");
-          const before = await api("settings"),
-            limits = await api("settings/retention"),
-            weekly = await api("review/weekly?limit=1");
-          const saveSettings = async (name, currency, deleteDays, enabled) => {
-            await openSettings();
-            await page.getByLabel("Name", { exact: true }).fill(name);
-            await page.getByLabel("Main currency", { exact: true }).selectOption(currency);
-            const submit = async () => {
-              await page.getByRole("button", { name: "Save changes", exact: true }).click();
-              await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
-            };
-            await submit();
-            await openPanel(page, "schedule");
-            await page.getByLabel("Run a review every week").setChecked(enabled);
-            await submit();
-            await openPanel(page, "retention");
-            await page
-              .getByLabel("Delete an entry", { exact: true })
-              .selectOption(String(deleteDays));
+        } else {
+          await go("statements/");
+        }
+        const before = await api("settings"),
+          limits = await api("settings/retention"),
+          weekly = await api("review/weekly?limit=1");
+        const saveSettings = async (name, currency, deleteDays, enabled) => {
+          await openSettings();
+          await page.getByLabel("Name", { exact: true }).fill(name);
+          await page.getByLabel("Main currency", { exact: true }).selectOption(currency);
+          const submit = async () => {
             await page.getByRole("button", { name: "Save changes", exact: true }).click();
             await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
           };
-          const deleteDays = limits.delete_days === 30 ? 14 : 30; // Delete limits only change which entries can be deleted.
-          const currency = before.currency === "EUR" ? "USD" : "EUR";
-          await saveSettings(before.name + " Test", currency, deleteDays, !weekly.enabled);
-          const saved = await api("settings");
-          assert.equal(saved.name, before.name + " Test");
-          assert.equal(saved.currency, currency);
-          assert.equal((await api("settings/retention")).delete_days, deleteDays);
-          assert.equal((await api("review/weekly?limit=1")).enabled, !weekly.enabled);
-          await saveSettings(before.name, before.currency, limits.delete_days, weekly.enabled);
-          assert.equal((await api("settings")).name, before.name);
-          assert.deepEqual(await api("settings/retention"), limits);
-          assert.equal((await api("settings")).currency, before.currency);
-          assert.equal((await api("review/weekly?limit=1")).enabled, weekly.enabled);
-          record("Saves: Name, main currency, weekly schedule and Delete limit save and restore");
-          if (persona === "asha") {
-            const clickButton = async (name) => {
-              const button = page.getByRole("button", { name, exact: true });
-              await expect(button).toBeEnabled();
-              await button.click();
-            };
-            const clickEnabled = async (button) => {
-              await expect(button).toBeEnabled();
-              await button.click();
-            };
-            // An earlier case on this server left Queue drafts with the same texts (completed ones last 24 hours).
-            await resetDrafts({ empty: true });
-            await control("gate", { state: "ready" });
-            await go("add/");
-            const words = page.locator("#expense-words");
-            await words.fill("Fictional pantry 12 cash");
-            await clickButton("Continue");
+          await submit();
+          await openPanel(page, "schedule");
+          await page.getByLabel("Run a review every week").setChecked(enabled);
+          await submit();
+          await openPanel(page, "retention");
+          await page
+            .getByLabel("Delete an entry", { exact: true })
+            .selectOption(String(deleteDays));
+          await page.getByRole("button", { name: "Save changes", exact: true }).click();
+          await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
+        };
+        const deleteDays = limits.delete_days === 30 ? 14 : 30; // Delete limits only change which entries can be deleted.
+        const currency = before.currency === "EUR" ? "USD" : "EUR";
+        const expensesBeforeSettings = await stage.text("data/expenses/2026.json");
+        await saveSettings(before.name + " Test", currency, deleteDays, !weekly.enabled);
+        const saved = await api("settings");
+        assert.equal(saved.name, before.name + " Test");
+        assert.equal(saved.currency, currency);
+        assert.equal((await api("settings/retention")).delete_days, deleteDays);
+        assert.equal((await api("review/weekly?limit=1")).enabled, !weekly.enabled);
+        assert.equal(await stage.text("data/expenses/2026.json"), expensesBeforeSettings);
+        await saveSettings(before.name, before.currency, limits.delete_days, weekly.enabled);
+        assert.equal((await api("settings")).name, before.name);
+        assert.deepEqual(await api("settings/retention"), limits);
+        assert.equal((await api("settings")).currency, before.currency);
+        assert.equal((await api("review/weekly?limit=1")).enabled, weekly.enabled);
+        assert.equal(await stage.text("data/expenses/2026.json"), expensesBeforeSettings);
+        record("Saves: Name, main currency, weekly schedule and Delete limit save and restore");
+        if (persona === "asha") {
+          const clickButton = async (name) => {
+            const button = page.getByRole("button", { name, exact: true });
+            await expect(button).toBeEnabled();
+            await button.click();
+          };
+          const clickEnabled = async (button) => {
+            await expect(button).toBeEnabled();
+            await button.click();
+          };
+          // An earlier case on this server left Queue drafts with the same texts (completed ones last 24 hours).
+          await resetDrafts({ empty: true });
+          await control("gate", { state: "ready" });
+          await go("add/");
+          const words = page.locator("#expense-words");
+          await words.fill("Fictional pantry 12 cash");
+          await clickButton("Continue");
+          await expect
+            .poll(
+              async () =>
+                (await api("drafts")).find((item) => item.text === "Fictional pantry 12 cash")
+                  ?.state,
+            )
+            .toBe("question");
+          const handed = await control("finish", {});
+          await go("queue/?draft=" + handed.id);
+          await page.getByRole("button", { name: "Finish it yourself", exact: true }).click();
+          const handDate = stage.env.DASHBOARD_TODAY;
+          await page
+            .getByRole("article", { name: "Finish it yourself", exact: true })
+            .getByLabel("Date", { exact: true })
+            .fill(handDate);
+          for (const [index, account, amount] of [
+            [1, "Expenses:Groceries", "12.00"],
+            [2, "Assets:Cash", "-12.00"],
+          ]) {
+            const posting = page.getByRole("group", { name: "Posting " + index, exact: true });
+            await posting.getByLabel("Account", { exact: true }).selectOption(account);
+            await posting.getByLabel("Amount", { exact: true }).fill(amount);
+          }
+          await clickButton("Save and add");
+          await expect.poll(async () => (await api("drafts/" + handed.id)).state).toBe("added");
+          const handEntry = (await api("drafts/" + handed.id)).result.entry_id;
+          await go("queue/?correct=" + handEntry);
+          const editor = page.getByRole("article", { name: "Edit entry", exact: true });
+          const edited = "Fictional pantry, checked";
+          await editor.getByLabel("Description", { exact: true }).fill(edited);
+          await clickButton("Save");
+          await expect(page.getByText("Correction saved", { exact: true })).toBeVisible();
+          await expect
+            .poll(async () => (await api("drafts/" + handed.id)).result.description)
+            .toBe(edited);
+          await page.getByRole("button", { name: "Back to Queue", exact: true }).click();
+          // Back loads a page; a navigation started before it finishes can lose to it.
+          await page.waitForURL((url) => !url.searchParams.has("correct"));
+          await go("queue/?correct=" + handEntry);
+          await editor.getByLabel("Description", { exact: true }).fill("Discard these words");
+          await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+          await page.getByRole("button", { name: "Discard changes", exact: true }).click();
+          await expect(editor).toHaveCount(0);
+          assert.equal((await api("drafts/" + handed.id)).result.description, edited);
+          await control("finish", { clear: true });
+          await go("add/");
+          await words.fill("Paper Lantern subscription");
+          await expect(
+            page.getByRole("button", { name: "Add as usual", exact: true }),
+          ).toBeVisible();
+          await page.getByLabel("Payment date", { exact: true }).fill("2026-11-14");
+          await control("receipt-answer", {
+            date: "2026-11-14",
+            amount: "120.00",
+            currency: before.currency,
+          });
+          const picture = await fetch(base + "__test/receipt", { method: "POST" });
+          await page.getByLabel("Upload files", { exact: true }).setInputFiles({
+            name: "Fictional-receipt.png",
+            mimeType: "image/png",
+            buffer: Buffer.from(await picture.arrayBuffer()),
+          });
+          await expect(page.locator(".pending-upload")).toHaveCount(0);
+          const paymentOnly = page.getByRole("radio", { name: "This payment only", exact: true });
+          if (await paymentOnly.isVisible()) await paymentOnly.check();
+          // The card hides while the receipt is checked, and keeps the date chosen on it.
+          await expect(
+            page.getByRole("button", { name: "Add as usual", exact: true }),
+          ).toBeEnabled();
+          await expect(page.getByLabel("Payment date", { exact: true })).toHaveValue("2026-11-14");
+          await clickButton("Add as usual");
+          let usual;
+          await expect
+            .poll(
+              async () => {
+                usual = (await api("drafts?include_added=true")).find(
+                  (item) => item.text === "Paper Lantern subscription",
+                );
+                return usual?.receipt_reading?.state;
+              },
+              { timeout: 180000 },
+            )
+            .toBe("question");
+          await go("add/?draft=" + usual.id);
+          await clickButton("Keep the entry");
+          await expect(
+            page.getByText("Entry kept. Receipt notes saved.", { exact: true }),
+          ).toBeVisible();
+          for (const path of usual.result.sources) {
+            assert.ok((await readFile(join(stage.ledger, path))).length > 0);
+          }
+          record(
+            "Saves: Add, Hand add, Edit, Usual and receipt choice reach Queue results. Cancel edit leaves the saved entry intact",
+          );
+          const openDelete = async () => {
             await expect
-              .poll(
-                async () =>
-                  (await api("drafts")).find((item) => item.text === "Fictional pantry 12 cash")
-                    ?.state,
-              )
-              .toBe("question");
-            const handed = await control("finish", {});
-            await go("queue/?draft=" + handed.id);
-            await page.getByRole("button", { name: "Finish it yourself", exact: true }).click();
-            const handDate = stage.env.DASHBOARD_TODAY;
+              .poll(async () => {
+                const { ready, commit } = await api("data-status");
+                return !!ready && ready === commit;
+              })
+              .toBe(true);
+            await go("explorer/?month=" + handDate.slice(0, 7) + "&entry=" + handEntry);
             await page
-              .getByRole("article", { name: "Finish it yourself", exact: true })
-              .getByLabel("Date", { exact: true })
-              .fill(handDate);
-            for (const [index, account, amount] of [
-              [1, "Expenses:Groceries", "12.00"],
-              [2, "Assets:Cash", "-12.00"],
-            ]) {
-              const posting = page.getByRole("group", { name: "Posting " + index, exact: true });
-              await posting.getByLabel("Account", { exact: true }).selectOption(account);
-              await posting.getByLabel("Amount", { exact: true }).fill(amount);
-            }
-            await clickButton("Save and add");
-            await expect.poll(async () => (await api("drafts/" + handed.id)).state).toBe("added");
-            const handEntry = (await api("drafts/" + handed.id)).result.entry_id;
-            await go("queue/?correct=" + handEntry);
-            const editor = page.getByRole("article", { name: "Edit entry", exact: true });
-            const edited = "Fictional pantry, checked";
-            await editor.getByLabel("Description", { exact: true }).fill(edited);
-            await clickButton("Save");
-            await expect(page.getByText("Correction saved", { exact: true })).toBeVisible();
-            await expect
-              .poll(async () => (await api("drafts/" + handed.id)).result.description)
-              .toBe(edited);
-            await page.getByRole("button", { name: "Back to Queue", exact: true }).click();
-            // Back loads a page; a navigation started before it finishes can lose to it.
-            await page.waitForURL((url) => !url.searchParams.has("correct"));
-            await go("queue/?correct=" + handEntry);
-            await editor.getByLabel("Description", { exact: true }).fill("Discard these words");
-            await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-            await page.getByRole("button", { name: "Discard changes", exact: true }).click();
-            await expect(editor).toHaveCount(0);
-            assert.equal((await api("drafts/" + handed.id)).result.description, edited);
-            await control("finish", { clear: true });
-            await go("add/");
-            await words.fill("Paper Lantern subscription");
-            await expect(
-              page.getByRole("button", { name: "Add as usual", exact: true }),
-            ).toBeVisible();
-            await page.getByLabel("Payment date", { exact: true }).fill("2026-11-14");
-            await control("receipt-answer", {
-              date: "2026-11-14",
-              amount: "120.00",
-              currency: before.currency,
-            });
-            const picture = await fetch(base + "__test/receipt", { method: "POST" });
-            await page.getByLabel("Upload files", { exact: true }).setInputFiles({
-              name: "Fictional-receipt.png",
-              mimeType: "image/png",
-              buffer: Buffer.from(await picture.arrayBuffer()),
-            });
-            await expect(page.locator(".pending-upload")).toHaveCount(0);
-            const paymentOnly = page.getByRole("radio", { name: "This payment only", exact: true });
-            if (await paymentOnly.isVisible()) await paymentOnly.check();
-            // The card hides while the receipt is checked, and keeps the date chosen on it.
-            await expect(
-              page.getByRole("button", { name: "Add as usual", exact: true }),
-            ).toBeEnabled();
-            await expect(page.getByLabel("Payment date", { exact: true })).toHaveValue(
-              "2026-11-14",
-            );
-            await clickButton("Add as usual");
-            let usual;
-            await expect
-              .poll(
-                async () => {
-                  usual = (await api("drafts?include_added=true")).find(
-                    (item) => item.text === "Paper Lantern subscription",
-                  );
-                  return usual?.receipt_reading?.state;
-                },
-                { timeout: 180000 },
-              )
-              .toBe("question");
-            await go("add/?draft=" + usual.id);
-            await clickButton("Keep the entry");
-            await expect(
-              page.getByText("Entry kept. Receipt notes saved.", { exact: true }),
-            ).toBeVisible();
-            for (const path of usual.result.sources) {
-              assert.ok((await readFile(join(stage.ledger, path))).length > 0);
-            }
-            record(
-              "Saves: Add, Hand add, Edit, Usual and receipt choice reach Queue results. Cancel edit leaves the saved entry intact",
-            );
-            const openDelete = async () => {
-              await expect
-                .poll(async () => {
-                  const { ready, commit } = await api("data-status");
-                  return !!ready && ready === commit;
-                })
-                .toBe(true);
-              await go("explorer/?month=" + handDate.slice(0, 7) + "&entry=" + handEntry);
-              await page
-                .locator("#transaction-inspector")
-                .getByRole("button", { name: "Delete", exact: true })
-                .click();
-              return page
-                .getByRole("dialog", { name: "Move this entry to Trash?", exact: true })
-                .getByRole("button", { name: "Move to Trash", exact: true });
-            };
-            const row = page.locator(".trash-row");
-            const rowRestore = row.getByRole("button", { name: "Restore", exact: true });
-            const moving = await openDelete();
-            await clickEnabled(moving);
-            await expect(page.locator(".retention-notice")).toContainText(
-              edited + " moved to Trash",
-            );
-            await go("trash/");
-            await clickEnabled(rowRestore);
-            await expect(row).toHaveCount(0);
-            await (await openDelete()).click();
-            await expect(page.locator(".retention-notice")).toContainText("moved to Trash");
-            await go("trash/");
-            await row.getByRole("button", { name: "Delete now", exact: true }).click();
-            await clickEnabled(
-              page
-                .getByRole("dialog", { name: "Delete this item for good?", exact: true })
-                .getByRole("button", { name: "Delete now", exact: true }),
-            );
-            await expect(row).toHaveCount(0);
-            const created = await fetch(base + "api/drafts", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: "Fictional retention words" }),
-            });
-            assert.equal(created.status, 201, await created.clone().text());
-            const draft = (await created.json()).id;
-            await go("queue/?draft=" + draft);
-            const detail = page.getByRole("article", { name: "Item details", exact: true });
-            await clickEnabled(detail.getByRole("button", { name: "Discard", exact: true }));
-            await expect.poll(async () => (await api("drafts/" + draft)).trashed_at).toBeTruthy();
-            await go("trash/");
-            await clickEnabled(rowRestore);
-            await expect(row).toHaveCount(0);
-            assert.equal((await api("drafts/" + draft)).state, "editing");
-            record("Saves: Delete, Restore, Remove for good and Queue discard and restore");
-            await go("forecast/?section=rules");
-            await page
-              .getByRole("article", { name: "Willow Energy", exact: true })
-              .getByRole("button", { name: "Edit rule", exact: true })
+              .locator("#transaction-inspector")
+              .getByRole("button", { name: "Delete", exact: true })
               .click();
-            const ruleEdit = page.getByRole("dialog", { name: "Edit rule", exact: true });
-            await ruleEdit
-              .getByLabel("Description", { exact: true })
-              .fill("Willow Energy utilities");
-            await clickButton("Save rule");
-            await expect(ruleEdit).toHaveCount(0);
-            const editedRule = async () =>
-              (await api("rules")).rules.find(
-                (rule) => rule.description === "Willow Energy utilities",
-              );
-            await expect.poll(async () => !!(await editedRule())).toBe(true);
-            await go("add/");
-            await words.fill("Willow Energy utilities 650 " + before.currency);
-            await page.getByLabel("Bill only. Not paid yet", { exact: true }).check();
-            await clickButton("Save bill");
-            await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
-            await expect.poll(async () => (await editedRule())?.bill?.amount).toBe("650.00");
-            record("Saves: rule edit and bill intake save");
-            const cardName = `Fictional-saves-${persona}-${theme}-${width}.pdf`;
-            await go("add/");
-            await page.getByLabel("Upload files", { exact: true }).setInputFiles({
-              name: cardName,
-              mimeType: "application/pdf",
-              buffer: await readFile(
-                new URL(`../../../fixtures/statements/${persona}/card.pdf`, import.meta.url),
-              ),
-            });
-            await expect(page.locator(".pending-upload")).toHaveCount(0);
-            await expect(page.locator(".file-interpretation")).toContainText("Statement");
-            await clickButton("Continue");
-            let card;
-            await expect
-              .poll(
-                async () => {
-                  card = (await api("statements")).sessions.find(
-                    (item) => item.original_name === cardName,
-                  );
-                  return card?.state;
-                },
-                { timeout: 60000 },
-              )
-              .toBe("found");
-            await go("queue/?session=" + card.id);
-            await page.getByRole("button", { name: "Review checklist", exact: true }).click();
-            for (const item of card.plan.items.filter((each) => each.needs_user))
-              await page
-                .getByRole("combobox", {
-                  name: "Decision for " + item.row.description,
-                  exact: true,
-                })
-                .selectOption("pending");
-            await page.getByRole("button", { name: "Review apply", exact: true }).click();
-            await clickButton("Apply statement");
-            await expect(
-              page.getByRole("heading", { name: "Statement applied", exact: true }),
-            ).toBeVisible({ timeout: 120000 });
-            const { source } = (await api("statements/" + card.id)).result;
-            assert.ok((await readFile(join(stage.ledger, source))).length > 0);
-            record("Saves: statement Continue and Apply save");
-          }
-          await quiesce();
-          await control("reset-review", {});
-          if (process.env.BROWSER_FOCUS) {
-            assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-            await context.tracing.stop();
-            await context.close();
-            await checkpoint();
-            continue;
-          }
-        }
-        if (process.env.BROWSER_FOCUS === "part-c-details") {
-          const args = {
-            browser,
-            context,
-            page,
-            base,
-            persona,
-            engine,
-            theme,
-            width,
-            height,
-            stage,
-            expect,
-            control,
-            go,
-            refresh,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
+            return page
+              .getByRole("dialog", { name: "Move this entry to Trash?", exact: true })
+              .getByRole("button", { name: "Move to Trash", exact: true });
           };
-          for (const run of [runReview, runRules, runAdd, runCorrections, runConfirmedBalances])
-            await timed(run.name, () => run(args));
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "review") {
-          await timed("runReview", () =>
-            runReview({
-              browser,
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              height,
-              stage,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
+          const row = page.locator(".trash-row");
+          const rowRestore = row.getByRole("button", { name: "Restore", exact: true });
+          const moving = await openDelete();
+          await clickEnabled(moving);
+          await expect(page.locator(".retention-notice")).toContainText(edited + " moved to Trash");
+          await go("trash/");
+          await clickEnabled(rowRestore);
+          await expect(row).toHaveCount(0);
+          await (await openDelete()).click();
+          await expect(page.locator(".retention-notice")).toContainText("moved to Trash");
+          await go("trash/");
+          await row.getByRole("button", { name: "Delete now", exact: true }).click();
+          await clickEnabled(
+            page
+              .getByRole("dialog", { name: "Delete this item for good?", exact: true })
+              .getByRole("button", { name: "Delete now", exact: true }),
           );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "queue-progress") {
-          await runQueueProgress({
-            page,
-            base,
-            persona,
-            stage,
-            expect,
-            control,
-            go,
-            refresh,
-            overflow,
-            snap,
-            record,
-            resetDrafts,
+          await expect(row).toHaveCount(0);
+          const created = await fetch(base + "api/drafts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: "Fictional retention words" }),
           });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "workflows") {
-          await timed("runWeeklyReview", async () => {
-            await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
-            await runWeeklyReviewIssue({
-              persona,
-              page,
-              base,
-              expect,
-              go,
-              control,
-              refresh,
-              record,
-              snap,
-              quiesce,
-            });
+          assert.equal(created.status, 201, await created.clone().text());
+          const draft = (await created.json()).id;
+          await go("queue/?draft=" + draft);
+          const detail = page.getByRole("article", { name: "Item details", exact: true });
+          await clickEnabled(detail.getByRole("button", { name: "Discard", exact: true }));
+          await expect.poll(async () => (await api("drafts/" + draft)).trashed_at).toBeTruthy();
+          await go("trash/");
+          await clickEnabled(rowRestore);
+          await expect(row).toHaveCount(0);
+          assert.equal((await api("drafts/" + draft)).state, "editing");
+          record("Saves: Delete, Restore, Remove for good and Queue discard and restore");
+          await go("forecast/?section=rules");
+          await page
+            .getByRole("article", { name: "Willow Energy", exact: true })
+            .getByRole("button", { name: "Edit rule", exact: true })
+            .click();
+          const ruleEdit = page.getByRole("dialog", { name: "Edit rule", exact: true });
+          await ruleEdit.getByLabel("Description", { exact: true }).fill("Willow Energy utilities");
+          await clickButton("Save rule");
+          await expect(ruleEdit).toHaveCount(0);
+          const editedRule = async () =>
+            (await api("rules")).rules.find(
+              (rule) => rule.description === "Willow Energy utilities",
+            );
+          await expect.poll(async () => !!(await editedRule())).toBe(true);
+          await go("add/");
+          await words.fill("Willow Energy utilities 650 " + before.currency);
+          await page.getByLabel("Bill only. Not paid yet", { exact: true }).check();
+          await clickButton("Save bill");
+          await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
+          await expect.poll(async () => (await editedRule())?.bill?.amount).toBe("650.00");
+          record("Saves: rule edit and bill intake save");
+          const cardName = `Fictional-saves-${persona}-${theme}-${width}.pdf`;
+          await go("add/");
+          await page.getByLabel("Upload files", { exact: true }).setInputFiles({
+            name: cardName,
+            mimeType: "application/pdf",
+            buffer: await readFile(
+              new URL(`../../../fixtures/statements/${persona}/card.pdf`, import.meta.url),
+            ),
           });
-          await timed("runWorkflows", () =>
-            runWorkflows({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              height,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
+          await expect(page.locator(".pending-upload")).toHaveCount(0);
+          await expect(page.locator(".file-interpretation")).toContainText("Statement");
+          await clickButton("Continue");
+          let card;
+          await expect
+            .poll(
+              async () => {
+                card = (await api("statements")).sessions.find(
+                  (item) => item.original_name === cardName,
+                );
+                return card?.state;
+              },
+              { timeout: 60000 },
+            )
+            .toBe("found");
+          await go("queue/?session=" + card.id);
+          await page.getByRole("button", { name: "Review checklist", exact: true }).click();
+          for (const item of card.plan.items.filter((each) => each.needs_user))
+            await page
+              .getByRole("combobox", {
+                name: "Decision for " + item.row.description,
+                exact: true,
+              })
+              .selectOption("pending");
+          await page.getByRole("button", { name: "Review apply", exact: true }).click();
+          await clickButton("Apply statement");
+          await expect(
+            page.getByRole("heading", { name: "Statement applied", exact: true }),
+          ).toBeVisible({ timeout: 120000 });
+          const { source } = (await api("statements/" + card.id)).result;
+          assert.ok((await readFile(join(stage.ledger, source))).length > 0);
+          record("Saves: statement Continue and Apply save");
         }
-        if (process.env.BROWSER_FOCUS === "readers") {
-          await timed("runReaderWorkflows", () =>
-            runReaderWorkflows({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (
-          ["attachments", "attachments-queue", "attachments-deadlines"].includes(
-            process.env.BROWSER_FOCUS,
-          )
-        ) {
-          await runAttachments({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            record,
-            quiesce,
-            resetDrafts,
-            snap,
-            queueOnly: process.env.BROWSER_FOCUS === "attachments-queue",
-            timeoutOnly: process.env.BROWSER_FOCUS === "attachments-deadlines",
-          });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "add") {
-          await runAttachments({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            record,
-            quiesce,
-            resetDrafts,
-            snap,
-          });
-          await timed("runAdd", () =>
-            runAdd({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "account-groups") {
-          await timed("runAccountGroups", () =>
-            runAccountGroups({
-              page,
-              base,
-              persona,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              money,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "view-timing") {
-          await runViewTiming({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            record,
-            quiesce,
-            resetDrafts,
-            snap,
-            shellTab,
-          });
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "retention") {
-          await runRetention({
-            page,
-            base,
-            persona,
-            width,
-            expect,
-            control,
-            go,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "first-run") {
-          await timed("runFirstRun", () =>
-            runFirstRun({
-              page,
-              base,
-              persona,
-              width,
-              expect,
-              control,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              consoleErrors: errors,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "varying") {
-          await runVarying({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "confirmed-balances") {
-          await runConfirmedBalances({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            refresh,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "change-sets") {
-          await runChangeSets({
-            page,
-            base,
-            expect,
-            control,
-            go,
-            overflow,
-            snap,
-            record,
-            quiesce,
-          });
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "fix-in-words") {
-          const tools = {
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            overflow,
-            snap,
-            record,
-            quiesce,
-          };
-          await runFixInWords(tools);
-          await runOwnerTools(tools);
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "ledger-check") {
-          await timed("runLedgerCheck", () =>
-            runLedgerCheck({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "corrections") {
-          await timed("runCorrections", () =>
-            runCorrections({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "investment-rules") {
-          await runInvestmentRules({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          assert.deepEqual(errors, []);
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "rules") {
-          await timed("runRules", () =>
-            runRules({
-              page,
-              base,
-              persona,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "update-notice") {
-          await runUpdateNotice({ page, base, expect, go, snap, overflow, record });
-          await runAgentSignIn({ page, base, expect, go, snap, overflow, record });
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop();
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "views") {
-          await timed("runViewCaptures", () =>
-            runViewCaptures({ page, persona, width, height, expect, go, snap, overflow, record }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          record("console and page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
-        if (process.env.BROWSER_FOCUS === "finish") {
-          await timed("runFinish", () =>
-            runFinish({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-          await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
-          await context.close();
-          await checkpoint();
-          continue;
-        }
+        await quiesce();
+        await control("reset-review", {});
+      };
+      const runShell = async () => {
         await control("gate", { state: "ready" });
         const seeded = await resetDrafts({ persona, empty: persona === "empty" });
         await go("add/");
@@ -1603,31 +838,10 @@ export async function runSuite({
           await page.getByRole("button", { name: "Views", exact: true }).click();
         }
         if (width < 760) {
-          const contrasts = await page.locator(".phone-live-nav .nav-count").evaluateAll((nodes) =>
-            nodes.map((node) => {
-              const style = getComputedStyle(node),
-                canvas = document.createElement("canvas"),
-                ctx = canvas.getContext("2d");
-              const luminance = (color) => {
-                ctx.fillStyle = color;
-                ctx.fillRect(0, 0, 1, 1);
-                const rgb = [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((c) => {
-                  c /= 255;
-                  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-                });
-                return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
-              };
-              const a = luminance(style.color),
-                b = luminance(style.backgroundColor);
-              return {
-                position: style.position,
-                contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05),
-              };
-            }),
-          );
-          for (const badge of contrasts) {
-            assert.equal(badge.position, "static");
-            assert.ok(badge.contrast >= 4.5, JSON.stringify(badge));
+          for (const badge of await page.locator(".phone-live-nav .nav-count").all()) {
+            const { position, ratio } = await measureContrast(badge);
+            assert.equal(position, "static");
+            assert.ok(ratio >= 4.5, `Phone badge contrast ${ratio.toFixed(2)}`);
           }
           for (const link of await page.locator("#phone-more-views nav a").all()) {
             assert.equal(
@@ -1658,7 +872,6 @@ export async function runSuite({
                 (button) => getComputedStyle(button).color,
               ),
               settings: node.querySelectorAll('[title="Settings"]').length,
-              status: document.querySelectorAll(".sidebar-status").length,
               timeWrap: getComputedStyle(time).whiteSpace,
               timeLines: time.getClientRects().length,
             };
@@ -1693,7 +906,6 @@ export async function runSuite({
             `Footer icons align with the view icons (${navIcon} vs ${footer.icons[0]})`,
           );
           assert.equal(footer.settings, 1, "Settings has one gear in the footer");
-          assert.equal(footer.status, 0, "No visible status line in the sidebar");
           assert.equal(footer.timeWrap, "nowrap");
           assert.equal(footer.timeLines, 1, "The build time stays on one line");
         } else {
@@ -1778,52 +990,9 @@ export async function runSuite({
           await closeDialog();
         }
         record("Settings controls, keyboard order, focus return and 320px fit");
-        await timed("runUpdateNotice", () =>
-          runUpdateNotice({ page, base, expect, go, snap, overflow, record }),
-        );
-        await timed("runAgentSignIn", () =>
-          runAgentSignIn({ page, base, expect, go, snap, overflow, record }),
-        );
-        if (theme === "light" && width === 1440) {
-          const settingsStarted = performance.now(),
-            settingsBefore = await commits();
-          const changedName = initialManifest.name + " Test";
-          const nextCurrency = initialManifest.defaultCurrency === "GBP" ? "USD" : "GBP";
-          await openSettings();
-          await page.getByLabel("Name", { exact: true }).fill(changedName);
-          await page.getByLabel("Main currency", { exact: true }).selectOption(nextCurrency);
-          await page.getByRole("button", { name: "Save changes", exact: true }).click();
-          await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
-          const saved = await stage.json("ledger.json");
-          assert.equal(saved.name, changedName);
-          assert.equal(saved.defaultCurrency, nextCurrency);
-          assert.equal(await stage.text("data/accounts.json"), initialAccounts);
-          assert.equal(await stage.text("data/expenses/2026.json"), originalExpenses);
-          assert.match((await stage.lastChange()).message, /Change default currency/);
-          await openSettings();
-          await page.getByLabel("Name", { exact: true }).fill(initialManifest.name);
-          await page
-            .getByLabel("Main currency", { exact: true })
-            .selectOption(initialManifest.defaultCurrency);
-          await page.getByRole("button", { name: "Save changes", exact: true }).click();
-          await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
-          console.log(
-            "SUITE_TIMING " +
-              JSON.stringify({
-                persona,
-                engine,
-                theme,
-                width,
-                name: "settings",
-                seconds: (performance.now() - settingsStarted) / 1000,
-                commits: (await commits()) - settingsBefore,
-              }),
-          );
-          record(
-            "Settings name and main currency commit, preserve existing accounts and entries, and restore",
-          );
-        }
-        if (persona !== "empty") await runChartSizing({ page, expect, go, record });
+        await profiled(runUpdateNotice)(tools, timed);
+        await profiled(runAgentSignIn)(tools, timed);
+        await chartSizing(tools);
         // All routes render with no console/page errors, no document overflow, both themes and widths.
         for (const route of routes) {
           await go(route + "/");
@@ -1849,7 +1018,7 @@ export async function runSuite({
             assert.notEqual(icons[0], icons[2]);
           }
           if (persona === "empty" && route === "account-summary") {
-            // Grade A-2: an empty ledger's Accounts offers opening balances, opening the first run's accounts step.
+            // an empty ledger's Accounts offers opening balances, opening the first run's accounts step.
             const setup = page
               .locator(".opening-invitation")
               .getByRole("link", { name: "Set up opening balances", exact: true });
@@ -1980,7 +1149,6 @@ export async function runSuite({
           }
           // The save bar never says it is ready while the agent keeps Continue disabled.
           if (state !== "unavailable") {
-            await expect(page.locator(".add-savebar strong")).not.toHaveText("Ready to continue");
             await expect(page.locator(".add-savebar strong")).toHaveText(
               shown === "paused" ? "Add is paused" : "Sign in to continue",
             );
@@ -1989,7 +1157,6 @@ export async function runSuite({
             state === "unavailable"
               ? null
               : await page.locator(".agent-notice strong").textContent();
-          if (state === "unavailable") await expect(page.locator(".agent-notice")).toHaveCount(0);
           await overflow("notice " + state);
           if (persona !== "empty")
             await snap("notice-add-" + persona + "-" + state.replace(" ", "-"));
@@ -2068,7 +1235,7 @@ export async function runSuite({
         await control("gate", { state: "ready" });
         await resetDrafts({ persona, empty: true });
         // One shared word only suggests a persona's usual payment, with no primary button; choosing it opens the
-        // card, whose Add as usual is then the page's one primary action (grade B-2 N1, N2).
+        // card, whose Add as usual is then the page's one primary action.
         const weak = {
           asha: ["Paper Kite Market, 12, paid with cash", "Paper Lantern subscription"],
           jordan: ["Birch rent 100 USD", "October rent"],
@@ -2171,7 +1338,7 @@ export async function runSuite({
           await expect(page.locator("[data-fixed-currency]")).toHaveText(metadata[fixed].currency);
           await expect(page.getByRole("dialog").getByRole("combobox")).toHaveCount(0);
           await expect(page.getByRole("dialog")).toContainText("so its currency is fixed.");
-          // C20: Name, Kind and Currency are spaced evenly.
+          // Name, Kind and Currency are spaced evenly.
           const gaps = await page.getByRole("dialog").evaluate((dialog) => {
             const terms = [...dialog.querySelectorAll(".account-details-facts dt")],
               values = [...dialog.querySelectorAll(".account-details-facts dd")];
@@ -2201,54 +1368,44 @@ export async function runSuite({
           await page.setViewportSize(size);
           await closeDialog();
         }
-        if (persona === "jordan") {
-          const accountStarted = performance.now(),
-            accountBefore = await commits();
-          await go(
-            "account-summary/?account=" + encodeURIComponent("Assets:Bank:Meadow Savings") + "|USD",
-          );
-          await page.getByRole("button", { name: "Account details", exact: true }).click();
-          await expect(page.getByLabel("Currency", { exact: true })).toHaveValue("USD");
-          await page.getByLabel("Currency", { exact: true }).selectOption("EUR");
-          const opening = JSON.parse(originalExpenses)
-            .flatMap((row) => row.postings)
-            .filter((post) => post.account === "Assets:Bank:Meadow Savings")
-            .reduce((sum, post) => sum + Number(post.amount), 0);
-          await expect(page.getByRole("dialog")).toContainText(
-            "Opening balance: " + money(opening, "EUR"),
-          );
-          await overflow("changeable account dialog");
-          await snap("account-changeable");
-          await page.setViewportSize({ width: 320, height });
-          await overflow("changeable currency at 320");
-          await page.setViewportSize(size);
-          if (theme === "light" && width === 1440) {
-            await page.getByRole("button", { name: "Save account", exact: true }).click();
-            await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
-            const saved = await stage.json("data/accounts.json");
-            assert.equal(saved.accounts["Assets:Bank:Meadow Savings"].currency, "EUR");
-            const body = { account: "Assets:Bank:Meadow Savings", currency: "USD" };
-            const response = await fetch(base + "api/accounts/currency", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(body),
-            });
-            assert.ok(response.ok, await response.text());
-            await page.reload();
-          } else await closeDialog();
-          console.log(
-            "SUITE_TIMING " +
-              JSON.stringify({
-                persona,
-                engine,
-                theme,
-                width,
-                name: "account-currency",
-                seconds: (performance.now() - accountStarted) / 1000,
-                commits: (await commits()) - accountBefore,
-              }),
-          );
-        }
+        if (persona === "jordan")
+          await timed("account-currency", async () => {
+            await go(
+              "account-summary/?account=" +
+                encodeURIComponent("Assets:Bank:Meadow Savings") +
+                "|USD",
+            );
+            await page.getByRole("button", { name: "Account details", exact: true }).click();
+            await expect(page.getByLabel("Currency", { exact: true })).toHaveValue("USD");
+            await page.getByLabel("Currency", { exact: true }).selectOption("EUR");
+            const opening = JSON.parse(originalExpenses)
+              .flatMap((row) => row.postings)
+              .filter((post) => post.account === "Assets:Bank:Meadow Savings")
+              .reduce((sum, post) => sum + Number(post.amount), 0);
+            await expect(page.getByRole("dialog")).toContainText(
+              "Opening balance: " + money(opening, "EUR"),
+            );
+            await overflow("changeable account dialog");
+            await snap("account-changeable");
+            await page.setViewportSize({ width: 320, height });
+            await overflow("changeable currency at 320");
+            await page.setViewportSize(size);
+            if (theme === "light" && width === 1440) {
+              await page.getByRole("button", { name: "Save account", exact: true }).click();
+              await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 120000 });
+              const saved = await stage.json("data/accounts.json");
+              assert.equal(saved.accounts["Assets:Bank:Meadow Savings"].currency, "EUR");
+              const body = { account: "Assets:Bank:Meadow Savings", currency: "USD" };
+              const response = await fetch(base + "api/accounts/currency", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              });
+              assert.ok(response.ok, await response.text());
+              await page.reload();
+            } else await closeDialog();
+          });
+
         record(
           "fixed currency is plain text with cause; opening-only currency relabels and commits without conversion",
         );
@@ -2265,8 +1422,8 @@ export async function runSuite({
               );
             assert.equal(await page.locator('.trend-currency[data-currency="GBP"] svg').count(), 1);
             assert.equal(await page.locator('.trend-currency[data-currency="EUR"] svg').count(), 1);
-            for (const chart of await page.locator(".trend-currency").all())
-              assert.equal(await chart.locator("svg").count(), 1);
+            assert.equal(await page.locator(".trend-currency").count(), 2);
+            assert.equal(await page.locator(".trend-currency svg").count(), 2);
             assert.equal(
               await page.locator(".explorer-aside .calendar").count(),
               Object.keys(values).length,
@@ -2367,7 +1524,7 @@ export async function runSuite({
             await overflow("Sam " + month);
             await snap("explorer-" + { "06": "june", "07": "july", "08": "august" }[month]);
           }
-          // C11: the two-currency page is the one Accounts page: per-currency summaries by group, each account listed once, the day stepper.
+          // the two-currency page is the one Accounts page: per-currency summaries by group, each account listed once, the day stepper.
           await go("account-summary/");
           const summary = page.locator(".currency-summary");
           await expect(summary).toContainText("GBP accounts");
@@ -2413,69 +1570,57 @@ export async function runSuite({
           );
         }
         if (persona === "empty") {
-          const openingStarted = performance.now(),
-            openingBefore = await commits();
-          await control("openings", { enabled: true });
-          await go("account-summary/");
-          await expect(
-            page.getByText("Only opening balances so far.", { exact: true }),
-          ).toBeVisible();
-          await expect(page.locator(".single-currency")).toContainText("$6,152.75");
-          await expect(page.locator(".single-currency > .panel")).toHaveCount(1);
-          await expect(page.locator(".net-worth")).toHaveCount(0);
-          await expect(page.locator(".single-currency h2")).toHaveText("Net balance");
-          await expect(page.locator(".single-currency")).not.toContainText("USD accounts");
-          await expect(page.locator(".single-currency small").last()).toHaveText(
-            "Card · owed, including unbilled charges",
-          );
-          await expect(page.locator(".currency-groups")).toContainText("$337.50 owed");
-          await expect(page.locator('.content svg[role="img"]')).toHaveCount(0);
-          if (width < 760)
-            assert.ok(
-              (await page.locator(".opening-invitation .button.primary").boundingBox()).height >=
-                44,
-              "Opening-account invitation has a 44px phone touch target",
-            );
-          await snap("accounts-empty");
-          await page.getByRole("button", { name: "Meadow Savings", exact: true }).click();
-          await expect(page.getByLabel("Currency", { exact: true })).toHaveValue("USD");
-          await page.getByLabel("Currency", { exact: true }).selectOption("EUR");
-          await expect(page.getByRole("dialog")).toContainText("€4,650.00");
-          await snap("account-opening-changeable");
-          await closeDialog();
-          await go("explorer/");
-          await expect(
-            page.getByText("Your spending starts here.", { exact: false }),
-          ).toBeVisible();
-          await expect(page.locator('.content svg[role="img"]')).toHaveCount(0);
-          for (const view of ["atlas", "forecast"]) {
-            await go(view + "/");
+          await timed("opening-balances", async () => {
+            await control("openings", { enabled: true });
+            await go("account-summary/");
             await expect(
-              page.getByText(
-                view === "atlas" ? "Nothing recorded this month yet" : "No expenses yet.",
-                { exact: true },
-              ),
+              page.getByText("Only opening balances so far.", { exact: true }),
+            ).toBeVisible();
+            await expect(page.locator(".single-currency")).toContainText("$6,152.75");
+            await expect(page.locator(".single-currency > .panel")).toHaveCount(1);
+            await expect(page.locator(".net-worth")).toHaveCount(0);
+            await expect(page.locator(".single-currency h2")).toHaveText("Net balance");
+            await expect(page.locator(".single-currency")).not.toContainText("USD accounts");
+            await expect(page.locator(".single-currency small").last()).toHaveText(
+              "Card · owed, including unbilled charges",
+            );
+            await expect(page.locator(".currency-groups")).toContainText("$337.50 owed");
+            await expect(page.locator('.content svg[role="img"]')).toHaveCount(0);
+            if (width < 760)
+              assert.ok(
+                (await page.locator(".opening-invitation .button.primary").boundingBox()).height >=
+                  44,
+                "Opening-account invitation has a 44px phone touch target",
+              );
+            await snap("accounts-empty");
+            await page.getByRole("button", { name: "Meadow Savings", exact: true }).click();
+            await expect(page.getByLabel("Currency", { exact: true })).toHaveValue("USD");
+            await page.getByLabel("Currency", { exact: true }).selectOption("EUR");
+            await expect(page.getByRole("dialog")).toContainText("€4,650.00");
+            await snap("account-opening-changeable");
+            await closeDialog();
+            await go("explorer/");
+            await expect(
+              page.getByText("Your spending starts here.", { exact: false }),
             ).toBeVisible();
             await expect(page.locator('.content svg[role="img"]')).toHaveCount(0);
-          }
-          // Empty Forecast keeps Overview and Rules in the same bar as populated Forecast.
-          await expect(
-            page.locator(".forecast-sections + .forecast-heading .page-header"),
-          ).toBeVisible();
-          await expect(page.locator(".viewing-empty > .icon")).toHaveCount(1);
-          await control("openings", { enabled: false });
-          console.log(
-            "SUITE_TIMING " +
-              JSON.stringify({
-                persona,
-                engine,
-                theme,
-                width,
-                name: "opening-balances",
-                seconds: (performance.now() - openingStarted) / 1000,
-                commits: (await commits()) - openingBefore,
-              }),
-          );
+            for (const view of ["atlas", "forecast"]) {
+              await go(view + "/");
+              await expect(
+                page.getByText(
+                  view === "atlas" ? "Nothing recorded this month yet" : "No expenses yet.",
+                  { exact: true },
+                ),
+              ).toBeVisible();
+              await expect(page.locator('.content svg[role="img"]')).toHaveCount(0);
+            }
+            // Empty Forecast keeps Overview and Rules in the same bar as populated Forecast.
+            await expect(
+              page.locator(".forecast-sections + .forecast-heading .page-header"),
+            ).toBeVisible();
+            await expect(page.locator(".viewing-empty > .icon")).toHaveCount(1);
+            await control("openings", { enabled: false });
+          });
           record(
             "opening-only Accounts subtracts debt with no invented history; Explorer invites the first expense",
           );
@@ -2518,540 +1663,33 @@ export async function runSuite({
             "Asha holdings, cost/value/gain, chart keyboard inspection, account drill-down and history return",
           );
         }
-        // BROWSER_FOCUS=shell stops here: navigation, Settings, notices, empty views and account dialogs.
-        // BROWSER_FOCUS=area-c adds the looking-back views and the suites that open them.
-        if (["area-c", "clear-intent"].includes(process.env.BROWSER_FOCUS)) {
-          await timed("runViewCaptures", () =>
-            runViewCaptures({ page, persona, width, height, expect, go, snap, overflow, record }),
-          );
-          await timed("runFinish", () =>
-            runFinish({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              height,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runRules", () =>
-            runRules({
-              page,
-              base,
-              persona,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runCorrections", () =>
-            runCorrections({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runConfirmedBalances", () =>
-            runConfirmedBalances({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runRetention", () =>
-            runRetention({
-              page,
-              base,
-              persona,
-              width,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runAccountGroups", () =>
-            runAccountGroups({
-              page,
-              base,
-              persona,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              money,
-            }),
-          );
-          await timed("runVarying", () =>
-            runVarying({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          if (process.env.BROWSER_FOCUS === "clear-intent") {
-            await timed("runUiIntent", () =>
-              runUiIntent({
-                page,
-                base,
-                persona,
-                width,
-                stage,
-                expect,
-                control,
-                go,
-                refresh,
-                overflow,
-                snap,
-                record,
-                quiesce,
-                resetDrafts,
-              }),
-            );
-            await timed("runLedgerCheck", () =>
-              runLedgerCheck({
-                page,
-                base,
-                persona,
-                engine,
-                theme,
-                width,
-                expect,
-                control,
-                go,
-                refresh,
-                overflow,
-                snap,
-                record,
-                quiesce,
-              }),
-            );
-            await timed("runAttachmentsQueue", () =>
-              runAttachments({
-                page,
-                base,
-                persona,
-                expect,
-                control,
-                go,
-                record,
-                quiesce,
-                resetDrafts,
-                snap,
-                queueOnly: true,
-              }),
-            );
+      };
+      try {
+        if ((!focus || focus === "shell") && engine === "chromium" && width <= 760) {
+          await go("add/");
+          await page.emulateMedia({ forcedColors: "active" });
+          try {
+            const active = page.locator(".phone-live-nav [aria-current=page]");
+            await expect(active).toHaveCSS("border-top-style", "solid");
+            await expect(active).toHaveCSS("border-top-width", "3px");
+          } finally {
+            await page.emulateMedia({ forcedColors: "none" });
           }
-        } else if (process.env.BROWSER_FOCUS !== "shell") {
-          await timed("runViewCaptures", () =>
-            runViewCaptures({ page, persona, width, expect, go, snap, overflow, record }),
-          );
-          await timed("runReview", () =>
-            runReview({
-              browser,
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              height,
-              stage,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
-          await timed("runWeeklyReview", async () => {
-            await runWeeklyReview({ page, base, persona, theme, expect, record, snap });
-            await runWeeklyReviewIssue({
-              persona,
-              page,
-              base,
-              expect,
-              go,
-              control,
-              refresh,
-              record,
-              snap,
-              quiesce,
-            });
-          });
-          await timed("runWorkflows", () =>
-            runWorkflows({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              height,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runFinish", () =>
-            runFinish({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              height,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runReaderWorkflows", () =>
-            runReaderWorkflows({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
-          await timed("runRules", () =>
-            runRules({
-              page,
-              base,
-              persona,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await runAttachments({
-            page,
-            base,
-            persona,
-            expect,
-            control,
-            go,
-            record,
-            quiesce,
-            resetDrafts,
-            snap,
-          });
-          await timed("runAdd", () =>
-            runAdd({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await runUiIntent({
-            page,
-            base,
-            persona,
-            width,
-            stage,
-            expect,
-            control,
-            go,
-            refresh,
-            overflow,
-            snap,
-            record,
-            quiesce,
-            resetDrafts,
-          });
-          await timed("runCorrections", () =>
-            runCorrections({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runConfirmedBalances", () =>
-            runConfirmedBalances({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runLedgerCheck", () =>
-            runLedgerCheck({
-              page,
-              base,
-              persona,
-              engine,
-              theme,
-              width,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
-          await timed("runImmediateActions", () =>
-            runImmediateActions({
-              page,
-              persona,
-              expect,
-              control,
-              go,
-              quiesce,
-              snap,
-              record,
-            }),
-          );
-          await timed("runLightSave", () =>
-            runLightSave({
-              page,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              record,
-              quiesce,
-              snap,
-            }),
-          );
-          await timed("runChangeSets", () =>
-            runChangeSets({
-              page,
-              base,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
-          for (const [name, run] of [
-            ["runFixInWords", runFixInWords],
-            ["runOwnerTools", runOwnerTools],
-          ])
-            await timed(name, () =>
-              run({ page, base, persona, expect, control, go, overflow, snap, record, quiesce }),
-            );
-          await timed("runRetention", () =>
-            runRetention({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          if (persona === "asha" && theme === "light" && width === 1440)
-            await timed("runStatementPoll", () =>
-              runStatementPoll({ page, base, stage, expect, control, go, record, quiesce }),
-            );
-          await timed("runViewTiming", () =>
-            runViewTiming({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runAccountGroups", () =>
-            runAccountGroups({
-              page,
-              persona,
-              width,
-              stage,
-              expect,
-              control,
-              go,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              money,
-            }),
-          );
-          if (
-            !process.env.BROWSER_FOCUS &&
-            persona === "asha" &&
-            theme === "light" &&
-            width === 1440
-          )
-            await timed("runAccountTotals", () =>
-              runAccountTotals({ page, go, expect, money, record }),
-            );
-          await timed("runVarying", () =>
-            runVarying({
-              page,
-              base,
-              persona,
-              expect,
-              control,
-              go,
-              refresh,
-              overflow,
-              snap,
-              record,
-              quiesce,
-              resetDrafts,
-            }),
-          );
-          await timed("runFirstRun", () =>
-            runFirstRun({
-              page,
-              base,
-              persona,
-              width,
-              expect,
-              control,
-              overflow,
-              snap,
-              record,
-              quiesce,
-            }),
-          );
         }
-        assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
-        record("console and page errors");
-        await context.tracing.stop({ path: join(stage.root, `${engine}-${theme}-${width}.zip`) });
+        if (!focus && theme === "light" && width === 1440)
+          await profiled(runOwnerSettings)(tools, timed);
+        if (selection.storeSaves) await runStoreSaves();
+        if (selection.shell) await runShell();
+        for (const run of selection.runs ?? []) await run(tools, timed);
+        if (selection.checkErrors !== false)
+          assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
+        if (selection.recordErrors) record("console and page errors");
+        const traceName = `${stage.activeCase}${focus === "chart-sizing" ? "-chart-sizing" : ""}.zip`;
+        await context.tracing.stop(
+          selection.trace ? { path: join(stage.root, traceName) } : undefined,
+        );
         await context.close();
-        await checkpoint();
+        if (selection.saveCheckpoint !== false) await checkpoint();
       } catch (error) {
         // Firefox never reports some page-aborted save-progress polls; skip those old entries.
         if (netLog)

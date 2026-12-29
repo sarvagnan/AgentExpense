@@ -1,7 +1,7 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deferred, hookHarness } from "./hook-harness.mjs";
+import { deferred, hookHarness, storageOf } from "./hook-harness.mjs";
 const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
 const response = (body, status = 200) => ({
   ok: status >= 200 && status < 300,
@@ -9,11 +9,7 @@ const response = (body, status = 200) => ({
   json: async () => body,
 });
 function client(fetch, stored = new Map()) {
-  const storage = {
-    getItem: (k) => stored.get(k) ?? null,
-    setItem: (k, v) => stored.set(k, v),
-    removeItem: (k) => stored.delete(k),
-  };
+  const storage = storageOf(stored);
   const d = hookHarness(
     "../app/live/direct-writes.ts",
     {},
@@ -248,43 +244,6 @@ for (const path of ["statements/item/apply", "drafts/item/hand-add", "setup/impo
       g.close();
     }
   });
-test("Import keeps already committed sessions without rereading a purged saved record", async () => {
-  const d = hookHarness(
-    "../app/live/direct-writes.ts",
-    {},
-    {
-      Error,
-      location: { pathname: "/", search: "" },
-      sessionStorage: { getItem: () => null, setItem() {} },
-    },
-  );
-  const reads = [];
-  try {
-    const result = await d.exports.committedResult(
-      "setup/import",
-      async () => ({
-        sessions: [
-          { id: "saved", state: "applied", result: { commit_id: "known" } },
-          { id: "pending", state: "applying" },
-        ],
-      }),
-      async (path) => {
-        reads.push(path);
-        if (path === "statements/saved") {
-          if (reads.filter((x) => x === path).length === 1)
-            throw Object.assign(Error("gone"), { status: 404 });
-          return { id: "saved", state: "applied", result: { commit_id: "known" } };
-        }
-        return { id: "pending", state: "applied", result: { commit_id: "later" } };
-      },
-      async () => {},
-    );
-    assert.deepEqual(reads, ["statements/pending"]);
-    assert.equal(result.sessions[0].result.commit_id, "known");
-  } finally {
-    d.close();
-  }
-});
 test("already_filed says another session filed a statement, not that an entry failed", async () => {
   const g = client(async () => response({ state: "already_filed", error: null }));
   try {

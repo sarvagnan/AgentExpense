@@ -26,7 +26,10 @@ def cli_models(settings, work):
     from agent_check import invoke, home_problems as codex_problems
     from adapters.cli import (
         CLI,
-        CLAUDE_SETTINGS,
+        CLAUDE_START_FLAGS,
+        CLAUDE_NO_TOOLS,
+        CLAUDE_POLICY_FLAGS,
+        PI_START_FLAGS,
         home_problems,
         require_unmanaged_claude,
     )
@@ -69,24 +72,10 @@ def cli_models(settings, work):
         return
     if kind == "claude":
         args = [
-            "-p",
-            "--restricted",
-            "--setting-sources",
-            "",
-            "--settings",
-            json.dumps(CLAUDE_SETTINGS),
-            "--strict-mcp-config",
-            "--mcp-config",
+            *CLAUDE_START_FLAGS,
             '{"mcpServers":{}}',
-            "--tools",
-            "",
-            "--disable-slash-commands",
-            "--no-session-persistence",
-            "--no-chrome",
-            "--permission-mode",
-            "dontAsk",
-            "--permission-prompts",
-            "none",
+            *CLAUDE_NO_TOOLS,
+            *CLAUDE_POLICY_FLAGS,
             "--input-format",
             "stream-json",
             "--output-format",
@@ -99,20 +88,7 @@ def cli_models(settings, work):
             request=dict(subtype="initialize"),
         )
     else:
-        args = [
-            "--mode",
-            "rpc",
-            "--no-session",
-            "--no-builtin-tools",
-            "--no-extensions",
-            "--no-mcp",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-context-files",
-            "--no-approve",
-            "--offline",
-        ]
+        args = PI_START_FLAGS
         request = dict(type="get_available_models", id="catalog")
     raw = invoke(
         [program, *args],

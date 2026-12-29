@@ -1,15 +1,11 @@
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
+import { createTestServer } from "./test-isolation.mjs";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createTestServer } from "./test-isolation.mjs";
+import assert from "node:assert/strict";
 
 test("shared agent notices show selected login, identity, API setup and isolation opt-in", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const { AgentNotice, agentBlocked, agentIdentity, agentProgram } = await server.ssrLoadModule(
       "/app/live/agent-status.tsx",

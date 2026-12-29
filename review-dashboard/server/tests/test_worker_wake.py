@@ -4,7 +4,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import secrets
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
 from support import Fixture, ready
@@ -14,6 +15,9 @@ import worker as worker_module
 from worker import Worker
 from statements import Statements
 from app import create_app
+import agent
+from store import entries, load
+from review import snapshot
 
 
 class WorkerWakeTests(Fixture):
@@ -98,25 +102,26 @@ class WorkerWakeTests(Fixture):
                     ).isoformat()
                     drafts.put(draft)
                 fired = []
-                case = self
 
-                class Event:
-                    def set(self):
-                        pass
+                def wait(
+                    delay,
+                    drafts=drafts,
+                    identity=identity,
+                    worker=worker,
+                    expected=expected,
+                    fired=fired,
+                    wall=wall,
+                    monotonic=monotonic,
+                ):
+                    if drafts.get(identity)["state"] == "added":
+                        worker.stop_event.set()
+                        return
+                    self.assertEqual(delay, expected)
+                    fired.append(delay)
+                    wall[0] += timedelta(seconds=delay)
+                    monotonic[0] += delay
 
-                    def clear(self):
-                        pass
-
-                    def wait(self, delay):
-                        if drafts.get(identity)["state"] == "added":
-                            worker.stop_event.set()
-                            return
-                        case.assertEqual(delay, expected)
-                        fired.append(delay)
-                        wall[0] += timedelta(seconds=delay)
-                        monotonic[0] += delay
-
-                worker.wake = Event()
+                worker.wake = Mock(wait=wait)
                 worker.loop()
                 self.assertEqual(fired, [expected])
                 self.assertEqual(drafts.get(identity)["state"], "added")
@@ -224,18 +229,11 @@ class WorkerWakeTests(Fixture):
                     )
                 delays = []
 
-                class Event:
-                    def set(self):
-                        pass
+                def wait(delay, delays=delays, worker=worker):
+                    delays.append(delay)
+                    worker.stop_event.set()
 
-                    def clear(self):
-                        pass
-
-                    def wait(self, delay):
-                        delays.append(delay)
-                        worker.stop_event.set()
-
-                worker.wake = Event()
+                worker.wake = Mock(wait=wait)
                 with patch("statements.datetime", Clock):
                     worker.loop()
                 self.assertEqual(delays, [expected])
@@ -276,9 +274,6 @@ class AgentLaneTests(Fixture):
     """Human operations and ready commits never wait for an agent's model run."""
 
     def entry(self, description, status="confirmed"):
-        import agent
-        from store import entries
-
         drafts = Drafts(self.ledger)
         draft = drafts.create(description)
         draft.update(saved_at=agent.now(), state="working")
@@ -294,10 +289,6 @@ class AgentLaneTests(Fixture):
         return pool.submit(call, *args, **kwargs).result(timeout=30)
 
     def test_human_actions_answer_and_commit_while_an_agent_runs(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from review import snapshot
-        from store import entries, load
-
         corrected, deleted = self.entry("Willow lunch"), self.entry("Alder tea")
         reviewed = self.entry("Maple soup", status="pending")
         self.set_answers(ready(new=False))
@@ -443,9 +434,6 @@ class AgentLaneTests(Fixture):
         self.assertIn("Agent lane item failed", "\n".join(logs.output))
 
     def test_a_result_made_stale_during_its_run_is_held_with_its_reason(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from store import entries, load
-
         answer = ready(new=False)
         answer["new-accounts"] = ["Assets:Bank:Rowan"]
         answer["entry"]["postings"][1]["account"] = "Assets:Bank:Rowan"

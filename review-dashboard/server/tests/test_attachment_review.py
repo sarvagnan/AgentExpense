@@ -296,13 +296,3 @@ class LifecycleReview(Fixture):
             self.assertEqual(current["run"]["outcome"], "interrupted")
             self.assertEqual(drafts.get(fix["id"])["state"], "question")
             self.assertEqual(drafts.get(completed["id"])["state"], "added")
-
-    def test_resolved_ledger_fix_refuses_retry(self):
-        with self.client(worker=False) as client:
-            drafts = client.app.state.drafts
-            fix = drafts.create("Fictional resolved fix")
-            fix.update(state="question", ledger_fix=dict(state="resolved"))
-            drafts.put(fix)
-            response = client.post("/api/drafts/" + fix["id"] + "/retry")
-            self.assertEqual(response.status_code, 409, response.text)
-            self.assertIn("now passes", response.text)

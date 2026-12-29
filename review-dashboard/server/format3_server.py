@@ -13,7 +13,7 @@ import time
 
 from format3_store import pinned_export
 from ledger_lock import ledger_lock
-from ledger_writer import receipt_result, retain, store as write_store
+from ledger_writer import LedgerWriter, receipt_result, retain, store as write_store
 
 
 def initialize(root, drafts, *, retention=None, statements=None, retain_handle=False):
@@ -38,6 +38,10 @@ def initialize(root, drafts, *, retention=None, statements=None, retain_handle=F
 def read_settings(settings):
     with pinned_export(settings.ledger) as generation:
         yield replace(settings, ledger=generation)
+
+
+def writer(settings):
+    return LedgerWriter(settings.ledger, post_commit=(after_commit(settings),))
 
 
 def after_commit(settings):

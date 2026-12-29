@@ -1,7 +1,7 @@
 """Checked entry replacements shared by corrections and duplicate merges."""
 
+from bisect import bisect_right
 from copy import deepcopy
-from decimal import Decimal
 from pathlib import Path
 
 from transactions import ProposalError
@@ -111,13 +111,12 @@ def replace_entry(
     path = root / "data/expenses" / f"{after['date'][:4]}.json"
     rows = documents[path] = list(documents.get(path, []))
     # Preserve same-day order for statement assertions.
-    index = next(
-        (i for i, e in enumerate(rows) if e["date"] > after["date"]), len(rows)
-    )
     if before["date"] == after["date"]:
         index = sum(
             e["id"] not in {before["id"], (remove or {}).get("id")} for e in old_prefix
         )
+    else:
+        index = bisect_right(rows, after["date"], key=lambda e: e["date"])
     rows.insert(index, after)
     enforce_order(before, after, documents, root, locks)
     return after
@@ -219,37 +218,11 @@ def move_evidence(documents, root, before, after, used=None):
 
 
 def correction_rules(documents, root, before, after):
-    from recurring import (
-        same_payment,
-        advance,
-        period_for,
-        simple_payment,
-        main_postings,
-        recompute_estimate,
-    )
-
-    rules = documents[root / "data/forecast.json"]
-    accounts = documents[root / "data/accounts.json"]["accounts"]
     link = before.get("rule")
     if not link:
         return dict(status="none", description=None, next_due=None)
+    rules = documents[root / "data/forecast.json"]
     rule = next(r for r in rules if r["id"] == link["id"])
-
-    # Match the complete payment, including costs and every allocation leg.
-    def signature(entry):
-        return sorted(
-            (
-                p["account"],
-                p["commodity"],
-                Decimal(p["amount"]),
-                (p["cost"]["commodity"], Decimal(p["cost"]["amount"]), p["cost"]["per"])
-                if p.get("cost")
-                else ("", Decimal(0), ""),
-            )
-            for p in entry["postings"]
-        )
-
-    varying = rule.get("amount") == "varies"
     from rules_commands import correction
     from rules_service import released_due
 
@@ -260,87 +233,4 @@ def correction_rules(documents, root, before, after):
         if e["rule"] and links.get(e["id"], (None,))[0] == e["rule"]
     }
     due = released_due(before, rule, links)
-    planned = correction(root, documents, before, after, lines, chosen, due)
-    if planned is not None:
-        return planned
-    fixed_occurrence = set(chosen)
-    if varying:
-        fixed_occurrence |= {
-            r.get("entry_id")
-            for r in lines
-            if r["kind"] == "rule" and r["rule_action"] == "bill-paid"
-        }
-    # A correction that keeps the payment preserves an explicit one-off match.
-    unchanged = (
-        before["date"] == after["date"] or before["id"] in chosen
-    ) and signature(before) == signature(after)
-    kept = (
-        unchanged
-        or same_payment(after, rule, accounts)
-        and (
-            simple_payment(after, accounts)
-            and main_postings(after, accounts)[0]["commodity"]
-            == main_postings(rule, accounts)[0]["commodity"]
-            if varying
-            else signature(after) == signature(rule)
-        )
-    )
-    if kept:
-        after["rule"] = dict(
-            id=rule["id"],
-            occurrence=link["occurrence"]
-            if before["date"] == after["date"] or before["id"] in fixed_occurrence
-            else period_for(rule, after["date"]),
-        )
-    else:
-        after["rule"] = None
-    actual = [
-        e
-        for e in entries(documents)
-        if (e["rule"] or {}).get("id") == rule["id"] and e["id"] != after["id"]
-    ]
-
-    def paid_through(entry):
-        return (
-            entry["rule"]["occurrence"]
-            if entry["id"] in fixed_occurrence
-            else max(entry["date"], entry["rule"]["occurrence"])
-        )
-
-    def order(entry):
-        ordered = varying or entry["id"] in chosen
-        return (paid_through(entry) if ordered else entry["date"], entry["id"])
-
-    latest_before = max([before, *actual], key=order)
-    # An older correction never shifts the current schedule, nor does one that keeps the
-    # payment's date and link: the schedule may hold a day the owner chose for this payment.
-    unmoved = kept and (before["date"] == after["date"] or before["id"] in chosen)
-    if not kept and due:
-        rule["date"] = rule["schedule"]["from"] = due
-    elif latest_before["id"] == before["id"] and not unmoved:
-        if kept:
-            actual.append(after)
-        if actual:
-            latest = max(actual, key=order)
-            start = deepcopy(rule)
-            start["date"] = start["schedule"]["from"] = latest["rule"]["occurrence"]
-            rules[rules.index(rule)] = rule = advance(start, paid_through(latest))
-    if varying:
-        from rules_service import ignored_entries
-
-        ignored = ignored_entries(lines)
-        recompute_estimate(
-            rule,
-            [
-                e
-                for e in entries(documents)
-                if e["id"] != after["id"] and e["id"] not in ignored
-            ]
-            + [after],
-            accounts,
-        )
-    return dict(
-        status="kept" if kept else "dropped",
-        description=rule["description"],
-        next_due=rule["date"],
-    )
+    return correction(root, documents, before, after, lines, chosen, due)

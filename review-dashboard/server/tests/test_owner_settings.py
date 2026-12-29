@@ -1,11 +1,20 @@
-"""Exercise settings through the authenticated routes in both ledger formats."""
+"""Exercise settings through the authenticated routes."""
 
 from copy import deepcopy
 from dataclasses import replace
 import secrets
 from unittest.mock import patch
-from support import Fixture, dump, load
-from store import entries
+from support import ready, Fixture, load
+from store import dump, read_json, entries
+import base64
+import json
+import os
+from adapters.base import AdapterError
+from adapters.failures import event_failure
+from agent_pause import AgentPause
+from datetime import datetime, timedelta, timezone
+from settings import parse_profile, selected_profiles, Settings
+from test_rules import payment_rule, as_entry
 
 
 class OwnerTests(Fixture):
@@ -391,8 +400,6 @@ class OwnerTests(Fixture):
             self.assertEqual(self.view_settings(c)["latest"]["USD"]["amount"], "81.25")
 
     def test_read_sample_and_reset(self):
-        import base64
-
         with self.client() as c:
             self.save_setting(c, "create", kind="bank", label="Willow", currency="INR")
             body = dict(
@@ -423,9 +430,6 @@ class OwnerTests(Fixture):
             )
 
     def test_profile_checks_exclude_unisolated_review_and_keep_previous_choice(self):
-        from unittest.mock import patch
-        from settings import parse_profile, selected_profiles
-
         choices = tuple(
             tuple(parse_profile(p).items())
             for p in (
@@ -470,10 +474,6 @@ class OwnerTests(Fixture):
                 self.assertEqual(selected_profiles(self.ledger, choices), [0, 1])
 
     def test_fallback_status_identifies_the_same_connection_as_settings(self):
-        from unittest.mock import patch
-        from adapters.base import AdapterError
-        from settings import parse_profile
-
         profiles = tuple(
             tuple(
                 parse_profile(
@@ -515,13 +515,6 @@ class OwnerTests(Fixture):
             self.assertNotIn(".invalid", response.text)
 
     def test_fallback_order_approval_shared_limits_and_restart(self):
-        from unittest.mock import patch
-        from datetime import datetime, timedelta, timezone
-        from settings import parse_profile
-        from agent_pause import AgentPause
-        from adapters.base import AdapterError
-        from adapters.failures import event_failure
-
         profiles = tuple(
             tuple(parse_profile(p).items())
             for p in [
@@ -597,8 +590,6 @@ class OwnerTests(Fixture):
             self.assertEqual(reboot.select().model, self.settings.model)
 
     def test_approved_profiles_and_access(self):
-        from settings import parse_profile, selected_profiles
-
         choices = tuple(
             tuple(parse_profile(dict(model=model)).items())
             for model in ("first", "second")
@@ -626,10 +617,6 @@ class OwnerTests(Fixture):
             )
 
     def test_save_applies_both_roles_without_interrupting_the_active_add(self):
-        from unittest.mock import patch
-        from settings import parse_profile
-        from support import ready
-
         profiles = tuple(
             tuple(parse_profile(dict(model=m)).items())
             for m in (self.settings.model, "new-reviewer", "new-adder")
@@ -703,10 +690,6 @@ class OwnerTests(Fixture):
             self.assertEqual(worker.pause.select().model, "new-adder")
 
     def test_next_start_uses_only_installed_choices(self):
-        import json, os
-        from unittest.mock import patch
-        from settings import Settings
-
         config = self.base / "local.json"
         config.write_text(
             json.dumps(
@@ -752,10 +735,6 @@ class OwnerTests(Fixture):
             self.assertEqual(Settings.from_env().model, "basic")
 
     def test_backfill_only_selected(self):
-        from test_rules import payment_rule, as_entry
-        from store import dump, read_json
-        from unittest.mock import patch
-
         path = self.ledger / "data/accounts.json"
         accounts = read_json(path)
         accounts["accounts"]["Expenses:Music"] = {"category": None}
@@ -795,9 +774,6 @@ class OwnerTests(Fixture):
             self.assertEqual(remaining, [rows[0]])
 
     def test_checked_bulk(self):
-        from test_rules import payment_rule, as_entry
-        from store import dump
-
         rule = payment_rule(day="2026-10-15")
         other = payment_rule(day="2026-10-15", amount="25.00")
         other.update(id="e" * 16, description="River lessons")

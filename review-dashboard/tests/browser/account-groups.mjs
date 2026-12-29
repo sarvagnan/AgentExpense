@@ -5,7 +5,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { unpackDashboard } from "../../scripts/dashboard-wire.mjs";
 import { forward, fullBodyRequestHeaders, replacementHeaders } from "./held.mjs";
 
-// Step 6g: group headings that open a group view, the transfers switch, mixed currencies,
+// Group headings that open a group view, the transfers switch, mixed currencies,
 // the phone picker, and history.
 // `/__test/account-groups` installs fictional Rowan accounts in the persona's own currency
 // (a confirmed bank balance, a filed card statement, a wallet, a person and a transfer
@@ -179,7 +179,7 @@ export async function runAccountGroups({
       // Phone captures start at the group view itself; the full-page companion keeps the page above it.
       if (narrow)
         await view.evaluate((node) => node.scrollIntoView({ block: "start", behavior: "instant" }));
-      // C12: the table's last row has no partial bottom border under its first cell.
+      // the table's last row has no partial bottom border under its first cell.
       const borders = await view
         .locator(".group-accounts-table tbody tr")
         .last()

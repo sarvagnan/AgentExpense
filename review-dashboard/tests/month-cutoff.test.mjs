@@ -1,18 +1,35 @@
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { after as afterTests, test } from "node:test";
 import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTestServer, sourceApplication, temporaryDirectory } from "./test-isolation.mjs";
+import assert from "node:assert/strict";
 import { buildData } from "./build-data.mjs";
 import * as store from "./store-fixtures.mjs";
+const server = await createTestServer();
+afterTests(() => server.close());
+
 // New entries carry every listed extension of the persona, empty.
 const blankExtensions = (rows) =>
   Object.fromEntries(
     Object.keys(rows.find((row) => row.extensions)?.extensions ?? {}).map((name) => [name, null]),
   );
+
+function addUsdPurchase(rows, sample, id, date, description, amount) {
+  rows.push(
+    store.entry({
+      extensions: blankExtensions(rows),
+      id,
+      date,
+      description,
+      postings: [
+        store.posting(sample.ledgerAccount, amount, "USD"),
+        store.posting(sample.paymentAccount, "-" + amount, "USD"),
+      ],
+    }),
+  );
+}
 
 async function fixture(persona = "jordan") {
   const root = join(await temporaryDirectory("month-cutoff-"), "ledger");
@@ -119,17 +136,13 @@ test("stale ledger keeps overdue commitments expected; today variable is consume
   assert.equal(forecast.variableAfterDay, 14);
   const sample = first.transactions.find((row) => row.currency === "USD" && row.kind === "Expense");
   const rows = JSON.parse(await readFile(f.file, "utf8"));
-  rows.push(
-    store.entry({
-      extensions: blankExtensions(rows),
-      id: "eeeeeeeeeeeeeee2",
-      date: "2026-11-15",
-      description: "Fictional today purchase",
-      postings: [
-        store.posting(sample.ledgerAccount, "1.00", "USD"),
-        store.posting(sample.paymentAccount, "-1.00", "USD"),
-      ],
-    }),
+  addUsdPurchase(
+    rows,
+    sample,
+    "eeeeeeeeeeeeeee2",
+    "2026-11-15",
+    "Fictional today purchase",
+    "1.00",
   );
   await writeFile(f.file, JSON.stringify(rows));
   const second = await f.build("2026-11-15");
@@ -141,14 +154,9 @@ test("stale ledger keeps overdue commitments expected; today variable is consume
   );
 });
 
-test("Explorer labels same-day comparisons and category keys; Forecast uses today even without new entries", async (t) => {
+test("Explorer labels same-day comparisons and category keys; Forecast uses today even without new entries", async () => {
   const f = await fixture("sam");
   const data = await f.build("2026-07-17");
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
-  t.after(() => server.close());
   const runtime = await server.ssrLoadModule("/app/data.ts");
   runtime.setData({ dashboard: data, review: {}, fuel: {} });
   const { Explorer } = await server.ssrLoadModule("/app/dashboard.tsx");
@@ -188,13 +196,8 @@ test("Explorer labels same-day comparisons and category keys; Forecast uses toda
   assert.match(html, /recorded through day 15/);
 });
 
-test("forecast line, list and total reconcile overdue payments and variable estimates per currency", async (t) => {
+test("forecast line, list and total reconcile overdue payments and variable estimates per currency", async () => {
   const f = await fixture("sam");
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
-  t.after(() => server.close());
   const { forecastProjection, variableAfter } = await server.ssrLoadModule(
     "/app/forecast-projection.ts",
   );
@@ -252,17 +255,13 @@ test("a mid-month latest entry leaves later overdue rules expected at today", as
   const data = await f.build("2026-11-15");
   const sample = data.transactions.find((row) => row.currency === "USD" && row.kind === "Expense");
   const rows = JSON.parse(await readFile(f.file, "utf8"));
-  rows.push(
-    store.entry({
-      extensions: blankExtensions(rows),
-      id: "eeeeeeeeeeeeeee3",
-      date: "2026-11-05",
-      description: "Fictional mid-month purchase",
-      postings: [
-        store.posting(sample.ledgerAccount, "2.00", "USD"),
-        store.posting(sample.paymentAccount, "-2.00", "USD"),
-      ],
-    }),
+  addUsdPurchase(
+    rows,
+    sample,
+    "eeeeeeeeeeeeeee3",
+    "2026-11-05",
+    "Fictional mid-month purchase",
+    "2.00",
   );
   await writeFile(f.file, JSON.stringify(rows));
   const rules = JSON.parse(await readFile(join(f.root, "data/forecast.json"), "utf8"));
@@ -276,22 +275,18 @@ test("a mid-month latest entry leaves later overdue rules expected at today", as
   assert.equal(forecast.variableAfterDay, 14);
 });
 
-test("a zero previous same-day total retains the comparison period without a percentage", async (t) => {
+test("a zero previous same-day total retains the comparison period without a percentage", async () => {
   const f = await fixture();
   const first = await f.build("2026-11-01");
   const sample = first.transactions.find((row) => row.currency === "USD" && row.kind === "Expense");
   const rows = JSON.parse(await readFile(f.file, "utf8"));
-  rows.push(
-    store.entry({
-      extensions: blankExtensions(rows),
-      id: "eeeeeeeeeeeeeee4",
-      date: "2026-11-01",
-      description: "Fictional first-day purchase",
-      postings: [
-        store.posting(sample.ledgerAccount, "2.00", "USD"),
-        store.posting(sample.paymentAccount, "-2.00", "USD"),
-      ],
-    }),
+  addUsdPurchase(
+    rows,
+    sample,
+    "eeeeeeeeeeeeeee4",
+    "2026-11-01",
+    "Fictional first-day purchase",
+    "2.00",
   );
   await writeFile(f.file, JSON.stringify(rows));
   const data = await f.build("2026-11-01");
@@ -299,11 +294,6 @@ test("a zero previous same-day total retains the comparison period without a per
     data.months.find((row) => row.month === "2026-11" && row.currency === "USD").comparison.total,
     0,
   );
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
-  t.after(() => server.close());
   (await server.ssrLoadModule("/app/data.ts")).setData({ dashboard: data, review: {}, fuel: {} });
   const { Explorer } = await server.ssrLoadModule("/app/dashboard.tsx");
   const html = renderToStaticMarkup(createElement(Explorer, { month: "2026-11", setMonth() {} }));

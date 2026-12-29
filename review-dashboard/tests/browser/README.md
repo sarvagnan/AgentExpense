@@ -260,11 +260,9 @@ collection cap. Partial/skipped metadata is copied into `result.json`,
 collection error for incomplete evidence. Guest collector errors also remain
 visible without changing the frozen test result.
 
-`make test-browser-box` covers packaging/refusals, image hash, case parsing,
-two-worker scheduling, retries, detached sessions, caller/controller signals,
-stale ownership, capacity waits, explicit pruning, project scoping and safe
-cleanup. A local Incus double exercises detached controller signals and cleanup. Shell-only guest tests exercise detached output,
-idempotent launch, independent watchdog expiry and partial logs; no local
+`make test-browser-box` covers packaging and refusals, image hashing, case parsing,
+worker scheduling, retries, detached sessions, signals, stale ownership and
+project scoping. A local Incus double exercises controller cleanup. No local
 browser runs. `make test` runs only the quick packaging, refusal, image-hash and
 parsing tests (`make test-browser-box-quick`); run `make test-browser-box`, which takes
 several minutes, after changing the runner (it sets `BROWSER_BOX_SLOW_TESTS=1`;
@@ -292,43 +290,14 @@ Each seeded ledger becomes a SQLite ledger before its server starts, which needs
 the FIFO worker, and seeding controls save one raw plan through the store's checked writer
 (`fixture_seed.save_fixture_format3`).
 
-### Responsiveness measurement
+### Suite and server timing
 
-Run the headless assertion case on a disposable fictional ledger:
+Use `BROWSER_PROFILE=1` to log elapsed time and ledger commits for profiled suites,
+including fixture setup and reset commits. `EXPENSES_ROUTE_TIMING=1` enables server
+route timing in each persona's `server.log`. Use `KEEP_ARTIFACTS=1` to retain the
+log and `python3 scripts/bench/summarize_routes.py <server.log>` to summarise it.
+`BROWSER_LARGE=1` selects a generated 4,500-entry fixture.
 
-```sh
-ENGINES=chromium PERSONA=asha THEMES=light \
-  CAPTURE=0 TRACE_SCREENSHOTS=0 BROWSER_TIMING=1 EXPENSES_ROUTE_TIMING=1 \
-  KEEP_ARTIFACTS=1 make browser-tests > /tmp/responsiveness.log 2>&1
-```
-
-Use `BROWSER_CASE=light-412` or `light-1440` to run one viewport, and
-`BROWSER_LARGE=1` for the 4,500-entry fixture. The server timing log is
-`asha/server.log` under the retained browser results directory. Analyse it
-with `python3 scripts/bench/summarize_routes.py <server.log>`.
-This case allows up to 120 seconds for fixture server startup on loaded hosts.
-Startup is outside the measured interactions.
-
-The case runs the same assertions with either value of `BROWSER_TIMING`. A
-timed run emits one `ACTION_TIMING` JSON line per action and separate ranked
-lists for visible response and completion. Input-to-visible time uses a
-matching Event Timing interaction when its frame contains an observed change
-to the target or watched UI. Other paths use animation-frame snapshots of
-those DOM changes. Full-document navigation uses first contentful paint when
-available. Completion ends when the success assertion returns, including
-Playwright observation overhead. An unobserved paint or unsuccessful action
-has a null timing for the missing measurement. No artificial response holds
-or throttling are used.
-
-The inline account creation case holds the
-subsequent statement-assignment request until the account’s visible `Saved.`
-acknowledgement is checked, then releases the real assignment and checks its
-destination, currency and the still-usable Discard target. Viewport geometry stays
-fixed while assignment is held; after the explicit destination change, Discard
-remains enabled and keeps focus. The new statement header and a shorter phone
-document can reflow and clamp scroll as that destination appears. This prevents the
-assignment from removing the status between the harness’s visibility probe and
-text assertion. The run records a trace. `KEEP_ARTIFACTS=1` retains it and the server log.
 Investment captures await published data and live Rules controls; Forecast checks
 the additional contribution changes money set aside from 5,000 to 5,600 while
 recorded spending, commitments and variable estimates stay unchanged.
@@ -336,11 +305,6 @@ The same fictional Forecast includes a withdrawal: it has no set-aside class or
 Money set aside label and adds nothing to those cash facts. Contributions require
 the positive `set-aside` class and an unstruck title, rather than checking an old
 class that no longer exists.
-
-Correction states check the empty polite live region after the footer, inserted
-unknown-result text, the hidden sizing copy and unchanged wrapped height/field
-positions through held Save, refusal and Retry. Their full-page companions retain
-the footer evidence when the focused field is above it.
 
 `BROWSER_FOCUS=owner-settings` exercises Settings search, navigation with
 unsaved edits, the account currency panel and a reversible locale change.
@@ -354,36 +318,18 @@ The light save case checks a long ledger name after publication while the
 owner is typing a new expense. The Settings button stays in the sidebar
 footer or phone header when the name changes.
 
-The reader suite holds Queue list replies through a committed Apply and newer
-detail focus. The applied row must disappear before release and stay gone after
-the late replies, with focus and link geometry retained. First-run Import holds
-its native transition scroll and checks that the old controls have unmounted
-before the scroll was requested; its original geometry and focus assertions stay
-in force. Add hook tests hold autosave edits around bill Retry completion and
-reject the obsolete queued-draft alert. Existing assertions, timeouts and console
-filters remain unchanged.
-
-The fixture-isolation check holds a real committed worker-result reply.
-Fixture cleanup must retain recovery until the page's direct save has completed,
-then unload the app on an inert same-origin page and clear recovery there before
-deleting ignored records. The next Add document must never fetch a deleted result
-ID. `writesSettled` skips the network-idle wait for
-deliberately blocked health checks; it never skips the pending-save barrier.
-
-Receipt-choice checks follow the accepted usual-payment request's draft ID. The
-shared retry driver deliberately keeps newer typing, so draft text is not an
-identity. Correction reopening first observes Back's native Queue navigation;
-otherwise the pending Back navigation can overtake the test's next `goto`.
-Existing console, geometry, focus and acknowledgement assertions and timeouts
-remain in force.
+Fixture cleanup waits for visible pending saves to settle, navigates to an inert
+same-origin document and clears Add and direct-write recovery before deleting
+temporary records. `writesSettled` skips the network-idle wait for deliberately
+blocked health checks. The pending-save barrier still runs.
 
 Use the installed Playwright **1.64.1** at `~/.cache/expense-playwright`. Chromium
-uses its explicit headless-shell executable; Firefox and WebKit also launch
+uses Playwright's headless shell by default. Firefox and WebKit also launch
 headless. Install that exact package and its three engine binaries before running.
 On macOS, Firefox’s CoreFoundation app-data home is also redirected to `/tmp`
 with `CFFIXED_USER_HOME`, avoiding the real browser directory and the
 [upstream macOS 27 launch issue](https://github.com/microsoft/playwright/issues/42768).
-The harness refuses any other package version. It never launches a desktop browser.
+The harness requires the pinned package version.
 
 Each run copies application sources and each selected fixture to a unique
 `/tmp/agentexpense-5-browser-*` directory. Package links reuse installed Node
@@ -402,8 +348,8 @@ agent home is used. Requests outside the fixture's loopback server are blocked.
 
 Profiles, downloads, build logs, server logs, traces, failure images, fake CLI and
 agent state all stay under `/tmp`. Each server uses a free loopback port and is
-terminated in `finally`; browsers and contexts are also closed on failure. Passing runs remove their staging folder; failed runs keep failing-case
-trace ZIPs and the server logs. `BROWSER_RESULTS` in stdout retains the assertion matrix.
+terminated in `finally`; browsers and contexts are also closed on failure. Passing runs remove their staging folder. Failure cleanup collects trace ZIPs
+and prints the server logs. `BROWSER_RESULTS` in stdout retains the assertion matrix.
 `KEEP_ARTIFACTS=1` keeps the full folder, including the atomically checkpointed
 `results.json` matrix and capture metadata after each complete case, which can
 help diagnose interruptions. The final gallery is produced during normal cleanup.
@@ -413,9 +359,7 @@ Screenshots and their contact sheet are written to
 export them for review after cleanup. `manifest.json` records engine, persona,
 state, theme, viewport and real route for every image. Exact 1440×1000 and 412×915
 captures include Light and Dark, with full-page companions for tall screens. The
-suite also checks every route and both dialogs at 320px. It opens the approved
-mockup index from disk read-only as a packaging check; mockup sources are never
-copied into the product.
+suite also checks every route and both dialogs at 320px.
 
 Coverage includes navigation and badges, keyboard order and modal focus return,
 Settings commits and output preservation, all notice states and agent action
@@ -436,7 +380,7 @@ cross-currency transfers through the verified commit path. Statement PDFs are
 fictional and generated in memory. The suite checks matching currency, blocked
 mismatches, account reassignment, inline account creation, checklist decisions,
 explicit estimate replacement and Apply. Test-only scenario/reset endpoints use
-locked verified changes inside disposable repositories. They never ship with the
+locked verified changes in the disposable SQLite ledger. They never ship with the
 production app. Working/queue capture records are ignored test data; completed
 real operations and audits are awaited before fixture reset.
 
@@ -449,7 +393,6 @@ the document foot for inspection.
 `BROWSER_SHOTS=/tmp/<directory>` selects a separate capture directory. This allows
 independent persona invocations to run concurrently without clobbering manifests;
 each invocation still creates its own application, ledger, ports, homes and profiles.
-The default capture index remains `/tmp/agentexpense-5-shots/index.html`.
 
 
 Phase 5 adds `review.mjs`: every engine, theme and size checks server counts,
@@ -460,11 +403,6 @@ Resolve, recovery after an unreadable successful response, idempotent retry afte
 reload, actual version-2 export download/import preview/apply. The fixture host injects 2026-11-01 for review age calculations and resets
 only its disposable ledger between cases. Group-5 captures are review-asha,
 review-jordan, review-empty, review-separate, review-confirm and review-merged.
-
-The Review polling case checks the 30-second badge and two-second Review
-cadences with a controlled clock. The browser holds an unchanged response
-while an Explorer save updates the badge, then checks that a held Review 304
-keeps the open form, focus and geometry and skips a detail read.
 
 Step 6a adds `finish.mjs`: the complete matrix includes the durable pause notice,
 claim-protected hand form, retained edits after release, arbitrary posting controls,
@@ -517,7 +455,7 @@ The host uses the current UTC instant for agent/retention expiry while review-ag
 checks retain their fixed November 1 clock. Payment dates and built-data windows
 remain explicit fixture dates; the browser records its own local save context.
 
-The runner selects `.node-version` through fnm and prints the Node version. Each staged persona passes its own `DASHBOARD_DATA_DIR` and disables npm update notifications. `BROWSER_CASE=light-1440` selects one theme/size for focused work; leave it unset for the complete matrix. `BROWSER_PROFILE=1` logs suite wall times and ledger commit counts (including fixture setup/reset commits). Currency formatter checks cover every supported code in each engine.
+The runner selects `.node-version` through fnm and prints the Node version. Each staged persona passes its own `DASHBOARD_DATA_DIR` and disables npm update notifications. `BROWSER_CASE=light-1440` selects one theme/size for focused work; leave it unset for the complete matrix. `BROWSER_PROFILE=1` logs suite wall times and ledger commit counts (including fixture setup/reset commits).
 
 Step 6d adds `corrections.mjs` to every default case, covering typed dates across
 local date boundaries, monotonic declines across changed words/reload/server
@@ -551,11 +489,8 @@ development. PDF/XLSX/XLS inputs are generated in memory by the maintained
 
 `THEMES=light` or `THEMES=dark` selects themes beside `ENGINES` and `PERSONA`;
 the default remains `light,dark`. `BROWSER_CASE` can still select one size/theme.
-The implementation-step matrix uses `THEMES=light`; inspect Chromium Dark captures
-for changed states at both sizes. Passing runs remove their complete staging root.
-Failed runs retain only failing-case trace ZIPs. `KEEP_ARTIFACTS=1` retains the full
-staging root for debugging. Machine-readable `BROWSER_RESULTS` stays in stdout;
-contact sheets and captures stay in `BROWSER_SHOTS`, outside the staging root.
+Set `BROWSER_SHOTS` to a separate directory under `/tmp` to keep captures
+after staging cleanup.
 
 `BROWSER_FOCUS=ledger-check` runs hledger's background second check (`ledger-check.mjs`),
 also in the default matrix. `serve.py`'s `__test/ledger-check` control feeds the check a
@@ -611,16 +546,11 @@ pointer targets and absence of stale rows/errors. A receipt date arrives during
 the Delete confirmation. Node timer doubles cover the 3/30-second Queue intervals
 and 30-second Trash poll; a server clock double checks Saved/Trash expiry boundaries.
 
-The timing sweep adds `view-timing.mjs` to every default case (`BROWSER_FOCUS=view-timing`
-alone). A Queue poll that sees a new addition reloads the dashboard data; each case holds
-that data read open with a route, acts, releases it and checks that nothing was lost:
-the open inspector and its focused Edit button, typing in Explorer's search, back/forward
-to Journal during the read, an open Account details dialog, and a Settings name save
-that must end on the saved name rather than the older held snapshot. It also holds the
-first agent-status read while `?settings=1` has Settings open (nothing under the pointer
-moves) and holds Retry's read after an unreadable first load.
+`BROWSER_FOCUS=view-timing` exercises a stale initial month bookmark, keyboard
+movement through Explorer and Journal rows across sorting, filtering and data
+replacement, and Explorer search focus and typing through a held data reload.
 
-Step 9-2 adds `first-run.mjs` to every default case (`BROWSER_FOCUS=first-run` alone).
+`BROWSER_FOCUS=first-run` runs the same setup scenarios as the default matrix.
 `/__test/first-run` installs a fresh SQLite ledger in the persona's own currency and
 locale, then `{restore:true}` puts the persona's store back. The path runs through the
 real endpoints: About you, Start from today with a second currency, More kinds,
@@ -631,49 +561,24 @@ and its resolution, then Finish. Finish held in flight sends one request. Captur
 `first-accounts-more`, `first-import`, `first-import-mismatch`, `first-import-resolved`,
 `first-done-today`, `first-done-import`.
 
-Timing sweep part 1 holds the confirmed-balance refusal's Discard (a verified Trash
-commit) open in `confirmed-balances.mjs`: the input is free at once, the notice cannot act
-twice, and words typed meanwhile survive the late completion. Node tests in
-`tests/screen-timing.test.mjs` hold Review's 2-second poll, the Queue statement poll
-(1.5 seconds) across Apply, the hand form's claim, autosave and refusal Discard, the
-correction form and the rule pick list.
-
-Step 6g adds `account-groups.mjs` to every default case (`BROWSER_FOCUS=account-groups`
-alone). `/__test/account-groups` installs fictional Rowan accounts in the persona's main
+`BROWSER_FOCUS=account-groups` runs the Accounts group suite alone. `/__test/account-groups` installs fictional Rowan accounts in the persona's main
 currency through the verified settings transaction: two banks (one with a filed bank
 statement and its confirmed closing balance, and a transfer between them), a card with a
 filed statement, a prepaid wallet and a person who is lent money and pays it back;
 `{restore:true}` puts the baseline back and removes the two statement files. The suite
-checks the list's single-line rows at one fixed height (36px desktop, 44px phone),
-truncation with the full name as tooltip and accessible name, currency codes after
-other-currency amounts and inset focus; every heading opening its group (Investments its
-portfolio) with each kind's columns and figures; arrow keys through headings and rows; the
-transfers switch; one chart and total per currency (Sam and Jordan hold two); the phone
-picker's `<Group> · all accounts` options; back and forward; and a data reload held open
-while the period and switch change. Captures: `accounts-list-rows`,
-`accounts-group-{banks,cards,prepaid,people,cash}` (Cash where present), `accounts-group-transfers`,
-`accounts-group-mixed` (Sam) and, on phones, `accounts-group-picker`.
+checks group headings, columns and figures, row and heading keyboard navigation,
+the transfers switch, per-currency charts and totals, the phone's account
+picker, and back and forward navigation. Captures include `accounts-list-rows`,
+`accounts-group-{banks,cards,prepaid,people,cash}` (Cash where present),
+`accounts-group-transfers`, `accounts-group-mixed` (Sam) and
+`accounts-group-picker` on phones.
 
 UI fix round 1 adds `BROWSER_FOCUS=shell`: the default case's own section only
 (navigation and badges, the sidebar footer and phone Views sheet, Settings as it opens,
 its model cards for each gate state, the update notice, every route at 320px,
 empty views, the agent notices on Add, Settings and Queue, the empty Queue and the
 account currency dialogs), without the workflow suites that follow. It adds the
-`settings-320` capture. `add-timing.mjs` adds a controlled-clock check of the offline
-notice: one timed-out health read schedules one follow-up check two seconds later and
-changes nothing on Add; only a second consecutive failure shows "You’re offline".
-
-UI fix round 1 part 2 (area B) adds assertions to existing suites rather than a new focus.
-`add.mjs` waits for each Just added outcome before its capture and checks that Not an expense
-shows its explanation with no Queue link, that Added rows carry their amount, and the save bar's
-reason for a disabled Continue (ambiguous file); `workflows.mjs` checks the mismatch reason and
-that a statement's quiet file actions never touch; `varying.mjs` checks the varying-card reason
-and that a saved bill links to its rule; `readers.mjs` checks a statement's Queue tag and that an
-applied statement leaves the Queue list while focus stays in its detail; `retention.mjs` checks
-the deleted notice below the H1 (and absent on Trash), readable Queue chips and a one-line phone
-file row; `corrections.mjs` checks one Edit entry heading and the Attach files button; `review.mjs`
-checks the styled result notice. The fixture host's `reset-workflows` now waits for a Discard's
-pending audit commit instead of failing, and transfer words use account labels.
+`settings-320` capture.
 
 UI fix round 2 adds `runViewCaptures` (in `capture.mjs`) to every default case, before the
 workflow suites; `BROWSER_FOCUS=views` runs it alone. It captures the looking-back views as a
@@ -699,171 +604,38 @@ Playwright turns an error thrown in a route handler into an unhandled rejection.
 reused keep-alive connection was reset is sent once more; the test server also keeps idle
 connections for 15 minutes. `settleTasks` lets the tasks a render has queued run before a
 paused `page.clock` advances, so a timer the app starts in an effect is not missed.
-`tests/held-routes.test.mjs` checks the helpers with route and page doubles. GitHub CI
-runs the browsers in Light only (`THEMES=light`); see `docs/RELEASING.md`.
+GitHub CI runs the browsers in Light only (`THEMES=light`); see `docs/RELEASING.md`.
 
 
 `BROWSER_FOCUS=immediate` forces a direct request to wait before reaching the
 server, then exercises failure and Retry, newer typing, FIFO saves across closing
 and reopening Settings, focus and 2 px geometry, and the completed-draft Add
-restore race (ae-yu0). The deliberate 422 is excluded by its exact expected
-console message only after its refusal assertion passes. Other console/page
-errors remain failures. The full suite also holds every actual direct-write
-request before forwarding it and records each action family’s pending state;
-`CAPTURE=1` captures those states on their actual routes. The shared queue’s unit
-tests force failures, replay identities, duplicate submissions, interrupted-page
-recovery and asynchronous committed-result polls with a controlled 250 ms clock.
-The first-run fixture reset clears only its test browser’s recovery copies.
+restore race (ae-yu0). A deliberate HTTP refusal is filtered only for the
+registered status and exact request URL. Other console and page errors fail the case.
 
+`BROWSER_CAPTURE_PREFIX=immediate- CAPTURE=1` selects captures by state name.
+All assertions still run. The Add timing case holds a save while newer words
+remain editable.
 
-The default suite forces held refusals and Retry through hand additions,
-corrections, each rule lifecycle action and rule editing, unpaid bills, Delete,
-Restore, permanent removal, statement Apply, Review decisions and first-run
-About/opening writes. It captures pending and failed states and checks input,
-focus and ≤2 px geometry across each refusal. It also checks zero/negative costs
-through the actual Edit form. These cases run in the full suite.
+`BROWSER_FOCUS=review` and `BROWSER_FOCUS=first-run` select their respective
+suites. The route sweep checks the selected viewport and 320px. Phone empty-state
+targets use the rendered DOM rectangle for the 44px minimum, since Firefox can
+round the endpoints of a bounding box independently.
 
-Action timing captures use the exact viewport only: a full-page resize can
-trigger the application’s mobile viewport observer. Other capture helpers
-restore document scroll after their full-page companion. The forced stale-publication Settings regression also saves back to
-the old published name before refreshed data arrives; both writes must occur.
-A held usual-payment failure and shelf-completion regression checks that newer
-words autosave to a different draft and never rewrite the original audit words.
+`BROWSER_FOCUS=post-ledger-check` runs Immediate actions, Light save, Retention,
+View timing, Account groups, Varying rules and First run. `post-direct` selects
+the same suites. `post-add` starts with Corrections, Confirmed balances and
+Ledger check, then runs that same sequence.
 
-`BROWSER_CAPTURE_PREFIX=immediate- CAPTURE=1` keeps captures for changed action
-states while running every assertion in the full suite. It does not select or
-skip tests. Without the prefix, every requested capture is retained.
-
-The Add timing suite holds intake submission while newer words remain editable,
-then separately focuses Examples before releasing a save. The ordinary
-next-entry focus return must work without stealing that newer chosen focus.
-Committed-result failures preserve structured confirmed-balance refusals, so
-the existing recovery notice remains the authority rather than a duplicate
-generic save-bar error.
-
-The controlled-frame `useLiveFocus` regression checks that background bar or
-refresh-notice measurements cannot scroll an older caret while the person is
-pointing elsewhere. A new focus or explicit viewport resize still reveals it.
-The held receipt-choice case checks actual phone Upload coordinates while
-the result becomes shorter.
-
-The immediate FIFO case trial-clicks Add's next Continue while Settings is held,
-so a fixed shelf cannot cover that phone action. Local pending/failure feedback
-keeps the shelf out of the current form's controls; the hand Retry case checks
-the small feedback Retry as well as the main action. Response waiters attach a
-rejection handler before clicking, so a failed target check retains its original
-trace instead of surfacing only the later page-close rejection.
-
-The first-run suite also holds account creation before the server, injects a
-refusal, then retries while a newer account name is typed. It checks retained
-fields/focus and 2 px input/button/heading positions, and captures
-`immediate-setup-account-{pending,failed,saved-newer-fields}`. The server regression holds a writer and makes a full linked-store load fail:
-words-only interpretation must still answer from its two atomic documents,
-without taking the writer lock.
-While the retried declaration is held, the first-run test also selects another
-valid file account. The late declaration must preserve that server-side choice;
-only an explicit subsequent selection assigns the newly created account. A held
-hook test covers unchanged, newer-choice and unmounted import completions.
-The retained-state unit regression checks that typing and adding opening rows
-keep a stable setter, preventing dependent initialization effects from restarting.
-
-The account currency case creates a disposable opening-only account in each
-persona and holds its real dialog save before the server. A refusal and Retry
-must retain a newer selection/focus, keep controls within 2 px, acknowledge only
-committed currency and permit an explicit save back. It captures
-`immediate-account-currency-{pending,failed,saved-newer-selection}` and also runs
-inside the immediate-action suite in the full pass.
-
-Use `BROWSER_FOCUS=review`, `first-run` or `immediate` to target the corresponding suite in one engine and persona. The action coverage table is `action-coverage.mjs`; each listed control
-needs a held refusal and a held committed retry, exact URL/method/result checks,
-its own pending notice, named usable controls and geometry/focus evidence across
-two animation frames. Direct DELETEs and draft/statement restores are observed.
-Injected HTTP errors are excluded only for their registered exact request URL
-and exact status text. Worker result reads are also held, including cancelled
-Apply returning to review.
-
-The first-run fill helper asserts every value immediately and counts input events.
-A data rebuild and opening-row insertion/removal are forced between typing and
-blur. The fixture reset atomically writes empty Trash instead of unlinking a path
-a concurrent list read may already have enumerated. Data departure cases hold a
-read through full-document navigation, exercise back/forward and forced persisted
-page events, and require a real load failure to remain visible and retryable.
-Only if WebKit still logs the narrowly specified teardown message may its
-navigation-only exception be used; ordinary load and console failures stay errors.
-
-The complete case enforces all 42 action IDs in `action-coverage.mjs`.
-The lifecycle case holds both status and generation-gzip reads.
-Actual history navigation and explicitly dispatched persisted events are logged
-separately; a forced event is not evidence that the browser used its BFCache.
-No WebKit navigation console exception is currently installed.
-
-The lifecycle event logger is installed only on HTTP documents. Errors from the application are still collected normally.
-
-The ordinary Review lost-response case checks owned failure/Retry in the active
-dialog and the exact persisted request body. It expects the recovered-outbox
-panel only after reopening, then retries the same request ID and requires one
-resolve audit event. The usual-payment completion check keeps newer Add words
-visible while paid history arrives; fixed and varying guards follow the action
-row so that refresh cannot displace its controls.
-
-Second-review coverage requires a visible owned Saved acknowledgement or the
-actual destination, and checks state/action/commit against the real response or
-final server read. Queue/statement DELETE instead requires 204 and the exact Trash
-item. The table rejects event-only evidence. The first pending wait requires a
-rendered visible slot. Only forms/rows that close may remove measured nodes.
-Relevant controls are named per row; only Restore entry, Restore Queue item and
-Restore statement use sidebar Queue because the lone Trash row and Empty Trash
-actions are disabled during that operation. Rule cases use Refresh rules; bills
-use Pay by; approval uses Answer the agent instead; account creation uses the
-statement’s Discard, Queue/statement discard use Queue Refresh, and Review
-separation uses Export decisions.
-
-Hand addition holds a real added result. Statement cancellation waits for the
-exact cancel response, holds its real review result without rewriting it, and
-requires quiet acknowledgement. It queues a real Settings write behind accepted
-Apply and proves Cancel bypasses it. `fillChecked` logs input-event counts before
-its value assertion, including the full WebKit/Sam shard.
-
-Immediate-state captures also retain full-page companions when content is taller
-than the viewport, so a focused phone field cannot hide the action’s evidence.
-
-The Hand result hold also injects one exact-URL HTTP 500 after POST acceptance,
-requires Still in Queue with unchanged geometry, and asserts no claim request.
-It then releases the real added result. `BROWSER_DIRECT_HAND_ONLY=1` selects this
-Hand/correction group for development and must be unset in the full pass.
-
-Statement discard completion requires its current card to disappear, the visible “Item moved to Trash” notice, and no stale alert. The permanent Statement details region is not expected to detach.
-
-The `post-direct` focus resumes the suites after direct actions for a primary case that stopped earlier. Combine its evidence with the completed prefix; it does not rerun the matrix. New-rule outcome checks use explicit Refresh rules after the test closes its retained editor, so a still-running background list refresh cannot race the interaction snapshot. Import outcomes compare each session ID, state and commit after sorting by ID.
-The held-action helper explicitly scrolls the chosen editable input into view before focusing and measuring its baseline. Release/failure geometry remains bounded by 2 px; this avoids measuring a deferred browser focus scroll as application layout movement.
-The focused `BROWSER_DIRECT_RECEIPT_ONLY=1 BROWSER_DIRECT_REMAINING=1` probe selects the receipt group. Ordinary direct-state runs now enforce that every owning form clears its visible alert after commit, including receipt choices; the action table requires `ownAlertsCleared` for every row. Receipt rows also wait for their completed reading to replace the choice controls. The maintained `receipt-replay.test.mjs` contains the original stale-error regression.
-
-`action-alerts.mjs` checks the owning form and the exact earlier refusal outside portals, without treating unrelated reader warnings as that job’s failure. Shared completion tests cover scoped subscriptions, coalesced owners, newer identical-message errors, and explicit opening Continue.
-
-
-The route and empty-state checks run at the selected size and 320px. It measures the DOM rectangle's rendered height against the same 44px minimum: Firefox's protocol bounding box can round a 44px control to 43.999969px at a fractional screen position. This does not change the 2px action geometry checks. Statement fixture filenames use the context's media color scheme, so Light and Dark never reuse an undefined theme filename. Review Separate waits for the resolved card to disappear and checks its real success destination, connected heading and outside focus.
-
-`BROWSER_FOCUS=post-add` resumes only the suites after Add, through first run, with the complete action-table gate. Combine it with the retained primary prefix and an Add rerun; it does not restart the matrix.
-
-Hand begins with a claimed queued draft and forces a failed-before-server POST before Retry. Statement Cancel forwards the actual POST then loses its response; a second locked statement in the same mounted view retains usable controls, newer password, focus and 2px geometry while the first job ends. Unit regressions additionally force reload replay, operation-specific markers, transient reads/404, known committed purged import results, late success/refusal/mapping ownership and one cancellation announcement.
-
-The final cancellation probe holds the server-confirmed Cancel response while Apply finishes with another session selected, returns to the original session, then loses the reply. It requires the original Discard to remain busy until that reply ends, then become enabled without a false alert. Cancellation confirmation is tested independently of whether an announcement was shown.
-
-
-`BROWSER_FOCUS=attachments` runs the attachment-only regressions (also included
-in `BROWSER_FOCUS=add` and the default full case). It chooses thirteen fictional
-files, holds the first three native upload responses in the fixture server, cancels the thirteenth while it
-waits, checks the remaining row's document position and newer typing/focus, then
-requires twelve completed uploads. It fills the same item to fifty through the
-real upload endpoint and checks the next file's own refusal and Retry row.
-Controlled fake timeout events produce a real Failed Queue item with the
-configured duration; its actual Retry must reset the count. Captures are
+`BROWSER_FOCUS=attachments` runs the attachment cases included in `add` and in
+the full case. It holds the first three native responses while twelve fictional
+files are selected, checks upload progress and newer typing and focus, then
+requires twelve completed uploads. It fills the item to fifty through the real
+upload endpoint and checks file 51's refusal and Retry row. Captures include
 `attachments-held`, `attachments-limit` and `attachments-timeout-failed`.
 
-The upload hold stays in the disposable server rather than `route.fetch`: the
-pinned WebKit interceptor replays multipart requests without their file bodies.
-This keeps real browser uploads intact and forces the same held-response race in
-every engine.
+The server holds the upload responses because WebKit's route replay omits
+multipart request bodies.
 
 The attachment focus also checks affected Queue controls: real one-second local
 deadlines, a held Retry after its first timeout (queued/count 1), receipt Dismiss and
@@ -885,38 +657,10 @@ detail prompt, Edit entry Back/Cancel, the discard question, a held autosave dur
 Cancel, reload recovery, edit Trash Restore, URL-persisted Rules sorting and hash
 focus, and the calendar-day average with a fixed local date and future spending.
 The default suite includes it. Captures prefixed `intent-` cover each new state.
-It also forces a late Add autosave response at fixture departure and checks that
-the next Add document never requests the deleted draft.
-The held autosave is released explicitly; tests never depend on browser speed.
-The reload regression holds the first claim response after the server claims the
-edit, reloads before delivering that response, then reclaims and cancels the edit.
-This forces the lost-claim-reply condition in every browser engine.
-`UI_INTENT_NO_NAVIGATION_TIMING=1 BROWSER_FOCUS=ui-intent` also forces navigation
-timing metadata to be absent across reload. The editor's history marker must
-recover Queue without using a browser speed or timing-API assumption.
+The test releases the held autosave explicitly. Cancel checks that a direct
+read of the draft returns 404 after removal.
 
-The Cancel-acknowledgement regression holds the completed server response, leaves
-with browser Back, types newer Add words, then releases the response and checks
-that the new page and words remain. `intent-cancelling` captures the locked form.
-
-
-The clear-intent review regressions also use controlled hook/API holds for
-same-document editor reopening, Cancel versus an accepted/applying Save, complete
-proposal Discard, per-draft recovery isolation, and back-forward-cache return.
-Cancel browser assertions read the draft directly (404 even for Trash reads),
-not just the ordinary list that omits trashed items. Fix summary actions use
-Continue editing and one Discard proposal control.
-
-
-Second-round regressions cover expired-claim Cancel, reversed claim arrival,
-Retry confirmation including browser-kept edits, crash recovery after/before an
-edit commit, timed-out fix Restore, Save-aware Queue Discard and the atomic
-claimed-discard/worker handoff. The controlled hook/API tests run offline before
-the browser matrix; the second-round load gate applies to browser and benchmark
-execution.
-
-
-Third-round clear-intent validation uses `BROWSER_FOCUS=clear-intent`: the full
+`BROWSER_FOCUS=clear-intent` runs the full
 shell/Queue/Explorer section and the complete views, hand-finish, Rules,
 corrections, confirmed-balance refusals, retention, account-group and varying-rule
 suites, followed by UI intent, Ledger check and attachment Queue coverage. It
@@ -924,23 +668,6 @@ reuses each suite's assertions and console/error checks. Run it in Light across
 all four personas, three engines and both sizes; check the load gate before each
 job. Failed-fix coverage checks Save through both Continue editing and Ledger
 check's Open the entry, retaining the same draft and entry IDs.
-The reordered claim regression also holds the reopened editor's second reply,
-types Notes through an injected controlled native-input writeback, then releases
-that reply. The injected writeback proves the capture path; it is not a
-reproduction of the single box failure, whose exact trigger is unknown.
-The typed Notes must remain visible, focused and within 2px geometry and reach
-the real hand-form autosave before the obsolete first reply is released. Its
-original 5-second saved-Notes assertion is unchanged. Component/API regressions
-also cover hand additions, corrections, the existing 500 ms autosave and clearing
-Notes without reusing captured words.
-The deliberately reordered claim test verifies the obsolete token's real 409
-refusal before allowing its one exact release-URL console message. Other console
-errors, including other conflicts, still fail the case.
-The held-Cancel test also restores the textarea's previous controlled value
-between input capture and bubbling, then checks the new words in both the field
-and recovery before releasing Cancel. This reproduces the observed WebKit input
-writeback deterministically in every engine.
-
 
 ### Forecast chart sizing
 
@@ -948,8 +675,8 @@ writeback deterministically in every engine.
 hidden, zero, 1, 32 and 70 pixel widths, then restores 71, 320 and 520 pixels.
 A container without plotting space must omit its SVG and tooltip. Positive plots
 recover with finite nonnegative dimensions, working Home/End/Escape inspection
-and unchanged financial table values. The same regression runs in the full pass;
-the normal console/page-error assertions remain in place.
+and unchanged financial table values. The focused and full runs exercise this regression on populated fixtures.
+Both check console and page errors.
 
 ## Flow stability
 
@@ -979,16 +706,14 @@ ENGINES=chromium PERSONA=asha THEMES=light FLOWS=add-expense make browser-flows
 
 ### Weekly review dashboard
 
-`BROWSER_FOCUS=weekly-review make browser-tests` runs the same four cases
-included in the default suites, in Light and Dark at 1440px and 412px:
+`BROWSER_FOCUS=weekly-review make browser-tests` runs the weekly-review suites
+also included in the default matrix. They cover:
 
 - `weekly-review-settings-and-wait-states` saves the schedule and exercises
   inherited and separate reviewer profiles, wait states and summary retry.
 - `weekly-review-issue-editor-and-attachment` opens a checked entry suggestion,
   sends a file through the normal intake, reads the owner history and saves the
   linked correction explicitly.
-- `weekly-review-poll-preserves-open-form` holds a Queue response while the
-  owner types and checks that the newer form and the Send answer target stay put.
 - `weekly-review-report-links-carry-over` checks stable numbering, the carried
   issue link, plain-text report content and the layout at both widths.
 

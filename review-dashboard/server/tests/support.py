@@ -117,6 +117,36 @@ def entry(identity, day, description, postings, **fields):
     return value
 
 
+def addition(
+    entry_id,
+    *,
+    draft_id,
+    text="Fictional expense",
+    pieces=None,
+    files=(),
+    proposal=None,
+    doubts=(),
+):
+    from audit import event
+
+    return event(
+        "draft",
+        draft_id=draft_id,
+        outcome="added",
+        text=text,
+        saved_at=None,
+        pieces=pieces,
+        files=list(files),
+        questions=[],
+        runs=[],
+        proposal=proposal,
+        doubts=list(doubts),
+        check_errors=[],
+        error=None,
+        entry_id=entry_id,
+    )
+
+
 def posting(account, amount, commodity="INR", **extra):
     value = {
         "account": account,
@@ -194,6 +224,12 @@ def png():
     out = io.BytesIO()
     image.save(out, format="PNG", compress_level=0)
     return out.getvalue()
+
+
+def fake_program(path, preamble=""):
+    source = (SERVER / "tests/fake_agent.py").read_text().split("\n", 1)[1]
+    path.write_text(f"#!{sys.executable}\n" + preamble + source)
+    path.chmod(0o755)
 
 
 def fake_oxipng(directory, output):

@@ -3,7 +3,7 @@
 from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import date
-from importlib.util import find_spec, module_from_spec, spec_from_file_location
+from importlib.util import module_from_spec, spec_from_file_location
 import io
 import json
 import os
@@ -21,9 +21,6 @@ from audit import stamp
 from settings import APPLICATION
 from store import dump, read_json
 
-needs_core = unittest.skipUnless(
-    find_spec("agentexpense_core"), "optional core wheel unavailable"
-)
 NAV = (APPLICATION / "scripts/prices/fixtures/nav-response.txt").read_text()
 
 
@@ -46,7 +43,6 @@ def rename(session, name):
         lambda: dict(
             versions=session.versions("ledger"),
             documents=session.documents("ledger.json"),
-            setup=dict(change_id="", canonical_manifest=True),
         ),
         lambda: dict(
             time=stamp(),
@@ -66,7 +62,6 @@ def wait_for(predicate, timeout=60):
         time.sleep(0.05)
 
 
-@needs_core
 class Format3ToolsTests(Fixture):
     def price_ledger(self):
         manifest = read_json(self.ledger / "ledger.json")
@@ -639,7 +634,7 @@ class Format3ToolsTests(Fixture):
                     code = exc.code
             return code, out.getvalue(), err.getvalue()
 
-        def save(name):  # Through the route, which saves on either format.
+        def save(name):
             with self.client(worker=False) as client:
                 response = client.post("/api/settings/name", json={"name": name})
                 self.assertEqual(response.status_code, 200, response.text)
@@ -655,7 +650,6 @@ class Format3ToolsTests(Fixture):
         found = [audit(*args) for args in listings]
         self.assertEqual([code for code, *_ in found], [0] * len(listings))
         self.assertEqual(len(json.loads(found[2][1])), 1)
-        self.assertNotIn("format 2", audit("list", "--unreviewed")[2])
         save(
             "Cedar Ledger"
         )  # Read from the store: the frozen root files are unreadable.

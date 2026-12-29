@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -45,7 +44,6 @@ pub enum Command {
         request: Request,
     },
     SetTimeLimits {
-        limits: Limits,
         confirmation_token: Option<Value>,
         reason: String,
         request_hash: String,
@@ -56,28 +54,6 @@ pub enum Command {
 pub struct Request {
     reason: String,
     request_hash: String,
-}
-
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct Limits(IndexMap<Limit, u32>);
-
-#[derive(Debug, Deserialize, Serialize, Hash, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum Limit {
-    DeleteDays,
-    TrashDays,
-    SavedHours,
-}
-
-impl Limits {
-    fn valid(&self) -> bool {
-        self.0.len() == 3
-            && self.0.iter().all(|(key, value)| match key {
-                Limit::DeleteDays | Limit::TrashDays => [1, 3, 7, 14, 30].contains(value),
-                Limit::SavedHours => [12, 24, 72, 168].contains(value),
-            })
-    }
 }
 
 /// The caller supplies history, expiry and coverage facts from the existing
@@ -92,7 +68,7 @@ pub enum State {
 #[derive(Debug, Deserialize)]
 pub struct Preview {
     pub before: Value,
-    pub after: Limits,
+    pub after: Value,
     pub remove_now: Vec<Value>,
     pub move_to_trash: Vec<Value>,
     pub deletable_again: Vec<Value>,
@@ -280,42 +256,25 @@ pub(super) fn plan(
 ) -> Result<Plan, Refusal> {
     match command {
         Command::SetTimeLimits {
-            limits,
             confirmation_token,
             reason,
             request_hash,
-        } => plan_settings(
-            limits,
-            confirmation_token,
-            reason,
-            request_hash,
-            snapshot,
-            context,
-        ),
+        } => plan_settings(confirmation_token, reason, request_hash, snapshot, context),
         command => plan_write(command, snapshot, context),
     }
 }
 
 fn plan_settings(
-    limits: Limits,
     confirmation_token: Option<Value>,
     reason: String,
     request_hash: String,
     mut snapshot: Snapshot,
     context: Context,
 ) -> Result<Plan, Refusal> {
-    if !limits.valid() {
-        return Err(Refusal::new(
-            "invalid_limits",
-            "Choose one of the offered time limits",
-        ));
-    }
     let Some(State::Settings(state)) = snapshot.retention.take() else {
         return Err(missing_facts());
     };
-    if state.after != limits {
-        return Err(missing_facts());
-    }
+    let limits = state.after;
     if let Some(token) = state.confirmation_token.as_deref()
         && Some(token) != confirmation_token.as_ref().and_then(Value::as_str)
     {
@@ -331,7 +290,7 @@ fn plan_settings(
         context.operation_id
     );
     let mut manifest = snapshot.manifest()?;
-    manifest.insert("retention".into(), json!(limits));
+    manifest.insert("retention".into(), limits.clone());
     let result = json!({"limits": limits});
     let mut audit = context.audit_row("retention");
     audit.extend([
@@ -561,14 +520,10 @@ fn delete(
     request: &Request,
     context: &Context,
 ) -> Result<Outcome, Refusal> {
+    let version = version.as_str();
     let entry = entries(documents)
         .find(|entry| entry["id"] == *entry_id)
-        .filter(|_| {
-            facts
-                .current_version
-                .as_deref()
-                .is_some_and(|hash| version.as_str() == Some(hash))
-        })
+        .filter(|_| version.is_some() && version == facts.current_version.as_deref())
         .cloned()
         .ok_or_else(|| {
             Refusal::new(

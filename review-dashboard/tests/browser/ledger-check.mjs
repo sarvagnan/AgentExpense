@@ -3,7 +3,7 @@ import { openPanel } from "./settings.mjs";
 // held open while saves go on, failing (banner, Queue item, Apply waiting), passing on Check
 // again, and the fake agent's fix approved in Edit entry.
 import assert from "node:assert/strict";
-import { networkIdle } from "./idle.mjs";
+import { fixtureFile, foundStatement, apiGet, networkIdle } from "./idle.mjs";
 
 const KINDS = [
   ["unbalanced", "An entry doesn’t balance"],
@@ -31,13 +31,9 @@ export async function runLedgerCheck({
   record,
   quiesce,
 }) {
-  const get = async (path) => {
-    const response = await fetch(base + "api/" + path);
-    assert.ok(response.ok, await response.clone().text());
-    return response.json();
-  };
+  const get = apiGet(base);
   const banner = page.getByRole("alert", { name: "Ledger check problem" });
-  // FLOW-01: a late result never moves the heading, the main input or the main action.
+  // A late result never moves the heading, the main input or the main action.
   const boxes = async (locators) =>
     Promise.all(
       locators.map(async (l) => {
@@ -133,23 +129,13 @@ export async function runLedgerCheck({
 
     // Apply (and so the confirmed balance) waits for the account involved, with the reason beside it.
     const name = `Fictional-check-${persona}-${engine}-${theme}-${width}.csv`;
-    const file = Buffer.from(
-      await (
-        await fetch(base + "__test/reader-file?extension=csv", { method: "POST" })
-      ).arrayBuffer(),
-    );
+    const file = await fixtureFile(base, "reader-file?extension=csv");
     await page
       .getByLabel("Upload files", { exact: true })
       .setInputFiles({ name, mimeType: "text/csv", buffer: file });
     await expect(page.locator(".pending-upload")).toHaveCount(0);
     await proceed.click();
-    await expect
-      .poll(
-        async () => (await get("statements")).sessions.find((s) => s.original_name === name)?.state,
-        { timeout: 60000 },
-      )
-      .toBe("found");
-    const session = (await get("statements")).sessions.find((s) => s.original_name === name);
+    const session = await foundStatement(expect, get, name, 60000);
     await go("queue/?session=" + session.id);
     await page.getByRole("button", { name: "Review checklist", exact: true }).click();
     for (const { row } of session.plan.items.filter((i) => i.needs_user))
@@ -249,20 +235,19 @@ export async function runLedgerCheck({
     record("ledger check Check again passes: banner gone, item closed, Apply allowed again");
 
     // 4. Ask the agent to fix it: the fake agent proposes, the person approves, the check passes.
-    const failing = await control("ledger-check", {
-      mode: "fail",
-      kind: "account",
-      data: true,
-      once: true,
-      fix: true,
-    });
+    const seedFix = () =>
+      control("ledger-check", { mode: "fail", kind: "account", data: true, once: true, fix: true });
+    const requestFix = async () => {
+      await item.getByRole("button", { name: "Ask the agent to fix it", exact: true }).click();
+      await expect(item.getByRole("link", { name: "Review the fix", exact: true })).toBeVisible({
+        timeout: 60000,
+      });
+    };
+    const failing = await seedFix();
     assert.equal(failing.item.entry.id, failing.target);
     await go("queue/?check=ledger");
     await expect(item).toContainText("An account isn’t declared");
-    await item.getByRole("button", { name: "Ask the agent to fix it", exact: true }).click();
-    await expect(item.getByRole("link", { name: "Review the fix", exact: true })).toBeVisible({
-      timeout: 60000,
-    });
+    await requestFix();
     await item.getByRole("link", { name: "Review the fix", exact: true }).click();
     const form = page.getByRole("article", { name: "Edit entry", exact: true });
     await expect(form).toBeVisible();
@@ -333,18 +318,9 @@ export async function runLedgerCheck({
     record(
       "ledger check fix: fake agent proposal approved in Edit entry, check passes, item closes",
     );
-    await control("ledger-check", {
-      mode: "fail",
-      kind: "account",
-      data: true,
-      once: true,
-      fix: true,
-    });
+    await seedFix();
     await go("queue/?check=ledger");
-    await item.getByRole("button", { name: "Ask the agent to fix it", exact: true }).click();
-    await expect(item.getByRole("link", { name: "Review the fix", exact: true })).toBeVisible({
-      timeout: 60000,
-    });
+    await requestFix();
     await item.getByRole("link", { name: "Review the fix", exact: true }).click();
     await expect(form).toBeVisible();
     const proposalId = new URL(page.url()).searchParams.get("draft"),
@@ -416,13 +392,7 @@ export async function runLedgerCheck({
     assert.deepEqual((await get("drafts/" + proposalId)).hand_form.entry.notes, [
       "Owner changes before asking again",
     ]);
-    await control("ledger-check", {
-      mode: "fail",
-      kind: "account",
-      data: true,
-      once: true,
-      fix: true,
-    });
+    await seedFix();
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await expect(replace).toBeVisible();
     await replace.getByRole("button", { name: "Ask the agent again", exact: true }).click();
@@ -507,18 +477,9 @@ export async function runLedgerCheck({
     for (const origin of ["Continue editing", "Open the entry"]) {
       await quiesce();
       await control("drafts", { persona, empty: true });
-      await control("ledger-check", {
-        mode: "fail",
-        kind: "account",
-        data: true,
-        once: true,
-        fix: true,
-      });
+      await seedFix();
       await go("queue/?check=ledger");
-      await item.getByRole("button", { name: "Ask the agent to fix it", exact: true }).click();
-      await expect(item.getByRole("link", { name: "Review the fix", exact: true })).toBeVisible({
-        timeout: 60000,
-      });
+      await requestFix();
       const id = (await get("ledger-check")).item.fix.draft_id;
       await control("edit-intent", { id, mode: "failed" });
       if (origin === "Continue editing") {

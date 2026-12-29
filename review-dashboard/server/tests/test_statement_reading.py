@@ -24,11 +24,9 @@ class StatementReading(Fixture):
         super().setUp()
         self.currency = self.stored("ledger.json")["defaultCurrency"]
         self.meta = meta(kind="bank", currency=self.currency, label="Cited Export")
-        docs = self.load()
-        docs[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT] = self.meta
-        dump(
-            self.ledger / "data/accounts.json", docs[self.ledger / "data/accounts.json"]
-        )
+        declarations = self.stored("data/accounts.json")
+        declarations["accounts"][ACCOUNT] = self.meta
+        dump(self.ledger / "data/accounts.json", declarations)
         self.checkpoint("Fictional statement reading baseline")
         self.work = self.base / "extraction"
         self.work.mkdir()
@@ -194,9 +192,7 @@ class StatementReading(Fixture):
         self.assertEqual(len(self.calls()), 1)
         self.assertIsNotNone(result["learning"])
         self.assertIsNone(
-            self.load()[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
-                "statement"
-            ]
+            self.stored("data/accounts.json")["accounts"][ACCOUNT]["statement"]
         )
         sessions.learn(session["id"], True)
         for row in result["plan"]["items"]:
@@ -208,9 +204,7 @@ class StatementReading(Fixture):
         sessions.work(threading.Event())
         result = sessions.get(session["id"])
         self.assertEqual(result["state"], "applied", result.get("error"))
-        saved = self.load()[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
-            "statement"
-        ]
+        saved = self.stored("data/accounts.json")["accounts"][ACCOUNT]["statement"]
         self.assertEqual(saved["reader"], "generic-csv")
         self.assertEqual(records(self.view)[-1]["extraction"], "agent")
         self.assertFalse((sessions.folder(session["id"]) / "read.csv").exists())
@@ -232,9 +226,7 @@ class StatementReading(Fixture):
         self.assertIn("source changed", sessions.get(s["id"])["error"])
         sessions.discard(s["id"])
         self.assertIsNone(
-            self.load()[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT][
-                "statement"
-            ]
+            self.stored("data/accounts.json")["accounts"][ACCOUNT]["statement"]
         )
         self.assertEqual(records(self.view), [])
 
@@ -411,14 +403,9 @@ class StatementReading(Fixture):
             with self.subTest(extension=extension):
                 # Each format uses an independent account/period identity.
                 account = ACCOUNT + " " + extension
-                docs = self.load()
-                docs[self.ledger / "data/accounts.json"]["accounts"][account] = (
-                    deepcopy(self.meta)
-                )
-                dump(
-                    self.ledger / "data/accounts.json",
-                    docs[self.ledger / "data/accounts.json"],
-                )
+                declarations = self.stored("data/accounts.json")
+                declarations["accounts"][account] = deepcopy(self.meta)
+                dump(self.ledger / "data/accounts.json", declarations)
                 self.checkpoint("Fictional format account")
                 self.set_answers(
                     answer(self.currency, "Activity", pdf=extension == "pdf")
@@ -439,9 +426,7 @@ class StatementReading(Fixture):
                 s = sessions.get(s["id"])
                 self.assertEqual(s["state"], "applied", s.get("error"))
                 self.assertIsNone(
-                    self.load()[self.ledger / "data/accounts.json"]["accounts"][
-                        account
-                    ]["statement"]
+                    self.stored("data/accounts.json")["accounts"][account]["statement"]
                 )
 
     def test_card_debt_figures_are_verified_before_signed_normalization(self):
@@ -464,15 +449,13 @@ class StatementReading(Fixture):
         from statement_fixtures import statement_pdf
 
         card = "Liabilities:Plastic:Recognised"
-        docs = self.load()
-        docs[self.ledger / "data/accounts.json"]["accounts"][card] = meta(
+        declarations = self.stored("data/accounts.json")
+        declarations["accounts"][card] = meta(
             kind="card",
             currency=self.currency,
             statement=dict(reader="example-card-pdf", identifier="5678"),
         )
-        dump(
-            self.ledger / "data/accounts.json", docs[self.ledger / "data/accounts.json"]
-        )
+        dump(self.ledger / "data/accounts.json", declarations)
         sessions = Statements(self.settings)
         s = sessions.create(statement_pdf(), "Recognised.pdf")
         with (
@@ -688,14 +671,9 @@ class StatementReading(Fixture):
         real_run = agent.run
         for field in ("currency", "locale"):
             with self.subTest(field=field):
-                docs = self.load()
-                docs[self.ledger / "data/accounts.json"]["accounts"][ACCOUNT] = (
-                    deepcopy(self.meta)
-                )
-                dump(
-                    self.ledger / "data/accounts.json",
-                    docs[self.ledger / "data/accounts.json"],
-                )
+                declarations = self.stored("data/accounts.json")
+                declarations["accounts"][ACCOUNT] = deepcopy(self.meta)
+                dump(self.ledger / "data/accounts.json", declarations)
                 dump(self.ledger / "ledger.json", original_manifest)
                 self.checkpoint("Fictional reading context baseline")
                 self.set_answers(answer(self.currency))
@@ -704,8 +682,7 @@ class StatementReading(Fixture):
                 def changed_context(*args, **kwargs):
                     result = real_run(*args, **kwargs)
                     if field == "currency":
-                        docs = self.load()
-                        declarations = docs[self.ledger / "data/accounts.json"]
+                        declarations = self.stored("data/accounts.json")
                         declarations["accounts"][ACCOUNT]["currency"] = next(
                             c for c in declarations["commodities"] if c != self.currency
                         )

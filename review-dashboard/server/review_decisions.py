@@ -14,6 +14,7 @@ import secrets
 from urllib.parse import quote, urlencode
 
 from corrections import wire_entry
+from format3_server import writer
 from jsonschema import Draft202012Validator
 from ledger_writer import revision as committed_revision
 from replacements import entry_hash, safe_evidence
@@ -1563,8 +1564,7 @@ def keep(
                 raise ValueError(STALE)
         return note
 
-    writer = review_writer(settings)
-    with writer.session() as session:
+    with writer(settings).session() as session:
         rows = session.audit_lines()
         # Only a confirmation note reads the ledger's documents.
         note = checked_note(
@@ -1604,10 +1604,10 @@ def attribute(settings, commit, actor):
     stale = "This commit is no longer waiting for attribution"
     if not re.fullmatch("[0-9a-f]{40}", commit) or actor not in ("user", "agent"):
         raise ValueError(stale)
-    from review_write import audit_key, save_format3
+    from review_write import save_format3
 
     key = digest(["attribute", commit])[:32]
-    with review_writer(settings).session() as session:
+    with writer(settings).session() as session:
         for row in session.store.receipts(key):
             if row["request_hash"] == key:
                 done = dict(audit_id=row["audit"]["id"], actor=row["audit"]["actor"])
@@ -1616,10 +1616,8 @@ def attribute(settings, commit, actor):
         if commit not in waiting:
             raise ValueError(stale)
         _, change_id, message = waiting[commit]
-        row = audit.event("change")
-        change = dict(
-            key=audit_key(row),
-            position=0,
+        row = audit.event(
+            "change",
             actor=actor,
             message=message.rstrip("\n"),
             change_id=change_id or "",
@@ -1631,17 +1629,16 @@ def attribute(settings, commit, actor):
         )
         result = save_format3(
             session,
-            dict(action="record", changes=[change]),
+            dict(
+                action="decided",
+                documents={},
+                record=row,
+                message="Record earlier hand changes in the audit log",
+                result=dict(audit_ids=[row["id"]]),
+            ),
             key=key,
             operation=key,
             row=row,
             actor=actor,
         )
         return dict(audit_id=result["audit_ids"][0], actor=actor)
-
-
-def review_writer(settings):
-    from format3_server import after_commit
-    from ledger_writer import LedgerWriter
-
-    return LedgerWriter(settings.ledger, post_commit=(after_commit(settings),))

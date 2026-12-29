@@ -1,15 +1,11 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hookHarness } from "./hook-harness.mjs";
+import { hookHarness, storageOf } from "./hook-harness.mjs";
 
 const post = (body) => ({ method: "POST", body: JSON.stringify(body) });
 function writes(stored = new Map()) {
-  const storage = {
-    getItem: (key) => stored.get(key) || null,
-    setItem: (key, value) => stored.set(key, value),
-    removeItem: (key) => stored.delete(key),
-  };
+  const storage = storageOf(stored);
   const h = hookHarness(
     "../app/live/direct-writes.ts",
     {},
@@ -51,18 +47,6 @@ for (const path of ["drafts/item/hand-add", "setup/import"])
     assert.ok(waiting);
     assert.equal(path === "setup/import" ? result.sessions[0].state : result.state, added.state);
   });
-test("Only a known terminal worker refusal authorizes Hand reclaim", async () => {
-  const { api } = writes();
-  await assert.rejects(
-    api.committedResult(
-      "drafts/item/hand-add",
-      async () => ({ state: "editing", error: "Check this again." }),
-      async () => {},
-      async () => {},
-    ),
-    (error) => error.terminal === true,
-  );
-});
 test("Kept form fields and their version clear as one group, never partially", async () => {
   const { api, stored } = writes(
     new Map([

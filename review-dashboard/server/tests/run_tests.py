@@ -26,7 +26,7 @@ ensure_root()
 
 SERVER = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SERVER / "tests"), str(SERVER)]
-# Save timing lines stay out of test output; test_save_timing attaches its own handler.
+# Keep save timing logs out of test output.
 os.environ.setdefault("EXPENSES_TIMING_LOG", "0")
 from persona_guard import (
     check_marks,
@@ -421,15 +421,7 @@ def main():
     )
     print(f"\nRan {result['tests']} tests in {result['seconds']:.3f}s\n")
     details = ", ".join(
-        f"{name}={result[name]}"
-        for name in (
-            "failures",
-            "errors",
-            "skipped",
-            "expectedFailures",
-            "unexpectedSuccesses",
-        )
-        if result[name]
+        f"{name}={result[name]}" for name in COUNTS if name != "tests" and result[name]
     )
     print(
         ("OK" if result["successful"] else "FAILED")

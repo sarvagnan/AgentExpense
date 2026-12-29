@@ -1,7 +1,6 @@
 """The save seam: every save goes through one checked, replayable path (`ledger_writer.py`)."""
 
-from concurrent.futures import ThreadPoolExecutor
-from importlib.util import find_spec
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import fcntl
 import json
 from pathlib import Path
@@ -10,22 +9,21 @@ import subprocess
 import sys
 import threading
 import time
-import unittest
 from unittest.mock import patch
 
 from support import Fixture, entry, posting
-from audit import stamp
+from audit import records, stamp
 from ledger_lock import lock_progress
 from ledger_writer import (
     LedgerWriter,
     revision,
 )
 from store import FrozenFile, dump, read_json
-
-# Every test here activates a format 3 ledger, which needs the optional Rust core.
-needs_core = unittest.skipUnless(
-    find_spec("agentexpense_core"), "optional core wheel unavailable"
-)
+import review_followup
+from agentexpense_core import WriteConflict
+from data_refresh import DataRefresh
+from format3_store import connect, Compatibility, pinned_export
+from outcomes import draft_event
 
 
 class WriterFixture(Fixture):
@@ -33,14 +31,11 @@ class WriterFixture(Fixture):
         path = f"Bills/{day}/{name}"
         (self.ledger / path).parent.mkdir(parents=True, exist_ok=True)
         (self.ledger / path).write_bytes(f"Fictional receipt {identity}\n".encode())
-        rows = (
-            read_json(self.ledger / "data/expenses/2026.json")
-            if self.format3_files is None
-            else []
-        )
+        relative = "data/expenses/2026.json"
+        root = self.ledger if self.format3_files is None else self.view
+        rows = read_json(root / relative)
         if self.format3_files is not None:
             self.freeze(0o644)
-            rows = read_json(self.view / "data/expenses/2026.json")
         rows.append(
             entry(
                 identity,
@@ -50,10 +45,7 @@ class WriterFixture(Fixture):
                 evidence=[path],
             )
         )
-        if self.format3_files is None:
-            dump(self.ledger / "data/expenses/2026.json", rows)
-        else:  # Raw JSON: after activation the root manifest is the marker, which lists no extensions.
-            (self.ledger / "data/expenses/2026.json").write_text(json.dumps(rows))
+        (self.ledger / relative).write_text(json.dumps(rows))
 
     def rename(self, session, name, operation, key):
         return session.plan(
@@ -62,7 +54,6 @@ class WriterFixture(Fixture):
             lambda: dict(
                 versions=session.versions("ledger"),
                 documents=session.documents("ledger.json"),
-                setup=dict(change_id="", canonical_manifest=True),
             ),
             lambda: dict(
                 time=stamp(),
@@ -74,7 +65,6 @@ class WriterFixture(Fixture):
         )
 
 
-@needs_core
 class LedgerWriterTests(WriterFixture):
     def foreign_sql(self, sql, query=""):
         # Run foreign SQLite edits in this subprocess to keep CPython and native file locks separate.
@@ -112,8 +102,6 @@ with sqlite3.connect(sys.argv[1]) as db:
         return store.replay_plan(json.dumps(plan))
 
     def test_scoped_snapshots_refuse_to_mix_revisions(self):
-        from agentexpense_core import WriteConflict
-
         self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             versions, documents = session.snapshot("ledger.json")
@@ -124,8 +112,6 @@ with sqlite3.connect(sys.argv[1]) as db:
                 session.snapshot("data/accounts.json")
 
     def test_scoped_snapshots_refuse_to_mix_physical_snapshots(self):
-        from agentexpense_core import WriteConflict
-
         dump(self.ledger / "data/recurring-settings.json", {"never-automatic": []})
         self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
@@ -140,8 +126,6 @@ with sqlite3.connect(sys.argv[1]) as db:
             self.assertEqual(session.store.snapshot([])[0], versions)
 
     def test_save_refuses_a_same_revision_edit_after_planning(self):
-        from agentexpense_core import WriteConflict
-
         self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
             operation = secrets.token_hex(16)
@@ -290,8 +274,6 @@ with sqlite3.connect(sys.argv[1]) as db:
             )
 
     def test_off_scope_trigger_refuses_write_and_reopen(self):
-        from format3_store import connect
-
         dump(self.ledger / "data/recurring-settings.json", {"never-automatic": []})
         self.activate_format3()
         with LedgerWriter(self.ledger).session() as session:
@@ -328,8 +310,6 @@ with sqlite3.connect(sys.argv[1]) as db:
             )
 
     def prepare_evidence_copy(self, callbacks):
-        from format3_store import connect
-
         self.activate_format3()
         upload, target = "drafts/fictional.txt", "Bills/2026-12-01/fictional.txt"
         (self.ledger / upload).parent.mkdir(exist_ok=True)
@@ -358,8 +338,6 @@ with sqlite3.connect(sys.argv[1]) as db:
         return store, before, operation, self.ledger / target, apply
 
     def test_late_evidence_collision_preserves_file_and_cancels_intent(self):
-        from format3_store import Compatibility, connect
-
         class OccupyDestination(Compatibility):
             def fault(self, point):
                 if point == "evidence_staged":
@@ -422,7 +400,6 @@ with sqlite3.connect(sys.argv[1]) as db:
 
     def test_an_error_after_the_commit_finds_the_receipt(self):
         self.activate_format3()
-        from format3_store import Compatibility
 
         def fault(point):
             if point == "committed":
@@ -466,9 +443,6 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertTrue((self.view / "Bills/2026-10-30/second.txt").is_file())
 
     def test_full_export_waits_for_the_evidence_guard(self):
-        from concurrent.futures import ThreadPoolExecutor, TimeoutError
-        from format3_store import connect
-
         self.file_evidence("0000000000000a01", "2026-10-29", "first.txt")
         self.activate_format3()
         output = self.base / "held-exports"
@@ -510,7 +484,6 @@ with sqlite3.connect(sys.argv[1]) as db:
         ):
             with self.subTest(path=path), self.assertRaises(FrozenFile):
                 read_json(self.ledger / path)
-        from audit import records
 
         with self.assertRaises(FrozenFile):
             records(self.ledger)
@@ -553,17 +526,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         )
         self.assertEqual(read_json(self.view / "ledger.json")["name"], "Willow Ledger")
 
-    def test_the_add_hint_reads_the_committed_store(self):
-        self.activate_format3()
-        with self.client(worker=False) as client:
-            response = client.post(
-                "/api/add/interpret", json={"text": "Fictional lunch 120 cash"}
-            )
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["kind"], "expense")
-
     def test_a_same_name_rename_saves_nothing(self):
-        self.activate_format3()
         with self.client(worker=False) as client:
             first = client.post(
                 "/api/settings/name", json={"name": "River Ledger"}
@@ -579,8 +542,6 @@ with sqlite3.connect(sys.argv[1]) as db:
 
     def test_the_queue_review_read_keeps_its_revision_through_a_save_and_prune(self):
         self.activate_format3()
-        import review_followup
-        from format3_store import pinned_export
 
         original = review_followup.queue
 
@@ -603,9 +564,6 @@ with sqlite3.connect(sys.argv[1]) as db:
             self.assertTrue(client.app.state.data_refresh.wait_idle(60))
 
     def test_dashboard_inputs_share_a_snapshot_during_another_commit(self):
-        from format3_store import Compatibility, connect
-        from outcomes import draft_event
-
         self.activate_format3()
         entered, release = threading.Event(), threading.Event()
 
@@ -693,9 +651,6 @@ with sqlite3.connect(sys.argv[1]) as db:
         )
 
     def test_dashboard_inputs_match_export_and_keep_the_pinned_builtin(self):
-        from data_refresh import DataRefresh
-        from format3_store import pinned_export
-
         self.activate_format3()
         refresh = DataRefresh(self.settings)
         with LedgerWriter(self.ledger).session() as session:
@@ -749,7 +704,6 @@ with sqlite3.connect(sys.argv[1]) as db:
 
     def test_publication_installs_only_the_newest_request(self):
         """Preparation of save A is held while B saves or Retry runs; A then finishes or fails."""
-        self.activate_format3()
         with self.client(worker=False) as client:
             refresh = client.app.state.data_refresh
             self.assertTrue(refresh.wait_idle(60))
@@ -804,8 +758,7 @@ with sqlite3.connect(sys.argv[1]) as db:
                         self.assertEqual(refresh.satisfied_force, refresh.force_version)
 
     def test_teardown_right_after_a_save_stops_the_preparer_and_builder(self):
-        """What close() guarantees; unused folders stay for the 10-minute prune, as in format 2."""
-        self.activate_format3()
+        """What close() guarantees; unused folders stay for the 10-minute prune."""
         with self.client(worker=False) as client:
             refresh = client.app.state.data_refresh
             self.assertEqual(

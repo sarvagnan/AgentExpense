@@ -1,3 +1,4 @@
+import { apiGet } from "./idle.mjs";
 import assert from "node:assert/strict";
 
 export async function runConfirmedBalances({
@@ -18,11 +19,7 @@ export async function runConfirmedBalances({
   await resetDrafts({ persona, empty: true });
   await control("gate", { state: "ready" });
   const seed = await control("confirmed-balances", {});
-  const get = async (path) => {
-    const response = await fetch(base + "api/" + path);
-    assert.ok(response.ok);
-    return response.json();
-  };
+  const get = apiGet(base);
   await go("add/");
   const words = page.locator("#expense-words");
   // "cedar" also names the paying account (Cedar Current), so the words carry the amount to propose the rule.

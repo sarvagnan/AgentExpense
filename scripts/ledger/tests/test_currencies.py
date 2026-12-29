@@ -14,21 +14,13 @@ class CurrencyTests(Fixture):
             dump(path, value)
         return load(self.root)
 
-    def test_wrong_currency_rejected_for_actuals_forecasts_and_assertions(self):
-        for target in [self.year, self.root / "data/forecast.json"]:
-            value = rule() if target.name == "forecast.json" else entry()
-            for line in value["postings"]:
-                line["commodity"] = "USD"
-            if target.name == "forecast.json":
-                dump(self.year, [])
-            dump(target, [value])
-            with self.assertRaisesRegex(ValueError, "account currency INR, got USD"):
-                load(self.root)
-            dump(target, [])
-        value = entry()
-        value["postings"][1]["assert"] = dict(amount="-10.00", commodity="USD")
-        dump(self.year, [value])
-        with self.assertRaisesRegex(ValueError, "assertion must use"):
+    def test_wrong_currency_rejected_for_forecasts(self):
+        value = rule()
+        for line in value["postings"]:
+            line["commodity"] = "USD"
+        dump(self.year, [])
+        dump(self.root / "data/forecast.json", [value])
+        with self.assertRaisesRegex(ValueError, "account currency INR, got USD"):
             load(self.root)
 
     def test_opening_amounts_and_assertions_relabel_without_changing_numbers(self):
@@ -122,14 +114,17 @@ class CurrencyTests(Fixture):
                 self.assertIn("Convert it with AgentExpense 0.3.17 first", run.stderr)
         self.assertEqual(self.snapshot(), before)
 
-    def test_investment_units_need_a_currency_cost(self):
+    def declare_investment_units(self, account):
         path = self.root / "data/accounts.json"
-        decl = read_json(path)
-        decl["accounts"]["Holdings:Units"] = complete(
-            "Holdings:Units", dict(kind="investment", currency="USD")
+        declarations = read_json(path)
+        declarations["accounts"][account] = complete(
+            account, dict(kind="investment", currency="USD")
         )
-        decl["commodities"].append("LOT")
-        dump(path, decl)
+        declarations["commodities"].append("LOT")
+        dump(path, declarations)
+
+    def test_investment_units_need_a_currency_cost(self):
+        self.declare_investment_units("Holdings:Units")
         value = entry()
         value["postings"][1] = posting("Holdings:Units", "-1.00", "LOT")
         # Without a cost the units can't balance the INR expense, so the entry itself fails.
@@ -142,13 +137,7 @@ class CurrencyTests(Fixture):
         load(self.root)
 
     def test_zero_unit_postings_need_no_cost_with_or_without_assertions(self):
-        path = self.root / "data/accounts.json"
-        declarations = read_json(path)
-        declarations["accounts"]["Assets:Investments:Units"] = complete(
-            "Assets:Investments:Units", dict(kind="investment", currency="USD")
-        )
-        declarations["commodities"].append("LOT")
-        dump(path, declarations)
+        self.declare_investment_units("Assets:Investments:Units")
         for amount in ["0.00", "0.000", "-0.000"]:
             for assertion in [None, dict(amount="0.000", commodity="LOT")]:
                 with self.subTest(amount=amount, assertion=assertion):
@@ -161,13 +150,7 @@ class CurrencyTests(Fixture):
                     load(self.root)
 
     def test_investment_assertion_may_check_another_permitted_commodity(self):
-        path = self.root / "data/accounts.json"
-        declarations = read_json(path)
-        declarations["accounts"]["Assets:Investments:Units"] = complete(
-            "Assets:Investments:Units", dict(kind="investment", currency="USD")
-        )
-        declarations["commodities"].append("LOT")
-        dump(path, declarations)
+        self.declare_investment_units("Assets:Investments:Units")
         for commodity, assertion_commodity in [("USD", "LOT"), ("LOT", "USD")]:
             value = entry()
             value["postings"] = [

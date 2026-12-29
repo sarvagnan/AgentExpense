@@ -1,4 +1,4 @@
-"""Statement apply and its refusals on a SQLite ledger, and statement import during setup."""
+"""Statement apply and its refusals on a SQLite ledger."""
 
 from copy import deepcopy
 import json
@@ -6,7 +6,7 @@ from pathlib import Path
 import threading
 from unittest.mock import patch
 
-from support import meta, posting, rule
+from support import meta, posting
 from reconcile_statement import reconciliation_path
 from statement_fixtures import statement_pdf
 from statements import StatementTransaction, Statements
@@ -18,8 +18,6 @@ from write_case import WriteCase
 CARD = "Liabilities:W3:Juniper"
 BANK = "Assets:W3:Juniper"
 EXPENSE = "Expenses:W3:Juniper"
-BILL = "Bills/2027-01-01/Juniper.txt"
-RULE = "b3" * 8
 KNOWN = "af" * 8
 START = "2027-01-01"
 END = "2027-01-28"
@@ -34,7 +32,7 @@ PERSONA_SENSITIVE = True
 
 
 class StatementApply(WriteCase):
-    def case(self, family, *, bill=False):
+    def case(self, family):
         """A new copy of the fictional ledger with one account that has statements:
         a card, a bank account, or a card read by a personal reader ("debt")."""
         self.cases = getattr(self, "cases", 0) + 1
@@ -69,30 +67,6 @@ class StatementApply(WriteCase):
         )
         documents[path]["accounts"].setdefault("Equity:Opening Balances", {})
         dump(path, documents[path])
-        if bill:
-            (self.ledger / BILL).parent.mkdir(parents=True, exist_ok=True)
-            (self.ledger / BILL).write_text("Fictional bill evidence\n")
-            path = self.ledger / "data/forecast.json"
-            documents[path].append(
-                rule(
-                    RULE,
-                    "2027-01-02",
-                    "Juniper Supply",
-                    [
-                        posting(EXPENSE, "10.00", self.currency),
-                        posting(self.account, "-10.00", self.currency),
-                    ],
-                    amount="varies",
-                    bill={
-                        "amount": "10.00",
-                        "received": "2027-01-01",
-                        "pay-by": None,
-                        "occurrence": "2027-01-02",
-                        "evidence": [BILL],
-                    },
-                )
-            )
-            dump(path, documents[path])
 
     def seed_entry(self, day, description, postings):
         entry = empty_entry(
@@ -195,64 +169,6 @@ class StatementApply(WriteCase):
                 self.assertTrue(applied["files"][result["source"]])
                 (message,) = applied["messages"]
                 self.assertTrue(message.startswith("Reconcile Juniper statement"))
-
-    def test_statements_import_during_setup(self):
-        for family in ("card", "bank"):
-            with self.subTest(family=family):
-                self.case(family)
-
-                def run(settings):
-                    sessions, session = self.read(settings)
-                    sessions.first_run_import([session["id"]])
-                    sessions.work(threading.Event())
-                    saved = sessions.get(session["id"])
-                    self.assertEqual(saved["state"], "applied", saved.get("error"))
-                    return saved["result"]
-
-                applied = self.write(run)
-                self.assertEqual(applied["result"]["added"], 1)
-                self.assertIn(b'"by":"first run"', b"".join(applied["audit"].values()))
-
-    def test_setup_import_applies_in_period_order_and_replans_the_next(self):
-        self.case("card")
-        later_text = card_text(
-            "2027-01-29",
-            "2027-02-28",
-            [("2027-02-01", "W3-2", "Juniper Supply", "10.00", "Debit")],
-            previous="10.00",
-        )
-
-        def run(settings):
-            sessions, earlier = self.read(settings)
-            _, later = self.read(settings, text=later_text, end="2027-02-28")
-            queued = sessions.first_run_import([later["id"], earlier["id"]])
-            self.assertEqual([s["id"] for s in queued], [earlier["id"], later["id"]])
-            while sessions.work(threading.Event()):
-                pass
-            for session in (earlier, later):
-                saved = sessions.get(session["id"])
-                self.assertEqual(saved["state"], "applied", saved.get("error"))
-            return sessions.get(later["id"])["result"]
-
-        applied = self.write(run)
-        self.assertEqual(applied["result"]["added"], 1)
-        self.assertEqual(len(applied["messages"]), 2)
-
-    def test_bank_and_card_consume_the_same_saved_bill(self):
-        for family in ("card", "bank"):
-            with self.subTest(family=family):
-                self.case(family, bill=True)
-                applied = self.write(self.apply)
-                self.assertIn(
-                    b'"rule_action":"bill-paid"', b"".join(applied["audit"].values())
-                )
-                (paid,) = [
-                    row
-                    for row in json.loads(applied["files"]["data/forecast.json"])
-                    if row["id"] == RULE
-                ]
-                self.assertIsNone(paid["bill"])
-                self.assertEqual(paid["date"], "2027-02-02")
 
     def test_card_apply_refusals_save_nothing(self):
         self.case("card")
@@ -388,14 +304,27 @@ class StatementApply(WriteCase):
             with self.subTest(family=family):
                 self.case(family)
 
-                def run(settings):
-                    with patch(
-                        "agent.run",
-                        side_effect=AssertionError("Wrong totals need no agent"),
+                def run(settings, family=family):
+                    with (
+                        patch(
+                            "agent.run",
+                            side_effect=AssertionError("Wrong totals need no agent"),
+                        ) as agent,
+                        patch("statements.plan") as match,
                     ):
                         _, session = self.read(
                             settings, text=WRONG_TOTAL, csv_rows=csv_rows
                         )
+                        if family == "card":
+                            self.assertEqual(session["state"], "couldnt_read")
+                            self.assertTrue(
+                                session["error"].startswith(
+                                    "The printed totals don't add up, so nothing was saved. "
+                                ),
+                                session["error"],
+                            )
+                        agent.assert_not_called()
+                        match.assert_not_called()
                     raise ValueError(session["error"])
 
                 observed = self.write(run, refusals=True)

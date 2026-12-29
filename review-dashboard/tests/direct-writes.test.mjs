@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deferred, hookHarness } from "./hook-harness.mjs";
+import { apiClient, deferred, hookHarness, storageOf } from "./hook-harness.mjs";
 function fixture(stored = new Map()) {
   const h = hookHarness(
     "../app/live/direct-writes.ts",
@@ -8,10 +8,7 @@ function fixture(stored = new Map()) {
     {
       Error,
       location: { pathname: "/expenses/add/", search: "" },
-      sessionStorage: {
-        getItem: (key) => stored.get(key) || null,
-        setItem: (key, value) => stored.set(key, value),
-      },
+      sessionStorage: storageOf(stored),
     },
   );
   return { h, api: h.exports, stored };
@@ -160,16 +157,12 @@ test("An asynchronous hand save stays pending through held polls and checks the 
   held.resolve({ state: "added", result: { entry_id: "entry" } });
   assert.equal((await operation).state, "added");
   // The actual browser/API scheduler uses 250ms, without relying on real engine speed.
-  const apiHook = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (_url, init) =>
-        new Response(
-          JSON.stringify(init.method ? { state: "applying" } : { state: "applied", result: {} }),
-        ),
-    },
+  const apiHook = apiClient(
+    async (_url, init) =>
+      new Response(
+        JSON.stringify(init.method ? { state: "applying" } : { state: "applied", result: {} }),
+      ),
+    api,
   );
   const applying = apiHook.exports.request("statements/statement/apply", { method: "POST" });
   await apiHook.settle();
@@ -220,26 +213,17 @@ test("Healthy save progress holds one wait for concurrent accepted saves and rea
   const { api } = fixture(),
     calls = [],
     holds = [];
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url, init) => {
-        const path = url.split("/api/")[1];
-        calls.push(path);
-        if (init.method) return Response.json({ state: "queued", save_attempt: "accepted" });
-        if (!path.startsWith("save-progress?"))
-          return Response.json({ state: "added", result: {}, save_attempt: "accepted" });
-        const hold = deferred();
-        holds.push(hold);
-        init.signal.addEventListener("abort", () =>
-          hold.reject(new DOMException("", "AbortError")),
-        );
-        return hold.promise;
-      },
-    },
-  );
+  const h = apiClient(async (url, init) => {
+    const path = url.split("/api/")[1];
+    calls.push(path);
+    if (init.method) return Response.json({ state: "queued", save_attempt: "accepted" });
+    if (!path.startsWith("save-progress?"))
+      return Response.json({ state: "added", result: {}, save_attempt: "accepted" });
+    const hold = deferred();
+    holds.push(hold);
+    init.signal.addEventListener("abort", () => hold.reject(new DOMException("", "AbortError")));
+    return hold.promise;
+  }, api);
   const first = h.exports.request("drafts/first/bill", { method: "POST" });
   await h.settle();
   const second = h.exports.request("drafts/second/usual", { method: "POST" });
@@ -265,23 +249,17 @@ test("A synchronous save reports only its own stages and keeps the request pendi
     post = deferred(),
     replies = [];
   let key;
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": api, "../date-time": {} },
-    {
-      fetch: async (url, init) => {
-        if (init.method === "POST") {
-          key = "write/" + init.headers.get("X-Save-Attempt");
-          assert.equal(init.body, '{"name":"Fictional"}');
-          return post.promise;
-        }
-        assert.match(url, /\/save-progress\?/);
-        const hold = deferred();
-        replies.push(hold);
-        return hold.promise;
-      },
-    },
-  );
+  const h = apiClient(async (url, init) => {
+    if (init.method === "POST") {
+      key = "write/" + init.headers.get("X-Save-Attempt");
+      assert.equal(init.body, '{"name":"Fictional"}');
+      return post.promise;
+    }
+    assert.match(url, /\/save-progress\?/);
+    const hold = deferred();
+    replies.push(hold);
+    return hold.promise;
+  }, api);
   const save = h.exports.request("settings/name", options({ name: "Fictional" }));
   assert.equal(api.writeSnapshot()[0].state, "queued");
   await h.advance(1000);
@@ -306,20 +284,14 @@ test("A synchronous save reports only its own stages and keeps the request pendi
 
 test("Receipt choice sends an attempt header and returns its receipt result", async () => {
   const { api } = fixture();
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": api, "../date-time": {} },
-    {
-      fetch: async (_url, init) => {
-        if (!init.method) return Response.json({ cursor: "fixture.1", ready: [] });
-        assert.match(init.headers?.get("X-Save-Attempt") ?? "", /^[a-f0-9]{32}$/);
-        assert.equal(init.body, '{"choice":"use","version":"fixture"}');
-        return Response.json({
-          receipt_reading: { state: "done", result: { commit_id: "fixture" } },
-        });
-      },
-    },
-  );
+  const h = apiClient(async (_url, init) => {
+    if (!init.method) return Response.json({ cursor: "fixture.1", ready: [] });
+    assert.match(init.headers?.get("X-Save-Attempt") ?? "", /^[a-f0-9]{32}$/);
+    assert.equal(init.body, '{"choice":"use","version":"fixture"}');
+    return Response.json({
+      receipt_reading: { state: "done", result: { commit_id: "fixture" } },
+    });
+  }, api);
   const result = await h.exports.request(
     "drafts/item/receipt-choice",
     options({ choice: "use", version: "fixture" }),
@@ -335,25 +307,18 @@ test("A large statement import polls its results until the remaining targets fit
     reads = [];
   let waiting = true;
   const sessions = Array.from({ length: 65 }, (_, id) => ({ id: String(id), state: "applying" }));
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url, init) => {
-        if (init.method) return Response.json({ sessions });
-        if (url.includes("/save-progress?")) {
-          const ready = url.split("&target=").slice(1).map(decodeURIComponent);
-          sizes.push(ready.length);
-          waiting = false;
-          return Response.json({ cursor: "done", ready });
-        }
-        const id = url.split("/").at(-1);
-        reads.push(id);
-        return Response.json({ id, state: waiting && id !== "0" ? "applying" : "applied" });
-      },
-    },
-  );
+  const h = apiClient(async (url, init) => {
+    if (init.method) return Response.json({ sessions });
+    if (url.includes("/save-progress?")) {
+      const ready = url.split("&target=").slice(1).map(decodeURIComponent);
+      sizes.push(ready.length);
+      waiting = false;
+      return Response.json({ cursor: "done", ready });
+    }
+    const id = url.split("/").at(-1);
+    reads.push(id);
+    return Response.json({ id, state: waiting && id !== "0" ? "applying" : "applied" });
+  }, api);
   const operation = h.exports.request("setup/import", { method: "POST" });
   await h.settle();
   assert.deepEqual(sizes, []);
@@ -368,21 +333,13 @@ test("Statement Apply holds the FIFO through a cancelled terminal result", async
   const { api } = fixture(),
     progress = deferred(),
     calls = [];
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url) => {
-        const path = url.split("/api/")[1];
-        calls.push(path);
-        if (path.startsWith("save-progress?")) return progress.promise;
-        if (path.endsWith("/apply"))
-          return Response.json({ state: "applying", queued_at: "accepted" });
-        return Response.json({ state: "review", queued_at: "accepted" });
-      },
-    },
-  );
+  const h = apiClient(async (url) => {
+    const path = url.split("/api/")[1];
+    calls.push(path);
+    if (path.startsWith("save-progress?")) return progress.promise;
+    if (path.endsWith("/apply")) return Response.json({ state: "applying", queued_at: "accepted" });
+    return Response.json({ state: "review", queued_at: "accepted" });
+  }, api);
   const applying = h.exports.request("statements/statement/apply", { method: "POST" });
   const later = h.exports.request("settings/name", options({ name: "Fictional" }));
   await h.settle();
@@ -404,29 +361,43 @@ test("Statement Apply holds the FIFO through a cancelled terminal result", async
   h.close();
 });
 
-test("First-run statement import stays pending until every committed session, with the same controlled poll interval", async () => {
-  const { h, api } = fixture();
-  let polls = 0;
-  const pending = api.committedResult(
-    "setup/import",
-    async () => ({
-      sessions: [
-        { id: "first", state: "applying" },
-        { id: "second", state: "applied" },
-      ],
-    }),
-    async (path) => {
-      polls++;
-      return { id: path.split("/").at(-1), state: "applied" };
-    },
-    () => new Promise((resolve) => h.events.addEventListener("tick", resolve, { once: true })),
-  );
-  await h.settle();
-  assert.equal(polls, 0);
-  h.events.dispatchEvent(new Event("tick"));
-  const result = await pending;
-  assert.equal(polls, 1, "Only the unfinished session is read; the committed session stays known");
-  assert.ok(result.sessions.every((item) => item.state === "applied"));
+test("First-run statement import stays pending until every committed session, with the same controlled poll interval", async (t) => {
+  const applying = { id: "first", state: "applying" };
+  const applied = { id: "second", state: "applied", result: { commit_id: "known" } };
+  for (const sessions of [
+    [applying, applied],
+    [applied, applying],
+  ]) {
+    await t.test("starts with " + sessions[0].state, async () => {
+      const { h, api } = fixture();
+      const reads = [];
+      try {
+        const pending = api.committedResult(
+          "setup/import",
+          async () => ({ sessions }),
+          async (path) => {
+            reads.push(path);
+            return { id: path.split("/").at(-1), state: "applied" };
+          },
+          () =>
+            new Promise((resolve) => h.events.addEventListener("tick", resolve, { once: true })),
+        );
+        await h.settle();
+        assert.deepEqual(reads, []);
+        h.events.dispatchEvent(new Event("tick"));
+        const result = await pending;
+        assert.deepEqual(reads, ["statements/first"], "Only the unfinished session is read");
+        assert.deepEqual(
+          Array.from(result.sessions, (session) => session.id),
+          sessions.map((session) => session.id),
+        );
+        assert.equal(result.sessions[sessions.indexOf(applied)].result.commit_id, "known");
+        assert.ok(result.sessions.every((item) => item.state === "applied"));
+      } finally {
+        h.close();
+      }
+    });
+  }
 });
 
 test("An uncertain worker response retries by reading its existing result before sending another write", async () => {
@@ -444,23 +415,16 @@ test("An uncertain worker response retries by reading its existing result before
   await h.settle();
   assert.deepEqual(flags, [false, true]);
   const methods = [],
-    apiHook = hookHarness(
-      "../app/live/api.ts",
-      { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
-      {
-        Error,
-        fetch: async (_url, init) => {
-          methods.push(init.method || "GET");
-          return new Response(
-            JSON.stringify({
-              state: "added",
-              finished_by: { actor: "user" },
-              result: { entry_id: "already-committed" },
-            }),
-          );
-        },
-      },
-    );
+    apiHook = apiClient(async (_url, init) => {
+      methods.push(init.method || "GET");
+      return new Response(
+        JSON.stringify({
+          state: "added",
+          finished_by: { actor: "user" },
+          result: { entry_id: "already-committed" },
+        }),
+      );
+    }, api);
   const result = await apiHook.exports.resumeWrite(
     "drafts/item/hand-add",
     options({ proposal_hash: "same" }),
@@ -474,23 +438,16 @@ test("An uncertain worker response retries by reading its existing result before
 
 test("An uncertain Settings response confirms matching committed metadata without a second write", async () => {
   const methods = [],
-    h = hookHarness(
-      "../app/live/api.ts",
-      { "../date-time": { clientTime: () => ({}) } },
-      {
-        Error,
-        fetch: async (_url, init) => {
-          methods.push(init.method || "GET");
-          return new Response(
-            JSON.stringify({
-              name: "Fictional committed name",
-              currency: "INR",
-              commit_id: "committed",
-            }),
-          );
-        },
-      },
-    );
+    h = apiClient(async (_url, init) => {
+      methods.push(init.method || "GET");
+      return new Response(
+        JSON.stringify({
+          name: "Fictional committed name",
+          currency: "INR",
+          commit_id: "committed",
+        }),
+      );
+    });
   const result = await h.exports.resumeWrite(
     "settings/name",
     options({ name: "Fictional committed name" }),
@@ -509,24 +466,17 @@ test("A ready signal preserves a confirmed-balance refusal from the canonical re
     message: "A confirmed balance would change.",
     account: "Assets:Bank:Willow",
   };
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": fixture().api, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url, init) => {
-        if (init.method) return Response.json({ state: "queued", save_attempt: "accepted" });
-        if (url.includes("/save-progress?"))
-          return Response.json({ cursor: "done", ready: ["drafts/item@accepted"] });
-        return Response.json({
-          state: "failed",
-          save_attempt: "accepted",
-          error: refusal.message,
-          refusal,
-        });
-      },
-    },
-  );
+  const h = apiClient(async (url, init) => {
+    if (init.method) return Response.json({ state: "queued", save_attempt: "accepted" });
+    if (url.includes("/save-progress?"))
+      return Response.json({ cursor: "done", ready: ["drafts/item@accepted"] });
+    return Response.json({
+      state: "failed",
+      save_attempt: "accepted",
+      error: refusal.message,
+      refusal,
+    });
+  }, fixture().api);
   try {
     await assert.rejects(
       h.exports.resumeWrite("drafts/item/usual", options({ rule_id: "rule" })),
@@ -542,23 +492,16 @@ test("A ready signal preserves a confirmed-balance refusal from the canonical re
 test("Retry after a lost bill acceptance reuses the draft and exact request bytes", async () => {
   const { api } = fixture(),
     posts = [];
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": api, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url, init) => {
-        if (init.method) {
-          posts.push([url, init.body]);
-          if (posts.length === 1) throw new TypeError("Acceptance lost");
-          return Response.json({ state: "queued", save_attempt: "accepted" });
-        }
-        if (url.includes("/save-progress?"))
-          return Response.json({ cursor: "done", ready: ["drafts/same@accepted"] });
-        return Response.json({ state: "added", save_attempt: "accepted", result: {} });
-      },
-    },
-  );
+  const h = apiClient(async (url, init) => {
+    if (init.method) {
+      posts.push([url, init.body]);
+      if (posts.length === 1) throw new TypeError("Acceptance lost");
+      return Response.json({ state: "queued", save_attempt: "accepted" });
+    }
+    if (url.includes("/save-progress?"))
+      return Response.json({ cursor: "done", ready: ["drafts/same@accepted"] });
+    return Response.json({ state: "added", save_attempt: "accepted", result: {} });
+  }, api);
   await assert.rejects(
     h.exports.request("drafts/same/bill", options({ stamp: "frozen", amount: "100.00" })),
   );

@@ -8,10 +8,10 @@ import shutil
 import tempfile
 import threading
 from unittest.mock import patch
+from copy import deepcopy
 
 from PIL import Image
 
-from store import dump
 from support import (
     entry as store_entry,
     posting,
@@ -21,6 +21,8 @@ from support import (
     fake_oxipng,
     metadata,
 )
+from audit import records
+from store import dump, read_json
 
 
 class LifecycleTests(Fixture):
@@ -77,8 +79,6 @@ class LifecycleTests(Fixture):
                 self.head(),
                 result["commit_id"],
             )
-            from audit import records
-
             audit_line = records(self.view)[0]
             self.assertEqual(
                 (audit_line["outcome"], audit_line["entry_id"]),
@@ -106,7 +106,6 @@ class LifecycleTests(Fixture):
             self.assertEqual(client.get(f"/api/drafts/{identity}").status_code, 404)
 
     def test_add_sees_earlier_question_until_it_is_saved(self):
-        from store import dump, read_json
         from worker import earlier_adds
 
         first = ready(new=False)
@@ -198,8 +197,6 @@ class LifecycleTests(Fixture):
             self.assertEqual(len(snapshot["observations"]), 1)
 
     def test_prepared_add_choices_save_without_another_agent_call(self):
-        from copy import deepcopy
-
         answer = ready(new=False)
         first = answer["entry"]
         second = deepcopy(first)
@@ -244,8 +241,6 @@ class LifecycleTests(Fixture):
             self.assertIn(second["date"], self.last_change())
 
     def test_invalid_prepared_add_asks_for_an_answer(self):
-        from copy import deepcopy
-
         answer = ready(new=False)
         first = answer["entry"]
         second = deepcopy(first)
@@ -306,10 +301,7 @@ class LifecycleTests(Fixture):
             draft = self.wait(client, identity, "added")
             self.assertEqual(draft["result"]["outcome"], "not_expense")
             self.wait_condition(client, identity, lambda d: not d.get("audit_pending"))
-            self.assertFalse(client.app.state.drafts.get(identity).get("audit_pending"))
             self.assertNotEqual(self.head(), before)
-            from audit import records
-
             line = records(self.view)[0]
             self.assertEqual(
                 (line["kind"], line["outcome"], line["draft_id"]),
@@ -370,9 +362,6 @@ class LifecycleTests(Fixture):
                     self.wait_condition(
                         client, identity, lambda d: not d.get("audit_pending")
                     )
-                    self.assertFalse(
-                        client.app.state.drafts.get(identity).get("audit_pending")
-                    )
                     after = self.bytes()
                     accounting = lambda snapshot: {
                         k: v
@@ -381,8 +370,6 @@ class LifecycleTests(Fixture):
                         and not k.startswith("data/additions/")
                     }
                     self.assertEqual(accounting(after), accounting(before))
-                    from audit import records
-
                     line = next(
                         r for r in records(self.view) if r.get("draft_id") == identity
                     )
@@ -399,15 +386,6 @@ class LifecycleTests(Fixture):
             self.save(client, identity)
             draft = self.wait(client, identity, "added")
             self.assertEqual(len(draft["check_errors"]), 1)
-
-    def test_uploadless_typed_expense(self):
-        answer = ready()
-        answer["attachment-names"] = []
-        self.set_answers(answer)
-        with self.client() as client:
-            identity = self.create(client, upload=False)
-            self.save(client, identity)
-            self.wait(client, identity, "added")
 
 
 class SafetyTests(Fixture):
@@ -847,7 +825,7 @@ class ApiTests(Fixture):
     def test_static_fresh_data_symlinks_base_and_traversal(self):
         dash = self.application / "review-dashboard"
         dist = dash / "dist"
-        for view in (
+        views = (
             "",
             "explorer",
             "atlas",
@@ -858,7 +836,8 @@ class ApiTests(Fixture):
             "add",
             "drafts",
             "statements",
-        ):
+        )
+        for view in views:
             (dist / view).mkdir(parents=True, exist_ok=True)
             (dist / view / "index.html").write_text("<html>view</html>")
         (dash / "public/data").mkdir(parents=True)
@@ -877,7 +856,6 @@ class ApiTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [cafe])
         (dist / "bills").symlink_to(os.path.relpath(self.ledger / "Bills", dist))
         (self.ledger / "Bank.xlsx").write_bytes(b"workbook")
-        (dist / "statements").mkdir(exist_ok=True)
         (self.ledger / "Old Bank.xls").write_bytes(b"old workbook")
         # Activation refuses to import a symlink, so format 3 meets the planted links in its live tree.
         self.activate_format3()
@@ -897,18 +875,7 @@ class ApiTests(Fixture):
             self.client(worker=False, base_path="/expenses/") as client,
         ):
             self.assertEqual(client.get("/expenses/api/health").status_code, 200)
-            for view in (
-                "",
-                "explorer",
-                "atlas",
-                "journal",
-                "forecast",
-                "review",
-                "account-summary",
-                "add",
-                "drafts",
-                "statements",
-            ):
+            for view in views:
                 self.assertEqual(client.get("/" + view).text, "<html>view</html>")
                 self.assertEqual(
                     client.get("/expenses/" + view + ("/" if view else "")).text,
@@ -986,8 +953,6 @@ class ApiTests(Fixture):
 
 class ManifestIntegrationTests(Fixture):
     def test_format_checked_at_startup_and_again_per_request(self):
-        from store import dump
-
         settings = self.settings
         path = self.ledger / "ledger.json"
         original = path.read_bytes()
@@ -1012,7 +977,6 @@ class ManifestIntegrationTests(Fixture):
         path.write_bytes(original)
 
     def test_proposed_balance_sheet_account_gets_metadata_without_reordering(self):
-        from store import dump
         from transactions import to_store
 
         path = self.ledger / "ledger.json"

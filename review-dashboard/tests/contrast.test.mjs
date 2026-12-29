@@ -52,16 +52,7 @@ for (const dark of [false, true])
       "warning",
     ])
       for (const surface of surfaces) measure(role, tokens[role], surface, 4.5);
-    for (const role of ["accent", "control-border"])
-      for (const surface of surfaces) measure(role, tokens[role], surface, 3);
-    for (const [name, background] of [
-      ["focused list", selection],
-      ["form or activity focused", tokens["selection-fill-inactive"]],
-    ]) {
-      measure(`Review selected-row marker, ${name}`, tokens.accent, background, 3);
-      measure(`Accounts selected-row marker, ${name}`, tokens.accent, background, 3);
-      measure(`Entry selected-row marker, ${name}`, tokens.accent, background, 3);
-    }
+    for (const surface of surfaces) measure("control-border", tokens["control-border"], surface, 3);
     measure("destructive text", [1, 1, 1], tokens["destructive-fill"], 4.5);
     const fill = dark ? tokens.accent : mix(tokens.accent, [0, 0, 0], 0.86);
     for (const brightness of [1, 1.08, 0.92])

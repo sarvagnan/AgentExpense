@@ -1,17 +1,12 @@
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
+import { createTestServer } from "./test-isolation.mjs";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { personaData } from "./persona-data.mjs";
-import { createTestServer } from "./test-isolation.mjs";
+import assert from "node:assert/strict";
 import { setMoneySettings, axisMoney } from "../scripts/formatting.mjs";
 
-const server = await createTestServer({
-  define: { "import.meta.env.DASHBOARD_TODAY": '""' },
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: "custom",
-});
+const server = await createTestServer();
 after(() => server.close());
 const { niceScale, placeLabels, comparisonWindows, defaultComparisonWindow, trendMonths } =
   await server.ssrLoadModule("/app/chart-scale.ts");

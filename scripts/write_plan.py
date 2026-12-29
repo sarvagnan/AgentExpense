@@ -13,6 +13,11 @@ class WriteRefusal(ValueError):
         self.details = refusal["details"]
 
 
+class NativePlanningError(ValueError):
+    def __init__(self):
+        super().__init__("This was not saved. You can try again.")
+
+
 class WriteInputs:
     """Keep the original dependencies through planning and the write callback."""
 
@@ -29,9 +34,23 @@ class WriteInputs:
 
 def make_plan(family, command, snapshot, context):
     """The native plan, not yet applied; a refusal raises WriteRefusal."""
-    from agentexpense_core import plan_write
+    from agentexpense_core import EvidenceBusy, WriteConflict
+    from ledger_lock import LedgerBusy, LedgerLockTimeout
 
-    plan, refusal = plan_write(dict(family=family, command=command), snapshot, context)
+    try:
+        from agentexpense_core import plan_write
+
+        plan, refusal = plan_write(
+            dict(family=family, command=command), snapshot, context
+        )
+    except (EvidenceBusy, LedgerBusy, LedgerLockTimeout, WriteConflict):
+        raise
+    except Exception as error:
+        log.error("Rust %s planning failed (%s)", family, type(error).__name__)
+        raise NativePlanningError from None
     if refusal:
+        if refusal["code"] == "missing_facts":
+            log.error("Rust %s planning failed (missing_facts)", family)
+            raise NativePlanningError
         raise WriteRefusal(refusal)
     return plan

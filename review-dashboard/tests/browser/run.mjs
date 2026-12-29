@@ -7,10 +7,9 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { cp, mkdir, mkdtemp, readFile, writeFile, rename, rm, open } from "node:fs/promises";
 import { spawn, execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { capture, contactSheet, shots } from "./capture.mjs";
 import { runSuite, validateBrowserFocus } from "./suites.mjs";
@@ -165,10 +164,6 @@ async function staging(persona) {
       filter,
       preserveTimestamps: true,
     });
-  const manifestPath = join(ledger, "ledger.json"),
-    fixtureManifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  fixtureManifest.auditStart = { after: null };
-  await writeFile(manifestPath, JSON.stringify(fixtureManifest, null, 2) + "\n");
   const fake = join(root, "fake-agent");
   await writeFile(
     fake,
@@ -216,22 +211,6 @@ async function staging(persona) {
     cwd: app,
     env,
     log: join(root, "build.log"),
-  });
-  const vite = createRequire(join(dash, "package.json")).resolve("vite");
-  const { build } = await import(pathToFileURL(vite).href);
-  await build({
-    root: dash,
-    configFile: false,
-    publicDir: false,
-    logLevel: "warn",
-    build: {
-      outDir: "dist/test-modules",
-      lib: {
-        entry: join(dash, "scripts/formatting.mjs"),
-        formats: ["es"],
-        fileName: () => "formatting.mjs",
-      },
-    },
   });
   // The page data and build above read the fixture's readable files; the server reads only SQLite.
   await run(python, [join(app, "scripts/fixtures/sqlite_ledger.py"), ledger], {
@@ -304,28 +283,6 @@ async function launch(engine, root) {
     const appData = join(root, "firefox-app-data");
     await mkdir(appData, { recursive: true });
     options.env = { ...process.env, CFFIXED_USER_HOME: appData };
-  }
-  if (engine === "chromium") {
-    const data = JSON.parse(
-      await readFile(join(cache, "node_modules/playwright-core/browsers.json"), "utf8"),
-    );
-    const revision = data.browsers.find(
-      (browser) => browser.name === "chromium-headless-shell",
-    ).revision;
-    const browserRoot =
-      process.env.PLAYWRIGHT_BROWSERS_PATH ||
-      (process.platform === "darwin"
-        ? join(homedir(), "Library/Caches/ms-playwright")
-        : join(homedir(), ".cache/ms-playwright"));
-    options.executablePath = join(
-      browserRoot,
-      `chromium_headless_shell-${revision}`,
-      process.platform === "darwin"
-        ? `chrome-headless-shell-mac-${process.arch === "arm64" ? "arm64" : "x64"}`
-        : "chrome-headless-shell-linux64",
-      "chrome-headless-shell",
-    );
-    assert.ok(!options.executablePath.includes(".app/"));
   }
   return pw[engine].launch(options);
 }
@@ -416,20 +373,6 @@ try {
     stage = await staging(persona);
     for (const engine of engines) {
       activeBrowser = await launch(engine, stage.root);
-      // The approved mockups live in the ignored tmp/ folder, so a published checkout (CI) has none.
-      const mockups = join(source, "tmp/mockups/index.html");
-      if (persona === personas[0] && engine === engines[0] && !existsSync(mockups))
-        console.log("Mockup packaging check not run: tmp/mockups is not in this checkout");
-      if (persona === personas[0] && engine === engines[0] && existsSync(mockups)) {
-        const context = await activeBrowser.newContext(),
-          page = await context.newPage();
-        await page.route("**/*", (route) =>
-          route.request().url().startsWith("file:") ? route.continue() : route.abort(),
-        );
-        await page.goto("file://" + mockups);
-        assert.ok((await page.title()).includes("mockup"));
-        await context.close();
-      }
       await runSuite({
         browser: activeBrowser,
         engine,

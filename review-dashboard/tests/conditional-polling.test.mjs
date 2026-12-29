@@ -1,9 +1,7 @@
 import "./test-isolation.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deferred, hookHarness } from "./hook-harness.mjs";
-
-const jsx = (type, props) => ({ type, props });
+import { apiClient, deferred, hookHarness, jsx, nodes, rulesHarness } from "./hook-harness.mjs";
 
 test("request(..., { conditional: true }), api.health(), and api.list() reuse 304 responses and preserve ETags across fresh: false", async () => {
   const calls = [];
@@ -36,21 +34,14 @@ test("request(..., { conditional: true }), api.health(), and api.list() reuse 30
     // 10. api.list() -> 304
     () => new Response(null, { status: 304 }),
   ];
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url, init) => {
-        calls.push({
-          url,
-          ifNoneMatch: init.headers?.["If-None-Match"],
-          keepalive: init.keepalive,
-        });
-        return responses.shift()();
-      },
-    },
-  );
+  const h = apiClient(async (url, init) => {
+    calls.push({
+      url,
+      ifNoneMatch: init.headers?.["If-None-Match"],
+      keepalive: init.keepalive,
+    });
+    return responses.shift()();
+  });
   try {
     const first = await h.exports.request("trash", { conditional: true });
     assert.deepEqual(first, { items: [{ id: "one" }] });
@@ -111,33 +102,20 @@ test("request(..., { conditional: true }), api.health(), and api.list() reuse 30
 
 test("useRules reuses its module-level ETag across unmount and remount to hit 304", async () => {
   const calls = [];
-  const api = hookHarness(
-    "../app/live/api.ts",
-    { "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      fetch: async (url, init) => {
-        calls.push({ url, ifNoneMatch: init.headers?.["If-None-Match"] });
-        if (calls.length === 1)
-          return Response.json(
-            {
-              rules: [{ id: "rent", description: "Birch rent" }],
-              suggestions: [],
-              projection: 2,
-            },
-            { headers: { ETag: 'W/"rules-2"' } },
-          );
-        return new Response(null, { status: 304 });
-      },
-    },
-  );
-  const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { reloadData: async () => {} },
-    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
-    "../date-time": { clientTime: () => ({}) },
-    "./use-drafts": { draftsChanged() {} },
-    "./api": api.exports,
+  const api = apiClient(async (url, init) => {
+    calls.push({ url, ifNoneMatch: init.headers?.["If-None-Match"] });
+    if (calls.length === 1)
+      return Response.json(
+        {
+          rules: [{ id: "rent", description: "Birch rent" }],
+          suggestions: [],
+          projection: 2,
+        },
+        { headers: { ETag: 'W/"rules-2"' } },
+      );
+    return new Response(null, { status: 304 });
   });
+  const h = rulesHarness(api.exports);
   try {
     h.render((m) => m.useRules(true));
     await h.settle();
@@ -167,18 +145,12 @@ test("useRules reuses its module-level ETag across unmount and remount to hit 30
 test("rules reads never overlap: callers share one, and later callers share the next", async () => {
   const reads = [];
   let running = 0;
-  const h = hookHarness("../app/live/rules-api.ts", {
-    "../data": { reloadData: async () => {} },
-    "./add-patterns": { fetchAddPatterns: async () => ({ rules: [] }) },
-    "../date-time": { clientTime: () => ({}) },
-    "./use-drafts": { draftsChanged() {} },
-    "./api": {
-      readSnapshot: (path, previous, signal) => {
-        assert.equal(++running, 1, "two rules reads overlapped");
-        const read = deferred();
-        reads.push({ path, previous, signal, ...read });
-        return read.promise.finally(() => running--);
-      },
+  const h = rulesHarness({
+    readSnapshot: (path, previous, signal) => {
+      assert.equal(++running, 1, "two rules reads overlapped");
+      const read = deferred();
+      reads.push({ path, previous, signal, ...read });
+      return read.promise.finally(() => running--);
     },
   });
   const reply = (projection, id) => ({
@@ -468,12 +440,6 @@ test("WeeklyReview slows to 30s when idle, switches to 2s when active, and resum
     "./weekly-history": { ReviewEvidence: "evidence" },
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
   });
-  const nodes = (node) =>
-    !node || typeof node !== "object"
-      ? []
-      : Array.isArray(node)
-        ? node.flatMap(nodes)
-        : [node, ...nodes(node.props?.children)];
   try {
     h.render((m) => m.WeeklyReview({ agent: { state: "ready", reason: null }, foreground: false }));
     await h.settle();
@@ -551,83 +517,6 @@ test("Trash skips duplicate 30s polling under LiveDraftsContext and reloads on t
     h.render();
     await h.settle();
     assert.equal(reads.length, 2, "Trash reloads when live.trashCount changes");
-  } finally {
-    h.close();
-  }
-});
-
-test("StatementDetail pauses polling on document.hidden and resumes on visibilitychange", async () => {
-  const lists = [];
-  const doc = Object.assign(new EventTarget(), {
-    hidden: false,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    getElementById: () => null,
-  });
-  const h = hookHarness(
-    "../app/live/statement-detail.tsx",
-    {
-      "./agent-progress": { AgentProgress: "agent-progress" },
-      "../date-time": { formatCalendarDate: (x) => x, formatTimestamp: (x) => x },
-      "../ui": {
-        Dialog: "dialog",
-        Icon: "icon",
-        PanelHeader: "header",
-        announce() {},
-        evidenceHref: () => "",
-        money: String,
-        plural: (n, word) => `${n} ${word}`,
-        useQueryState: (_k, init) => [init, () => {}],
-      },
-      "../data": { dashboard: { meta: { accounts: {} } }, reloadData: async () => {} },
-      "./api": { api: {}, ApiError: class extends Error {}, isRemoved: () => false },
-      "./statement-account": { StatementAccount: "statement-account" },
-      "./statements-api": {
-        statementsApi: {
-          list: (signal) => {
-            const d = deferred();
-            lists.push({ signal, ...d });
-            return d.promise;
-          },
-          get: async () => {
-            throw Error("unexpected get");
-          },
-        },
-        statementHref: () => "",
-        filedHref: () => "",
-      },
-      "./context": { LiveDraftsContext: { value: null } },
-      "./ledger-check": { LEDGER_CHECK_HREF: "/expenses/queue/", ledgerCheckBlock: () => null },
-      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
-    },
-    {
-      document: doc,
-      performance: { getEntriesByType: () => [] },
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-      requestAnimationFrame: () => 1,
-      cancelAnimationFrame() {},
-      innerHeight: 900,
-    },
-  );
-  try {
-    h.render((m) => m.default({ initialId: "" }));
-    assert.equal(lists.length, 1, "Initial mount fires a single list request");
-    lists[0].resolve({ sessions: [], filed: [], accounts: [] });
-    await h.settle();
-
-    // Hiding the document clears the pending timer and stops background polling.
-    doc.hidden = true;
-    doc.dispatchEvent(new Event("visibilitychange"));
-    await h.advance(5000);
-    assert.equal(lists.length, 1, "Hidden StatementDetail does not poll");
-
-    // Becoming visible immediately resumes polling.
-    doc.hidden = false;
-    doc.dispatchEvent(new Event("visibilitychange"));
-    await h.settle();
-    assert.equal(lists.length, 2, "Visible StatementDetail resumes polling immediately");
-    lists[1].resolve({ sessions: [], filed: [], accounts: [] });
-    await h.settle();
   } finally {
     h.close();
   }

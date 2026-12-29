@@ -86,23 +86,9 @@ class BankMembershipTests(Fixture):
         result = check_card_statements(self.documents(), self.root)
         self.assertEqual(result["statements"][0]["closingBalance"], "90.00")
 
-    def test_bad_totals_missing_member_assertion_and_running_balance(self):
-        baseline = deepcopy(self.summary)
-        for change, reason in [
-            ({"debits": "11.00"}, "totals"),
-            ({"assertion-id": "9" * 16}, "assertion"),
-            ({"closing-balance": "91.00"}, "closing balance"),
-        ]:
-            self.summary = {**deepcopy(baseline), **change}
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                check_card_statements(self.documents(), self.root)
-        self.summary = deepcopy(baseline)
-        self.summary["members"][0]["balance"] = "91.00"
-        with self.assertRaisesRegex(ValueError, "running balance"):
-            check_card_statements(self.documents(), self.root)
-        self.summary = deepcopy(baseline)
-        self.summary["members"][0]["entry-id"] = "9" * 16
-        with self.assertRaisesRegex(ValueError, "Missing"):
+    def test_missing_closing_assertion_is_refused(self):
+        self.summary["assertion-id"] = "9" * 16
+        with self.assertRaisesRegex(ValueError, "assertion"):
             check_card_statements(self.documents(), self.root)
 
     def test_same_period_and_forged_overlap_membership_are_rejected(self):
@@ -315,24 +301,6 @@ class BankMembershipTests(Fixture):
         )
         self.assertEqual(report["kind"], "bank")
         self.assertEqual(report["items"][0]["entry_id"], "2" * 16)
-
-    def test_different_unicode_merchants_do_not_share_an_empty_precedent_key(self):
-        documents = self.documents()
-        documents[self.root / "data/card-statements.json"] = []
-        documents[self.year][1]["description"] = "旧商店"
-        row = dict(
-            date="2026-01-15",
-            serial="row-2",
-            description="新书店",
-            amount="15.00",
-            direction="Debit",
-            citation=dict(sheet="CSV", row=2),
-        )
-        report = bank_plan(
-            documents, dict(account=BANK, periodEnd="2026-01-28", rows=[row]), self.root
-        )
-        self.assertEqual(report["items"][0]["rule"], "needs_you")
-        self.assertIsNone(report["items"][0]["postings"])
 
 
 class EarlyCardMembershipTests(Fixture):

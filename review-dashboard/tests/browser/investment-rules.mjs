@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
+import { ruleOperation } from "./idle.mjs";
 
 /** The investment destination, saved rule and cash budget in every persona/engine/size. */
 export async function runInvestmentRules({
   page,
-  base,
   persona,
   expect,
   control,
@@ -15,21 +15,10 @@ export async function runInvestmentRules({
   resetDrafts,
 }) {
   const published = async () => {
-    await expect
-      .poll(
-        async () => {
-          const response = await fetch(base + "api/data-status");
-          assert.ok(response.ok);
-          const status = await response.json();
-          assert.ok(
-            !status.refresh_error,
-            status.refresh_error || "Published views have no refresh error",
-          );
-          return !status.data_stale && !status.updating;
-        },
-        { timeout: 120000 },
-      )
-      .toBe(true);
+    const status = await control("data-refresh", { mode: "wait" });
+    assert.ok(!status.refresh_error, status.refresh_error);
+    assert.equal(status.data_stale, false);
+    assert.equal(status.updating, false);
   };
   const numeric = (text) => Number(text.replace(/[^0-9.-]/g, ""));
   const fact = async (facts, label) => {
@@ -69,13 +58,7 @@ export async function runInvestmentRules({
   await overflow("Investment rule editor");
   await snap("investment-editor");
   await editor.getByLabel("Description", { exact: true }).fill("SIP reserve contribution");
-  const [response] = await Promise.all([
-    page.waitForResponse(
-      (r) => r.url().includes("/api/rules/operations/") && r.request().method() === "POST",
-    ),
-    editor.getByRole("button", { name: "Save rule", exact: true }).click(),
-  ]);
-  assert.ok(response.ok(), await response.text());
+  await ruleOperation(page, editor.getByRole("button", { name: "Save rule", exact: true }));
   await expect(editor).toHaveCount(0);
   await expect(row("SIP reserve contribution")).toContainText("Money set aside");
   await page.getByRole("combobox", { name: "Sort rules", exact: true }).selectOption("amount");
@@ -115,13 +98,7 @@ export async function runInvestmentRules({
     .selectOption("Assets:Rule Reserve");
   await fresh.getByLabel("Schedule", { exact: true }).selectOption("year");
   await fresh.getByLabel("Next date", { exact: true }).fill("2026-11-20");
-  const [made] = await Promise.all([
-    page.waitForResponse(
-      (r) => r.url().includes("/api/rules/operations/") && r.request().method() === "POST",
-    ),
-    fresh.getByRole("button", { name: "Save rule", exact: true }).click(),
-  ]);
-  assert.ok(made.ok(), await made.text());
+  await ruleOperation(page, fresh.getByRole("button", { name: "Save rule", exact: true }));
   await expect(fresh).toHaveCount(0);
   await published();
   await go("forecast/");

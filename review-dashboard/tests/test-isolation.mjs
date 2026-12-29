@@ -6,13 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readFileSync,
   readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
-  mkdtempSync,
 } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, symlink } from "node:fs/promises";
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
@@ -36,35 +34,10 @@ export function temporaryPath(path) {
   return target;
 }
 
-const ownRoot = !process.env.EXPENSES_TEST_TMP;
-export const testArtifacts = temporaryPath(
-  process.env.EXPENSES_TEST_TMP || mkdtempSync("/tmp/expense-dashboard-tests-"),
-);
-if (ownRoot) process.once("exit", () => rmSync(testArtifacts, { recursive: true, force: true }));
-mkdirSync(testArtifacts, { recursive: true });
-function cachePath(name, fallback) {
-  // npm may inject its ordinary home cache into lifecycle scripts. Redirect it;
-  // preserve an explicitly staged cache so offline fixture commands can reuse it.
-  try {
-    if (process.env[name]) return temporaryPath(process.env[name]);
-  } catch {
-    /* An inherited home cache is not a test output directory. */
-  }
-  return join(testArtifacts, fallback);
-}
+export const testArtifacts = temporaryPath(process.env.EXPENSES_TEST_TMP);
 for (const name of ["STAGE", "ADD_SHOTS", "STATEMENTS_FINISH_FIXTURE"]) {
   if (process.env[name]) temporaryPath(process.env[name]);
 }
-Object.assign(process.env, {
-  EXPENSES_TEST_TMP: testArtifacts,
-  TMPDIR: testArtifacts,
-  npm_config_update_notifier: "false",
-  npm_config_cache: cachePath("npm_config_cache", "npm-cache"),
-  UV_CACHE_DIR: cachePath("UV_CACHE_DIR", "uv-cache"),
-  NODE_COMPILE_CACHE: cachePath("NODE_COMPILE_CACHE", "node-compile-cache"),
-  PYTHONDONTWRITEBYTECODE: "1",
-});
-
 export const artifactPath = (name) => temporaryPath(join(testArtifacts, name));
 const ownedDirectories = new Set();
 export const temporaryDirectory = async (prefix) => {
@@ -238,5 +211,10 @@ export async function disposableDashboard(work = undefined) {
 export async function createTestServer(options = {}) {
   const { createServer } = await import("vite");
   const { dash } = await disposableDashboard();
-  return createServer({ ...options, root: dash });
+  return createServer({
+    server: { middlewareMode: true, hmr: false, ws: false },
+    appType: "custom",
+    ...options,
+    root: dash,
+  });
 }

@@ -128,12 +128,6 @@ pub struct ItemVersions {
     after: BTreeMap<String, Map<String, Value>>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct State {
-    pub change_id: String,
-    pub canonical_manifest: bool,
-}
-
 pub(super) fn plan(
     command: Command,
     mut snapshot: Snapshot,
@@ -418,8 +412,7 @@ fn change_name(name: String, mut snapshot: Snapshot, context: Context) -> Result
         return Err(Refusal::new("invalid_name", "Enter a name on one line"));
     }
     let mut manifest = snapshot.manifest()?;
-    let state = snapshot.setup.as_ref().ok_or_else(missing_facts)?;
-    let paths = if state.canonical_manifest && manifest["name"] == name {
+    let paths = if manifest["name"] == name {
         json!([])
     } else {
         json!([{"path": MANIFEST, "status": "modified"}])
@@ -430,7 +423,7 @@ fn change_name(name: String, mut snapshot: Snapshot, context: Context) -> Result
     audit.extend([
         ("actor".into(), json!(context.actor)),
         ("message".into(), json!(message)),
-        ("change_id".into(), json!(state.change_id)),
+        ("change_id".into(), json!("")),
         ("commit".into(), Value::Null),
         ("entries".into(), json!([])),
         ("rules".into(), json!([])),

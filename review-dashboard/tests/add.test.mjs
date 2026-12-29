@@ -1,18 +1,13 @@
-import "./test-isolation.mjs";
 import { createTestServer } from "./test-isolation.mjs";
 import { loadPublishedData } from "./load-data.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
 test("Add visit recovery tolerates disabled and malformed storage and caps results", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   const old = { storage: globalThis.sessionStorage, window: globalThis.window };
   try {
-    const data = await loadPublishedData(server);
-    (await server.ssrLoadModule("/app/data.ts")).setData(data);
+    await loadPublishedData(server);
     let raw = "broken",
       events = 0;
     globalThis.sessionStorage = {
@@ -57,10 +52,7 @@ test("Add visit recovery tolerates disabled and malformed storage and caps resul
 });
 
 test("Add result labels derive only from expense, receipt and statement states", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const { draftStatus, statementStatus } = await server.ssrLoadModule(
       "/app/live/add-results.tsx",

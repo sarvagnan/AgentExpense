@@ -1,19 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
 import test from "node:test";
-import ts from "typescript";
+import { apiClient } from "./hook-harness.mjs";
 
 test("late reads and autosave writes stop on pagehide; in-flight requests and pageshow recovery survive", async () => {
-  const source = ts.transpileModule(
-    readFileSync(new URL("../app/live/api.ts", import.meta.url), "utf8").replace(
-      "import.meta.env.BASE_URL",
-      "'/expenses/'",
-    ),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-  ).outputText;
-  const window = new EventTarget(),
-    exports = {};
   let calls = 0,
     release,
     signal;
@@ -25,24 +14,10 @@ test("late reads and autosave writes stop on pagehide; in-flight requests and pa
       release = () => resolve(new Response("{}"));
     });
   };
-  vm.runInNewContext(source, {
-    exports,
-    window,
-    fetch,
-    DOMException,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    require: (name) =>
-      name === "./direct-writes"
-        ? {
-            writeSnapshot: () => [],
-            enqueueWrite: (_path, _options, send) => send(),
-            committedResult: (_path, send) => send(),
-          }
-        : { clientTime: () => ({}) },
-  });
-  const { request } = exports;
+  const {
+    events: window,
+    exports: { request },
+  } = apiClient(fetch);
   const inflight = request("drafts", { method: "POST" });
   window.dispatchEvent(new Event("pagehide"));
   for (const method of ["GET", "POST", "PATCH"])
@@ -59,35 +34,10 @@ test("late reads and autosave writes stop on pagehide; in-flight requests and pa
 });
 
 test("small JSON autosaves use keepalive, while large text and explicit transport choices remain supported", async () => {
-  const source = ts.transpileModule(
-    readFileSync(new URL("../app/live/api.ts", import.meta.url), "utf8").replace(
-      "import.meta.env.BASE_URL",
-      "'/expenses/'",
-    ),
-    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-  ).outputText;
-  const options = [],
-    exports = {},
-    window = new EventTarget();
-  vm.runInNewContext(source, {
-    exports,
-    window,
-    fetch: async (_url, init) => {
-      options.push(init);
-      return new Response("{}");
-    },
-    DOMException,
-    AbortController,
-    setTimeout,
-    clearTimeout,
-    require: (name) =>
-      name === "./direct-writes"
-        ? {
-            writeSnapshot: () => [],
-            enqueueWrite: (_path, _options, send) => send(),
-            committedResult: (_path, send) => send(),
-          }
-        : { clientTime: () => ({}) },
+  const options = [];
+  const { exports } = apiClient(async (_url, init) => {
+    options.push(init);
+    return new Response("{}");
   });
   await exports.api.create("Fictional expense, 12, paid with cash", null);
   await exports.api.edit("fictional", "Updated words", null);

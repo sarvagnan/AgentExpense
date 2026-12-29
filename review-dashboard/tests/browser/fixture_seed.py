@@ -1,6 +1,5 @@
 """Audited, rollback-safe seeding for the disposable browser host only."""
 
-import hashlib
 import json
 from pathlib import Path
 import secrets
@@ -77,7 +76,7 @@ def save_fixture(settings, get_changes, result, description, *, files=None, even
                 evidence=evidence,
                 receipt=dict(
                     operation_id=secrets.token_hex(16),
-                    request_hash=hashlib.sha256(secrets.token_bytes(16)).hexdigest(),
+                    request_hash=secrets.token_hex(32),
                     result=result,
                 ),
                 actor="agent",

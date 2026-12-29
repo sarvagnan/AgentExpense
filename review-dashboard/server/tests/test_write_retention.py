@@ -151,9 +151,7 @@ class RetentionWrite(WriteCase):
         )
 
     def run_settings(self, settings, *, approve=False, token=None):
-        service = Retention(
-            settings, Drafts(settings.ledger, clock=lambda: NOW), lambda: NOW
-        )
+        service = self.service(settings)
         body = dict(
             action="settings", limits=LIMITS, reason='Review "limits"\nnow', **CLIENT
         )
@@ -188,20 +186,19 @@ class RetentionWrite(WriteCase):
         self.assertEqual(observed["result"]["limits"], LIMITS)
         self.assertEqual(len(observed["messages"]), 3)
 
-    def test_missing_confirmation(self):
-        observed = self.write(
-            self.run_settings, refusals={CONFIRM: "confirmation_required"}
-        )
-        self.assertEqual(observed["refusal"], ("confirmation_required", CONFIRM, None))
-        self.assertEqual(observed["files"], self.files())
-
-    def test_stale_confirmation(self):
-        observed = self.write(
-            lambda settings: self.run_settings(settings, token="old-token"),
-            refusals={CONFIRM: "confirmation_required"},
-        )
-        self.assertEqual(observed["refusal"], ("confirmation_required", CONFIRM, None))
-        self.assertEqual(observed["files"], self.files())
+    def test_unapproved_time_limits_change_nothing(self):
+        for token in (None, "old-token"):
+            with self.subTest(token=token):
+                observed = self.write(
+                    lambda settings, token=token: self.run_settings(
+                        settings, token=token
+                    ),
+                    refusals={CONFIRM: "confirmation_required"},
+                )
+                self.assertEqual(
+                    observed["refusal"], ("confirmation_required", CONFIRM, None)
+                )
+                self.assertEqual(observed["files"], self.files())
 
     def test_time_limit_preview_does_not_release_expired_claim(self):
         service = self.service(self.settings)

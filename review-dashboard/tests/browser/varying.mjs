@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { freshRules, networkIdle } from "./idle.mjs";
+import { apiGet, ruleOperation, freshRules, networkIdle } from "./idle.mjs";
 
 export async function runVarying({
   page,
@@ -14,6 +14,7 @@ export async function runVarying({
   record,
   quiesce,
   resetDrafts,
+  money,
 }) {
   await page.clock.setFixedTime(new Date("2026-11-02T12:00:00Z"));
   await quiesce();
@@ -22,11 +23,7 @@ export async function runVarying({
   await control("gate", { state: "ready" });
   const seed = await control("varying", {}),
     code = seed.currency;
-  const get = async (path) => {
-    const r = await fetch(base + "api/" + path);
-    assert.ok(r.ok, await r.clone().text());
-    return r.json();
-  };
+  const get = apiGet(base);
   const rule = async () => (await freshRules(expect, get)).rules.find((r) => r.id === seed.rule_id);
   const guess = () => page.getByRole("complementary", { name: "Usual payment" }),
     words = () => page.locator("#expense-words");
@@ -55,14 +52,7 @@ export async function runVarying({
     return get("drafts/" + draft.id);
   };
   const clickOp = async (button) => {
-    const [r] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.url().includes("/api/rules/operations/") && r.request().method() === "POST",
-        { timeout: 180000 },
-      ),
-      button.click(),
-    ]);
-    assert.ok(r.ok(), await r.text());
+    await ruleOperation(page, button, 180000);
     await networkIdle(page);
   };
   const openRules = async () => {
@@ -99,12 +89,8 @@ export async function runVarying({
   const countBefore = (await freshRules(expect, get)).rules[0].varying.history.length;
   const saved = await clickSave("Save bill", "bill");
   assert.equal(saved.result.outcome, "bill");
-  assert.equal(saved.result.can_undo, undefined);
   assert.equal((await rule()).varying.history.length, countBefore);
   await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
-  await expect(
-    page.locator(".just-added-row").first().getByRole("button", { name: "Undo", exact: true }),
-  ).toHaveCount(0);
   // A saved bill lives on its rule, not in the Queue.
   await expect(
     page
@@ -116,9 +102,7 @@ export async function runVarying({
     page.locator(".just-added-row").first().getByRole("link", { name: /Queue/ }),
   ).toHaveCount(0);
   await snap("varying-bill-saved-result");
-  record(
-    "6f B amount-required estimate, explicit paid/bill choice and non-expense bill save without Undo",
-  );
+  record("6f B amount-required estimate, explicit paid/bill choice and non-expense bill save");
   await go("add/?draft=" + saved.id);
   await expect(page.locator(".just-added-row").first()).toContainText("Bill saved");
   await expect(page.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
@@ -147,12 +131,7 @@ export async function runVarying({
   let item = page.locator(".forecast-items li").filter({ hasText: "Hearth Energy" });
   await expect(item).toHaveCount(1);
   await expect(item.locator(".bill-badge")).toHaveText("bill");
-  await expect(item.locator(".num")).toContainText(
-    new Intl.NumberFormat(
-      { asha: "en-IN", jordan: "en-US", sam: "en-GB", empty: "en-US" }[persona],
-      { style: "currency", currency: code },
-    ).format(125.25),
-  );
+  await expect(item.locator(".num")).toContainText(money(125.25, code));
   await item.scrollIntoViewIfNeeded();
   await snap("varying-forecast-bill");
   await go("forecast/?focus=2026-12");

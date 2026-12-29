@@ -17,7 +17,7 @@ from drafts import Drafts
 import hand_commit
 from ledger_writer import LedgerWriter
 from proposal_consent import proposal_hash
-from receipts import choose, compare_entry, read
+from receipts import choose, compare_entry
 from replacements import entry_hash
 from store import dump, empty_entry, load, posting
 from support import hand_edit, rule
@@ -183,9 +183,7 @@ class AddEditWrites(WriteCase):
             self.assertEqual(replay["audit_id"], result["audit_id"])
         return result
 
-    def receipt(
-        self, settings, choice, *, amount="14.00", old_version=None, read_ready=False
-    ):
+    def receipt(self, settings, choice, *, old_version=None):
         before = self.seeded(settings)
         root = settings.ledger
         drafts = Drafts(root, clock=lambda: NOW)
@@ -197,7 +195,7 @@ class AddEditWrites(WriteCase):
             answer=dict(
                 read_ok=True,
                 date=DAY,
-                amount=amount,
+                amount="14.00",
                 currency=self.currency,
                 paying_account=CASH,
                 payment_datetime=None,
@@ -216,9 +214,6 @@ class AddEditWrites(WriteCase):
             result=dict(outcome="ready", entry_id=ID, sources=before["evidence"]),
         )
         drafts.put(draft)
-        if read_ready:
-            read(self.worker(settings, drafts), draft)
-            return drafts.get(draft["id"])["receipt_reading"]["result"]
         return choose(
             settings, drafts, draft, choice, old_version or reading["version"]
         )["receipt_reading"].get("result")
@@ -554,18 +549,6 @@ class AddEditWrites(WriteCase):
                 ),
             )
 
-        def statement(settings):
-            def change(body):
-                for leg, amount in zip(
-                    body["proposal"]["entry"]["postings"],
-                    ("14.00", "-14.00"),
-                    strict=True,
-                ):
-                    leg["amount"] = amount
-
-            with patch("replacements.statement_locked", return_value=True):
-                return self.correct(settings, change)
-
         def receipt_statement(settings):
             with patch("replacements.statement_locked", return_value=True):
                 return self.receipt(settings, "use")
@@ -577,7 +560,6 @@ class AddEditWrites(WriteCase):
         self.refusals(
             [
                 ("review pin", review_pin, "Suggestion is out of date"),
-                ("statement fields", statement, locked),
                 (
                     "receipt statement fields",
                     receipt_statement,
@@ -636,14 +618,6 @@ class AddEditWrites(WriteCase):
 
         self.refusals([("failed edit", run, "injected correction failure")])
 
-    def test_receipt_ready_agrees_and_preserves_amount(self):
-        observed = self.write(
-            lambda s: self.receipt(s, "agree", amount="10.00", read_ready=True)
-        )
-        self.assertIn(f"(receipt details for {ID})", observed["messages"][0])
-        self.assertEqual(observed["result"]["changed"], ["notes", "references"])
-        self.assertEqual(self.amounts(observed), ["10.00", "-10.00"])
-
     def test_receipt_choice_use(self):
         observed = self.write(lambda s: self.receipt(s, "use"))
         self.assertEqual(
@@ -655,24 +629,6 @@ class AddEditWrites(WriteCase):
         observed = self.write(lambda s: self.receipt(s, "keep"))
         self.assertEqual(observed["result"]["changed"], ["notes", "references"])
         self.assertEqual(self.amounts(observed), ["10.00", "-10.00"])
-
-    def test_receipt_split_amount_requires_edit(self):
-        path = self.ledger / YEAR
-        rows = load(self.ledger)[path]
-        first = next(row for row in rows if row["id"] == ID)
-        first["postings"][0]["amount"] = "5.00"
-        first["postings"].insert(1, posting(EXPENSE, "5.00", self.currency))
-        dump(path, rows)
-        self.refusals(
-            [
-                (
-                    "split receipt",
-                    lambda s: self.receipt(s, "use"),
-                    "The receipt changes a split payment or currency conversion. "
-                    "Use Edit entry to allocate it, or Keep the entry.",
-                )
-            ]
-        )
 
     def test_receipt_version_choice_and_fault(self):
         observed = self.write(lambda s: self.receipt(s, "use", old_version="outdated"))

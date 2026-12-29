@@ -409,7 +409,10 @@ class BankApply(Fixture):
                 "/api/statements/filed/2026-01-28", params={"account": BANK}
             )
             self.assertEqual(filed.status_code, 200, filed.text)
-            self.assertTrue(all(r["entry_id"] for r in filed.json()["rows"]))
+            payload = filed.json()
+            self.assertEqual(payload["summary"], summary)
+            self.assertEqual(len(payload["rows"]), 2)
+            self.assertTrue(all(row["entry_id"] for row in payload["rows"]))
 
     def test_overlapping_reference_and_balance_skips_without_double_entries(self):
         sessions = self.setup_bank()
@@ -882,7 +885,6 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
     def test_every_persona_pdf_applies_with_preserved_existing_entries(self):
         from dataclasses import replace
         import shutil
-        import threading
 
         for persona in ("asha", "jordan", "sam", "empty"):
             with self.subTest(persona=persona):

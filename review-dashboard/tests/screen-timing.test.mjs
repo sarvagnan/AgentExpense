@@ -1,7 +1,7 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deferred, hookHarness } from "./hook-harness.mjs";
+import { deferred, hookHarness, jsx, nodes, storageOf } from "./hook-harness.mjs";
 
 // Review, rules, receipt and statement screens: each test holds the real hook's I/O open,
 // acts, releases it late and checks that the newer state survives.
@@ -197,7 +197,6 @@ function ruleGuessHarness(instant) {
     save() {},
     setUsualCard() {},
   };
-  const element = (type, props) => ({ type, props });
   const rules = [
     { id: "birch", description: "Birch rent", postings: [] },
     { id: "music", description: "Clover music", postings: [] },
@@ -229,14 +228,8 @@ function ruleGuessHarness(instant) {
         },
       },
     },
-    "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
   });
-  const nodes = (node) =>
-    !node || typeof node !== "object"
-      ? []
-      : Array.isArray(node)
-        ? node.flatMap(nodes)
-        : [node, ...nodes(node.props?.children)];
   const render = () =>
     h.render((m) =>
       m.RuleGuess({ composer: { ...composer, previewText: composer.form.text }, online: true }),
@@ -280,14 +273,9 @@ test("Pick-list Not this stays dismissed when the held authoritative match arriv
   }
 });
 
-function handHarness(
-  directWrites = { subscribeWrites: () => () => {}, writeSnapshot: () => [] },
-  correction = false,
-  options = {},
-) {
+function handHarness(correction = false, stored = new Map(), writes = []) {
   const calls = [],
-    holds = {},
-    stored = options.stored || new Map();
+    holds = {};
   const hold = (name) => {
     const d = deferred();
     (holds[name] ??= []).push(d);
@@ -322,13 +310,12 @@ function handHarness(
       return hold("discard");
     },
   };
-  const element = (type, props) => ({ type, props });
   const h = hookHarness(
     "../app/live/hand-finish.tsx",
     {
       "../review/suggestion-diff": { SuggestionBanner: () => null },
-      "./direct-writes": directWrites,
       "./retained-state": "actual",
+      "./direct-writes": { subscribeWrites: () => () => {}, writeSnapshot: () => writes },
       "./balance-refusal": { BalanceNotice: "notice", balanceSource: () => "" },
       "../date-time": { formatCalendarDate: (x) => x },
       "../ui": {
@@ -351,14 +338,10 @@ function handHarness(
         fileUrl: () => "",
         upload: async () => {},
       },
-      "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
     },
     {
-      sessionStorage: {
-        getItem: (key) => stored.get(key) ?? null,
-        setItem: (key, value) => stored.set(key, value),
-        removeItem: (key) => stored.delete(key),
-      },
+      sessionStorage: storageOf(stored),
       fetch: async () => ({ ok: true }),
     },
   );
@@ -378,13 +361,6 @@ function handHarness(
         }
       : {}),
   };
-  const nodes = (node) =>
-    !node || typeof node !== "object"
-      ? []
-      : Array.isArray(node)
-        ? node.flatMap(nodes)
-        : [node, ...nodes(node.props?.children)];
-  Object.assign(draft, options.draft || {});
   h.render((m) =>
     m.default({
       draft,
@@ -426,7 +402,7 @@ function handHarness(
 }
 
 test("Cancel waits for a held autosave, removes the draft once and clears recovery without releasing it again", async () => {
-  const g = handHarness(undefined, true);
+  const g = handHarness(true);
   try {
     g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
     await g.h.settle();
@@ -471,7 +447,7 @@ test("Cancel waits for a held autosave, removes the draft once and clears recove
 });
 
 test("A Cancel response after leaving cannot navigate the newer page", async () => {
-  const g = handHarness(undefined, true);
+  const g = handHarness(true);
   try {
     g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
     await g.h.settle();
@@ -492,7 +468,7 @@ test("A Cancel response after leaving cannot navigate the newer page", async () 
 });
 
 test("Cancel with no changes leaves without a question", async () => {
-  const g = handHarness(undefined, true);
+  const g = handHarness(true);
   try {
     g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
     await g.h.settle();
@@ -529,6 +505,110 @@ test("Leaving the hand form before its claim arrives gives the late claim back",
     g.holds.release[0].resolve({});
     await g.h.settle();
     assert.equal(g.stored.size, 0, "The claim token clears only after release is acknowledged");
+  } finally {
+    g.h.close();
+  }
+});
+
+// Edits this browser kept from an earlier visit show before the claim arrives.
+const recoveredReason = `ledger-form-fixture-hand-${"d".repeat(32)}-reason`;
+const recovered = () =>
+  new Map([
+    [
+      recoveredReason.replace("reason", "form"),
+      JSON.stringify({
+        entry: { date: "2026-11-05", description: "Kept", postings: [], notes: [] },
+        "new-accounts": [],
+        "attachment-names": [],
+      }),
+    ],
+    [recoveredReason, JSON.stringify("Kept reason")],
+  ]);
+
+test("Back to Queue before a correction's claim arrives saves recovered edits with its token", async () => {
+  const g = handHarness(true, recovered());
+  try {
+    const fields = () => g.nodes().find((n) => n.props?.className === "hand-fields");
+    assert.ok(!fields().props.disabled);
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    assert.ok(fields().props.disabled, "Nothing typed while Back waits can be lost");
+    assert.deepEqual(
+      g.calls.map((c) => c[0]),
+      ["claim"],
+    );
+    g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
+    await g.h.settle();
+    const [name, , token, date, , reason] = g.calls.at(-1);
+    assert.deepEqual([name, token, date, reason], ["form", "token", "2026-11-05", "Kept reason"]);
+    assert.ok(
+      g.stored.has(recoveredReason),
+      "The browser's copy stays until the save is confirmed",
+    );
+    g.holds.form[0].resolve({});
+    await g.h.settle();
+    assert.deepEqual(g.calls.at(-1), ["release", "d".repeat(32), "token", "2026-11-05"]);
+    g.holds.release[0].resolve({});
+    await g.h.settle();
+    assert.equal(g.done, 1);
+    assert.equal(g.stored.size, 0);
+  } finally {
+    g.h.close();
+  }
+});
+
+test("Back to Queue leaves a correction that another page is finishing and keeps recovered edits", async () => {
+  const g = handHarness(true, recovered());
+  try {
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    g.holds.claim[0].reject(new Error("Another page is finishing this item"));
+    await g.h.settle();
+    assert.deepEqual(
+      g.calls.map((c) => c[0]),
+      ["claim"],
+    );
+    assert.equal(g.done, 1);
+    assert.equal(JSON.parse(g.stored.get(recoveredReason)), "Kept reason");
+  } finally {
+    g.h.close();
+  }
+});
+
+test("Back to Queue after a Save of unknown outcome keeps the edits it could not send", async () => {
+  const path = `entries/entry/corrections/${"d".repeat(32)}`;
+  const g = handHarness(true, recovered(), [{ id: "write", path, state: "interrupted" }]);
+  try {
+    g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
+    await g.h.settle();
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    g.holds.release[0].resolve({});
+    await g.h.settle();
+    assert.deepEqual(
+      g.calls.map((c) => c[0]),
+      ["claim", "release"],
+    );
+    assert.equal(g.done, 1);
+    assert.equal(JSON.parse(g.stored.get(recoveredReason)), "Kept reason");
+  } finally {
+    g.h.close();
+  }
+});
+
+test("A late answer to Back keeps the edits of a form opened since", async () => {
+  const g = handHarness(true, recovered());
+  try {
+    g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
+    await g.h.settle();
+    g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    g.holds.form[0].resolve({ ok: true });
+    await g.h.settle();
+    g.stored.set(`hand-claim-fixture-${"d".repeat(32)}`, "a newer form");
+    g.holds.release[0].resolve({});
+    await g.h.settle();
+    assert.equal(JSON.parse(g.stored.get(recoveredReason)), "Kept reason");
   } finally {
     g.h.close();
   }
@@ -572,12 +652,13 @@ test("The hand form autosaves 500ms after a change and serializes a held save be
   }
 });
 
-function statementHarness(query = {}) {
+function statementHarness({ initialId, ...query } = {}) {
+  const startingSession = initialId ?? (query.filed ? "" : "s".repeat(32));
   const lists = [],
     applies = [],
     stored = new Map(),
     reloads = { count: 0, events: 0 };
-  let selectedSession = query.filed ? "" : "s".repeat(32);
+  let selectedSession = startingSession;
   const row = {
     serial: "S1",
     date: "2026-11-02",
@@ -626,7 +707,6 @@ function statementHarness(query = {}) {
       unmatched: [],
     },
   });
-  const element = (type, props) => ({ type, props });
   const statementsApi = {
     list: (signal) => {
       const d = deferred();
@@ -683,7 +763,7 @@ function statementHarness(query = {}) {
       "./api": { api: {}, ApiError: class extends Error {}, isRemoved: () => false },
       "./statement-account": { StatementAccount: "statement-account" },
       "./statements-api": { statementsApi, statementHref: () => "", filedHref: () => "" },
-      "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
       "./context": { LiveDraftsContext: { value: null } },
       "./ledger-check": {
         LEDGER_CHECK_HREF: "/expenses/queue/?check=ledger",
@@ -693,23 +773,13 @@ function statementHarness(query = {}) {
     {
       document,
       performance: { getEntriesByType: () => [] },
-      localStorage: {
-        getItem: (k) => stored.get(k) ?? null,
-        setItem: (k, v) => stored.set(k, v),
-        removeItem: (k) => stored.delete(k),
-      },
+      localStorage: storageOf(stored),
       requestAnimationFrame: () => 1,
       cancelAnimationFrame() {},
       innerHeight: 900,
     },
   );
-  const nodes = (node) =>
-    !node || typeof node !== "object"
-      ? []
-      : Array.isArray(node)
-        ? node.flatMap(nodes)
-        : [node, ...nodes(node.props?.children)];
-  h.render((m) => m.default({ initialId: query.filed ? "" : "s".repeat(32) }));
+  h.render((m) => m.default({ initialId: startingSession }));
   const list = (s) => ({ sessions: [s], filed: [], accounts: [] });
   h.events.addEventListener("drafts-changed", () => reloads.events++);
   return {
@@ -776,6 +846,29 @@ test("Statements poll every 1.5 seconds, skip while a read is held, and stop on 
     await g.h.settle();
   } finally {
     g.h.close();
+  }
+});
+
+test("StatementDetail pauses polling on document.hidden and resumes on visibilitychange", async () => {
+  const { h, lists, document } = statementHarness({ initialId: "" });
+  try {
+    assert.equal(lists.length, 1, "Initial mount fires a single list request");
+    lists[0].resolve({ sessions: [], filed: [], accounts: [] });
+    await h.settle();
+
+    document.hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await h.advance(5000);
+    assert.equal(lists.length, 1, "Hidden StatementDetail does not poll");
+
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await h.settle();
+    assert.equal(lists.length, 2, "Visible StatementDetail resumes polling immediately");
+    lists[1].resolve({ sessions: [], filed: [], accounts: [] });
+    await h.settle();
+  } finally {
+    h.close();
   }
 });
 

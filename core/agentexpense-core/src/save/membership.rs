@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Documents;
 use crate::documents::{
@@ -9,26 +9,6 @@ use crate::documents::{
 };
 use crate::ledger::{ACCOUNTS, STATEMENTS};
 use crate::money::{DEFAULT_PRECISION, Decimal};
-
-pub enum MembershipError {
-    Invalid(String),
-    RowDate(String),
-    Unsupported(&'static str),
-}
-
-impl From<&str> for MembershipError {
-    fn from(message: &str) -> Self {
-        Self::Invalid(message.into())
-    }
-}
-
-impl From<String> for MembershipError {
-    fn from(message: String) -> Self {
-        Self::Invalid(message)
-    }
-}
-
-type Result<T> = std::result::Result<T, MembershipError>;
 
 fn account(statement: &Statement) -> &str {
     match statement {
@@ -66,7 +46,7 @@ fn signed(row: &StatementMember) -> Decimal {
     }
 }
 
-pub(super) fn check(candidate: &Documents, previous: Option<&Documents>) -> Result<Value> {
+pub(super) fn check(candidate: &Documents, previous: Option<&Documents>) -> Result<(), String> {
     let Some(previous) = previous.filter(|old| {
         old.start_date == candidate.start_date && old.raw[ACCOUNTS] == candidate.raw[ACCOUNTS]
     }) else {
@@ -143,13 +123,13 @@ pub(super) fn check(candidate: &Documents, previous: Option<&Documents>) -> Resu
         return full(candidate, None);
     }
     if affected.is_empty() {
-        return Ok(json!({"statements": [], "unbilled": []}));
+        return Ok(());
     }
     // A transfer can pull in an entry from a statement outside the projection.
     full(candidate, Some(&affected)).or_else(|_| full(candidate, None))
 }
 
-fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value> {
+fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<(), String> {
     let entries: Vec<_> = candidate
         .entries()
         .into_iter()
@@ -172,13 +152,15 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
         };
         let (account, end) = (&*s.account, &*s.end);
         let Some(meta) = declarations.get(account) else {
-            return Err(format!("{end}: undeclared statement account {account}").into());
+            return Err(format!("{end}: undeclared statement account {account}"));
         };
         if meta.balance_kind() != Some(BalanceKind::Card) {
-            return Err(format!("{end}: statement account must have kind card: {account}").into());
+            return Err(format!(
+                "{end}: statement account must have kind card: {account}"
+            ));
         }
         if by_key.insert((account, end), s).is_some() {
-            return Err(format!("{end}: duplicate statement for {account}").into());
+            return Err(format!("{end}: duplicate statement for {account}"));
         }
         filed.entry(account).or_default().push(s);
     }
@@ -191,10 +173,13 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
         if let Some(serial) = &row.serial
             && let Some(first) = serials.insert(serial, &entry.id)
         {
-            return Err(format!("Duplicate serial {serial}: {first} and {}", entry.id).into());
+            return Err(format!(
+                "Duplicate serial {serial}: {first} and {}",
+                entry.id
+            ));
         }
         let Some(end) = &row.end else { continue };
-        let invalid = |message| MembershipError::Invalid(format!("{}: {message}", entry.id));
+        let invalid = |message| format!("{}: {message}", entry.id);
         let card_postings: Vec<_> = entry
             .postings
             .0
@@ -221,7 +206,10 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
         }
         let key = (&*first.account, &**end);
         let Some(statement) = by_key.get(&key) else {
-            return Err(format!("{}: unknown statement.end {end} for {}", entry.id, key.0).into());
+            return Err(format!(
+                "{}: unknown statement.end {end} for {}",
+                entry.id, key.0
+            ));
         };
         if row.serial.is_none() {
             return Err(invalid("statement member missing statement.serial"));
@@ -239,7 +227,6 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
         members.entry(key).or_default().push(entry);
     }
 
-    let mut results = Vec::new();
     for (account, mut filed) in filed {
         let currency = declarations[account].currency().expect("card currency");
         filed.sort_by_key(|s| &*s.end);
@@ -255,8 +242,7 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
             return Err(format!(
                 "{account}: expected one opening-equity entry, found {}",
                 openings.len()
-            )
-            .into());
+            ));
         }
         let postings = openings[0]
             .postings
@@ -264,7 +250,7 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
             .iter()
             .filter(|p| *p.account == *account);
         if postings.clone().any(|p| *p.commodity != *currency) {
-            return Err(format!("{account}: opening balance must be {currency}").into());
+            return Err(format!("{account}: opening balance must be {currency}"));
         }
         let mut previous = sum(postings.map(|p| &p.amount.value)).minus(DEFAULT_PRECISION);
         for s in filed {
@@ -275,15 +261,14 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
                     "{end}: row count {} != {} for {account}",
                     rows.len(),
                     s.rows
-                )
-                .into());
+                ));
             }
             let postings = rows
                 .iter()
                 .flat_map(|e| &e.postings.0)
                 .filter(|p| *p.account == *account);
             if postings.clone().any(|p| *p.commodity != *currency) {
-                return Err(format!("{end}: statement card postings must be {currency}").into());
+                return Err(format!("{end}: statement card postings must be {currency}"));
             }
             let amounts = postings.map(|p| &p.amount.value);
             let purchases =
@@ -294,15 +279,14 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
                 ("credits", &credits, &s.credits),
             ] {
                 if !actual.equals(&stated.value) {
-                    return Err(format!("{end}: {label} {actual} != {}", stated.text).into());
+                    return Err(format!("{end}: {label} {actual} != {}", stated.text));
                 }
             }
             if !s.previous_balance.value.equals(&previous) {
                 return Err(format!(
                     "{end}: broken statement chain: previous-balance {} != {previous}",
                     s.previous_balance.text
-                )
-                .into());
+                ));
             }
             let zero = Decimal::default();
             let due = add(
@@ -313,13 +297,12 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
                 &credits.clone().negate(),
             );
             if !due.equals(&s.total_due.value) {
-                return Err(
-                    format!("{end}: summary total-due {} != {due}", s.total_due.text).into(),
-                );
+                return Err(format!(
+                    "{end}: summary total-due {} != {due}",
+                    s.total_due.text
+                ));
             }
             previous = s.total_due.value.clone();
-            results.push(json!({"account": account, "start": s.start, "end": end, "rows": rows.len(),
-                "purchases": purchases.to_string(), "credits": credits.to_string(), "totalDue": previous.to_string(), "result": "PASS"}));
         }
     }
 
@@ -341,8 +324,14 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
         let day = latest.entry(account(statement)).or_insert(end);
         *day = (*day).max(end);
     }
-    let mut unbilled = Vec::new();
     for (account, latest) in latest {
+        if declarations
+            .get(account)
+            .and_then(|a| a.currency())
+            .is_some()
+        {
+            continue;
+        }
         for entry in &entries {
             if entry.statement.as_ref().is_some_and(|s| s.end.is_some())
                 || explicit.contains(&(account, &*entry.id))
@@ -356,24 +345,12 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<Value
             {
                 continue;
             }
-            let mut card = entry
-                .postings
-                .0
-                .iter()
-                .filter(|p| *p.account == *account)
-                .peekable();
-            if card.peek().is_some() {
-                let currency = declarations
-                    .get(account)
-                    .and_then(|a| a.currency())
-                    .ok_or(MembershipError::Unsupported("unbilled account currency"))?;
-                unbilled.push(json!({"id": entry.id, "account": account, "date": entry.date,
-                    "description": entry.description, "currency": currency, "amount": sum(card.map(|p| &p.amount.value)).to_string()}));
+            if entry.postings.0.iter().any(|p| *p.account == *account) {
+                return Err("unbilled account currency".into());
             }
         }
     }
-    results.extend(bank(candidate, &entries, &statements)?);
-    Ok(json!({"statements": results, "unbilled": unbilled}))
+    bank(candidate, &entries, &statements)
 }
 
 fn ordinal(day: &str) -> u32 {
@@ -385,23 +362,21 @@ fn ordinal(day: &str) -> u32 {
         + day
 }
 
-fn row_date(row: &StatementMember, summary: &BankStatement, debt: bool) -> Result<()> {
+fn row_date(row: &StatementMember, summary: &BankStatement, debt: bool) -> Result<(), String> {
     let cite = || match &row.citation {
         Citation::Page(p) => format!("page {}, line {}", p.page, p.line),
         Citation::Sheet(s) => format!("{}, row {}", s.sheet, s.row),
     };
     let day = &row.date;
     if **day > *summary.end {
-        return Err(MembershipError::RowDate(format!(
+        return Err(format!(
             "Row date {day} is after the statement period ends: {}",
             cite()
-        )));
+        ));
     }
     let earliest = ordinal(&summary.start);
     if debt && earliest <= 31 {
-        return Err(MembershipError::Unsupported(
-            "statement period underflows calendar",
-        ));
+        return Err("statement period underflows calendar".into());
     }
     if ordinal(day) < earliest - if debt { 31 } else { 0 } {
         let detail = if debt {
@@ -409,10 +384,10 @@ fn row_date(row: &StatementMember, summary: &BankStatement, debt: bool) -> Resul
         } else {
             ""
         };
-        return Err(MembershipError::RowDate(format!(
+        return Err(format!(
             "Row date {day} is before the statement period starts{detail}: {}",
             cite()
-        )));
+        ));
     }
     Ok(())
 }
@@ -439,13 +414,12 @@ fn bank(
     candidate: &Documents,
     entries: &[&Entry],
     statements: &[&Statement],
-) -> Result<Vec<Value>> {
+) -> Result<(), String> {
     let keys: HashSet<_> = statements.iter().map(|s| (account(s), end(s))).collect();
     if keys.len() != statements.len() {
         return Err("Duplicate statement for the same account and period end".into());
     }
     let actual: HashMap<_, _> = entries.iter().map(|&e| (&*e.id, e)).collect();
-    let mut results = Vec::new();
     let mut previous = HashMap::new();
     let mut seen = HashMap::<&str, Vec<&StatementMember>>::new();
     for &statement in statements {
@@ -547,7 +521,9 @@ fn bank(
             let mut amounts = entry.postings.0.iter().filter(|p| *p.account == *account);
             let first = amounts.next();
             if amounts.next().is_some() {
-                return Err(format!("{id}: reconciliation needs exactly one card posting").into());
+                return Err(format!(
+                    "{id}: reconciliation needs exactly one card posting"
+                ));
             }
             if first.is_none_or(|p| !p.amount.value.equals(&signed(row))) {
                 return Err("Statement member amount/direction differs".into());
@@ -578,7 +554,10 @@ fn bank(
                 .as_ref()
                 .is_some_and(|expected| !balance.equals(&expected.value))
             {
-                return Err(format!("Statement running balance differs at {}", row.serial).into());
+                return Err(format!(
+                    "Statement running balance differs at {}",
+                    row.serial
+                ));
             }
         }
         if !balance.equals(closing) {
@@ -632,8 +611,6 @@ fn bank(
         }
         previous.insert(account, (end, closing.clone()));
         earlier.extend(members);
-        results.push(json!({"account": account, "start": start, "end": end, "rows": members.len(),
-            "debits": debits.to_string(), "credits": credits.to_string(), "closingBalance": closing.to_string(), "result": "PASS"}));
     }
-    Ok(results)
+    Ok(())
 }

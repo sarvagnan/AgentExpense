@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 // Playwright's Firefox can miss the end of a fetch the page aborts as it starts, so its
 // "networkidle" then never comes. The server answers every save-progress request within
 // 25 s (save_progress.py), so one that is still open after that is only a lost event.
@@ -36,4 +38,46 @@ export async function freshRules(expect, get) {
     .poll(async () => (list = await get("rules")).fresh ?? true, { timeout: 30000 })
     .toBe(true);
   return list;
+}
+
+export const apiGet = (base) => async (path) => {
+  const response = await fetch(base + "api/" + path);
+  assert.ok(response.ok, response.ok ? undefined : await response.text());
+  return response.json();
+};
+
+export async function fixtureFile(base, path) {
+  const response = await fetch(base + "__test/" + path, { method: "POST" });
+  assert.ok(response.ok, response.ok ? undefined : await response.text());
+  return Buffer.from(await response.arrayBuffer());
+}
+
+export async function waitDraft(expect, get, id, state) {
+  await expect.poll(async () => (await get("drafts/" + id)).state, { timeout: 180000 }).toBe(state);
+  return get("drafts/" + id);
+}
+
+export async function foundStatement(expect, get, name, timeout) {
+  let session;
+  await expect
+    .poll(
+      async () => {
+        session = (await get("statements")).sessions.find((item) => item.original_name === name);
+        return session?.state;
+      },
+      { timeout },
+    )
+    .toBe("found");
+  return session;
+}
+
+export async function ruleOperation(page, button, timeout) {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().includes("/api/rules/operations/") && r.request().method() === "POST",
+      { timeout },
+    ),
+    button.click(),
+  ]);
+  assert.ok(response.ok(), response.ok() ? undefined : await response.text());
 }

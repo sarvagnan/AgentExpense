@@ -1,11 +1,6 @@
-"""Native projections for revision-pinned lookup reads, and the wheel's status."""
+"""Native wheel status."""
 
 from importlib.metadata import PackageNotFoundError, version
-import logging
-import sys
-from threading import Lock
-
-_FAILED = object()
 
 
 def core_loader():
@@ -39,56 +34,3 @@ def core_status(application_version):
     else:
         source, mode = "format 3 store", "Rust format 3 store"
     return matches, installed, source, f"{edition}. Server uses {mode}."
-
-
-def attempt(query):
-    from ledger_lock import LedgerLockTimeout
-
-    try:
-        return query()
-    except LedgerLockTimeout:
-        raise
-    except Exception as exc:
-        changed = getattr(sys.modules.get("agentexpense_core"), "SnapshotChanged", ())
-        if not isinstance(exc, changed):
-            # Errors can contain private document fields. A request needs one log line.
-            logging.getLogger(__name__).warning(
-                "Rust ledger read failed (%s); using Python", type(exc).__name__
-            )
-        return _FAILED
-
-
-class PinnedCore:
-    """Use the same file revision as a lookup's captured Python view."""
-
-    def __init__(self, root):
-        self.root = root
-        self.loader = core_loader()
-        self.snapshot = None
-        self.lock = Lock()
-        self.stamp = attempt(self.signature) if self.loader else _FAILED
-
-    def signature(self):
-        from store import store_signature
-
-        return store_signature(self.root)
-
-    def read(self, project, fallback):
-        def query():
-            if self.snapshot is None:
-                with self.lock:
-                    if self.snapshot is None:
-                        try:
-                            current = self.signature()
-                        except FileNotFoundError:
-                            return _FAILED
-                        if current != self.stamp:
-                            return _FAILED
-                        value = self.loader(self.root)
-                        if value.signature != self.stamp:
-                            return _FAILED
-                        self.snapshot = value
-            return project(self.snapshot)
-
-        result = attempt(query) if self.stamp is not _FAILED else _FAILED
-        return fallback() if result is _FAILED else result

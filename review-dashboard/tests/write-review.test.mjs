@@ -1,7 +1,7 @@
 import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deferred, hookHarness } from "./hook-harness.mjs";
+import { apiClient, deferred, hookHarness, storageOf } from "./hook-harness.mjs";
 
 const options = (body) => ({ method: "POST", body: JSON.stringify(body) });
 function writes() {
@@ -123,7 +123,7 @@ for (const [label, path, result] of [
           if (++pauses > 1) throw Error("Still polling a terminal result");
         },
       ),
-      (error) => !error.message.includes("Still polling"),
+      (error) => error.terminal === true,
     );
     assert.equal(pauses, 0);
   });
@@ -218,24 +218,16 @@ test("Discard stays visible until committed, including a held DELETE; retry uses
   const held = deferred();
   let deletes = 0;
   const direct = writes().api;
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": direct, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      Date,
-      fetch: async (_url, init) => {
-        if (init.method === "DELETE") {
-          if (++deletes === 1) {
-            await held.promise;
-            throw Error("Lost reply");
-          }
-          return new Response(null, { status: 204 });
-        }
-        return new Response("{}");
-      },
-    },
-  );
+  const h = apiClient(async (_url, init) => {
+    if (init.method === "DELETE") {
+      if (++deletes === 1) {
+        await held.promise;
+        throw Error("Lost reply");
+      }
+      return new Response(null, { status: 204 });
+    }
+    return new Response("{}");
+  }, direct);
   const changed = [];
   h.events.addEventListener("item-restored", () => changed.push("restored"));
   const discarded = h.exports.api.discard("item");
@@ -261,23 +253,15 @@ for (const fresh of [false, true]) {
   test(`After a lost discard reply and Restore, ${fresh ? "a fresh click has a new key" : "Retry keeps the draft visible"}`, async () => {
     const direct = writes().api;
     const operations = [];
-    const h = hookHarness(
-      "../app/live/api.ts",
-      { "./direct-writes": direct, "../date-time": { clientTime: () => ({}) } },
-      {
-        Error,
-        Date,
-        fetch: async (_url, init) => {
-          if (init.method !== "DELETE") return Response.json({});
-          const operation = new Headers(init.headers).get("X-Retention-Operation");
-          operations.push(operation);
-          if (operations.length % 2) throw Error("Lost reply");
-          return operation === operations.at(-2)
-            ? Response.json({ trashed: false })
-            : new Response(null, { status: 204 });
-        },
-      },
-    );
+    const h = apiClient(async (_url, init) => {
+      if (init.method !== "DELETE") return Response.json({});
+      const operation = new Headers(init.headers).get("X-Retention-Operation");
+      operations.push(operation);
+      if (operations.length % 2) throw Error("Lost reply");
+      return operation === operations.at(-2)
+        ? Response.json({ trashed: false })
+        : new Response(null, { status: 204 });
+    }, direct);
     const id = fresh ? "fresh-click" : "explicit-retry";
     await assert.rejects(h.exports.api.discard(id), /Lost reply/);
     if (fresh) await h.exports.api.discard(id);
@@ -321,10 +305,7 @@ test("Recovery keeps a refusal reason and never offers an expired request as a f
     {
       Error,
       Date,
-      sessionStorage: {
-        getItem: (key) => stored.get(key),
-        setItem: (key, value) => stored.set(key, value),
-      },
+      sessionStorage: storageOf(stored),
     },
   );
   h.exports.recoverWrites(ledger, async () => ({}));
@@ -358,21 +339,14 @@ for (const path of ["accounts", "setup/accounts"])
   test(`An uncertain ${path} declaration recognises committed metadata before another POST`, async () => {
     const methods = [],
       account = "Assets:Bank:Willow";
-    const h = hookHarness(
-      "../app/live/api.ts",
-      { "../date-time": { clientTime: () => ({}) } },
-      {
-        Error,
-        fetch: async (url, init) => {
-          methods.push(init.method || "GET");
-          return Response.json(
-            url.endsWith("/setup")
-              ? { accounts: [account] }
-              : { account_currency: "USD", commit_id: "committed" },
-          );
-        },
-      },
-    );
+    const h = apiClient(async (url, init) => {
+      methods.push(init.method || "GET");
+      return Response.json(
+        url.endsWith("/setup")
+          ? { accounts: [account] }
+          : { account_currency: "USD", commit_id: "committed" },
+      );
+    });
     const result = await h.exports.resumeWrite(
       path,
       options({ kind: "bank", name: "Willow", label: "Willow", currency: "USD" }),
@@ -390,28 +364,20 @@ test("An in-flight DELETE keeps its old row through missing/trashed polls until 
     held = deferred(),
     record = { id: "item", state: "editing", files: [], text: "Old words" };
   let deleting = false;
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "./direct-writes": direct, "../date-time": { clientTime: () => ({}) } },
-    {
-      Error,
-      Date,
-      fetch: async (url, init) => {
-        if (init.method === "DELETE") {
-          deleting = true;
-          await held.promise;
-          return new Response(null, { status: 204 });
-        }
-        return Response.json(
-          url.includes("include_added")
-            ? deleting
-              ? []
-              : [record]
-            : { ...record, trashed_at: deleting ? "temporary" : null },
-        );
-      },
-    },
-  );
+  const h = apiClient(async (url, init) => {
+    if (init.method === "DELETE") {
+      deleting = true;
+      await held.promise;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(
+      url.includes("include_added")
+        ? deleting
+          ? []
+          : [record]
+        : { ...record, trashed_at: deleting ? "temporary" : null },
+    );
+  }, direct);
   await h.exports.api.list();
   const removing = h.exports.api.discard("item");
   await h.settle();
@@ -426,11 +392,7 @@ test("An in-flight DELETE keeps its old row through missing/trashed polls until 
   h.close();
 });
 test("The shared write completion path never emits mutation notifications for a result GET", async () => {
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "../date-time": { clientTime: () => ({}) } },
-    { Error, fetch: async () => Response.json({ id: "item", state: "editing", files: [] }) },
-  );
+  const h = apiClient(async () => Response.json({ id: "item", state: "editing", files: [] }));
   let changes = 0;
   h.events.addEventListener("drafts-changed", () => changes++);
   await h.exports.api.get("item");
@@ -438,11 +400,7 @@ test("The shared write completion path never emits mutation notifications for a 
   h.close();
 });
 test("Draft autosaves do not run direct-write completion side effects", async () => {
-  const h = hookHarness(
-    "../app/live/api.ts",
-    { "../date-time": { clientTime: () => ({}) } },
-    { Error, fetch: async () => Response.json({ id: "item", state: "editing", files: [] }) },
-  );
+  const h = apiClient(async () => Response.json({ id: "item", state: "editing", files: [] }));
   let changes = 0;
   h.events.addEventListener("drafts-changed", () => changes++);
   await h.exports.api.edit("item", "new words", null);

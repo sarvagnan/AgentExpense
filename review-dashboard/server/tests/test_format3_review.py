@@ -1,4 +1,4 @@
-"""Format 3 review saves through the seam (R7, R8): publication, replay, crash recovery and history."""
+"""Format 3 review saves through the seam: publication, replay, crash recovery and history."""
 
 from contextlib import redirect_stdout
 import io
@@ -10,7 +10,7 @@ from unittest.mock import patch
 import audit
 from ledger_manifest import SQLITE_DATABASE
 from store import dump, read_json
-from test_ledger_writer import WriterFixture, needs_core
+from test_ledger_writer import WriterFixture
 import test_review
 import test_weekly_review_batch as batch_tests
 import test_weekly_review_decisions as decision_tests
@@ -27,7 +27,6 @@ def stop(_settings):
     return committed
 
 
-@needs_core
 class Format3ReviewTests(WriterFixture):
     add = batch_tests.WeeklyReviewBatchTests.add
     clock = batch_tests.WeeklyReviewBatchTests.clock
@@ -305,10 +304,6 @@ class Format3ReviewTests(WriterFixture):
             if r["kind"] == "weekly-review-run" and r["status"] != "batch"
         ]
         self.assertEqual(len(markers), 1)
-
-    def test_history_reads_a_change(self):
-        self.seed_review()
-        self.assertEqual(json.loads(self.history(1))["number"], 1)
 
     def test_history_command_runs_directly_without_pythonpath(self):
         import os

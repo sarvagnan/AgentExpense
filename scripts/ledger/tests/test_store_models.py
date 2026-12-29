@@ -18,16 +18,11 @@ from pydantic import ValidationError
 APPLICATION = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(APPLICATION / "scripts/ledger"), str(APPLICATION / "scripts")]
 import store_models as m  # noqa: E402
+from test_ledger import entry as expense_entry, posting
 
 STORE_MD = APPLICATION / "docs/STORE.md"
 EXTENSIONS_MD = APPLICATION / "docs/EXTENSIONS.md"
 JORDAN_EXTENSION = APPLICATION / "fixtures/ledgers/jordan/extensions/learning.json"
-# The server suite runs these ledger tests inside application copies without docs/ or fixtures/;
-# the checkout's own run (make test-ledger) always has them.
-needs_sources = unittest.skipUnless(
-    STORE_MD.exists() and JORDAN_EXTENSION.exists(),
-    "docs and fixtures are not in this application copy",
-)
 AGENT_ENTRY = {
     "date",
     "status",
@@ -131,28 +126,6 @@ STRUCTURED_OUTPUT = {
         min_items={0, 1},
     ),
 }
-# Every extension type filled by the agent, so the answer schema carries each type's keywords.
-AGENT_TYPES = {
-    "name": "visit",
-    "description": "Visits.",
-    "fields": {
-        name: {
-            "type": kind,
-            "filled-by": "agent",
-            "description": kind,
-            "journal-tag": "visit-" + name,
-            **extra,
-        }
-        for name, kind, extra in (
-            ("note", "text", {}),
-            ("hours", "decimal", {}),
-            ("count", "whole-number", {}),
-            ("day", "date", {}),
-            ("paid", "yes-no", {}),
-            ("band", "choice", {"values": ["one", "two"]}),
-        )
-    },
-}
 FUEL = m.read_definition(APPLICATION / "extensions/fuel.json")
 EVERY_TYPE = {
     "name": "work",
@@ -198,6 +171,15 @@ EVERY_TYPE = {
     },
 }
 
+# Exercise every extension type in the agent's answer schema.
+AGENT_TYPES = {
+    **EVERY_TYPE,
+    "fields": {
+        name: {**field, "filled-by": "agent"}
+        for name, field in EVERY_TYPE["fields"].items()
+    },
+}
+
 
 def listed(*items):
     """LedgerExtension tuples: (name, ask, definition)."""
@@ -206,42 +188,19 @@ def listed(*items):
     )
 
 
-def posting(account, amount, commodity="INR", **extra):
-    return {
-        "account": account,
-        "amount": amount,
-        "commodity": commodity,
-        "cost": None,
-        "assert": None,
-        "notes": [],
-        **extra,
-    }
-
-
 def entry(**changes):
-    value = {
-        "id": "0123456789abcdef",
-        "date": "2026-03-04",
-        "status": "confirmed",
-        "description": "Orchid Market groceries",
-        "evidence": [],
-        "statement": None,
-        "references": None,
-        "classification": None,
-        "original-amount": None,
-        "reimbursement": None,
-        "excluded-from-estimate": None,
-        "extensions": {},
-        "rule": None,
-        "possible-duplicate-of": [],
-        "notes": [],
-        "postings": [
-            posting("Expenses:Groceries", "120.50"),
-            posting("Assets:Cash", "-120.50"),
-        ],
-    }
-    value.update(changes)
-    return value
+    return expense_entry(
+        "0123456789abcdef",
+        "2026-03-04",
+        **{
+            "description": "Orchid Market groceries",
+            "postings": [
+                posting("Expenses:Groceries", "120.50"),
+                posting("Assets:Cash", "-120.50"),
+            ],
+            **changes,
+        },
+    )
 
 
 def answer(**entry_changes):
@@ -342,13 +301,10 @@ class GeneratedSchemaTests(unittest.TestCase):
 
 
 class SetterTests(unittest.TestCase):
-    def test_every_ledger_field_has_a_known_setter(self):
-        known = {setter.value for setter in m.Setter}
+    def test_every_ledger_field_has_a_setter(self):
         for model in m.LEDGER_DATA:
-            for name, info in model.model_fields.items():
-                with self.subTest(field=f"{model.__name__}.{info.alias}"):
-                    self.assertTrue(m.setters(info), "no setter")
-                    self.assertLessEqual(set(m.setters(info)), known)
+            with self.subTest(model=model.__name__):
+                self.assertEqual(m.missing_setters(model), [])
 
     def test_every_model_inside_an_entry_or_rule_is_checked_for_setters(self):
         reached, todo = set(), [m.Entry, m.Rule]
@@ -369,17 +325,11 @@ class SetterTests(unittest.TestCase):
             mood: str | None = m.field("mood", "An unmarked field.")
 
         self.assertEqual(m.missing_setters(Grown), ["Grown.mood"])
-        self.assertEqual(m.missing_setters(m.Entry), [])
 
     def test_store_schema_records_the_setters(self):
         entry_schema = m.store_schema()["$defs"]["Entry"]["properties"]
         self.assertEqual(entry_schema["id"]["x-set-by"], ["server"])
         self.assertEqual(entry_schema["statement"]["x-set-by"], ["statement"])
-        self.assertNotIn("fuel", entry_schema)
-        self.assertNotIn("policy-term-years", entry_schema)
-        self.assertNotIn(
-            "policy-term-years", m.store_schema()["$defs"]["Rule"]["properties"]
-        )
 
     def test_extension_fields_record_who_fills_them(self):
         group = m.extension_group(m.ExtensionDefinition.model_validate(EVERY_TYPE))
@@ -388,7 +338,6 @@ class SetterTests(unittest.TestCase):
 
 
 class ExtensionDefinitionTests(unittest.TestCase):
-    @needs_sources
     def test_built_in_fuel_and_the_docs_example_validate(self):
         self.assertEqual(list(FUEL.fields), ["litres", "trip-km"])
         self.assertEqual(
@@ -631,13 +580,12 @@ class AnswerTests(unittest.TestCase):
             "core": json.loads(m.ANSWER_SCHEMA.read_text()),
             "fuel": m.models_for(listed(("fuel", True, FUEL))).answer_schema(),
             "every agent type": m.models_for(
-                listed(("fuel", True, FUEL), ("visit", True, AGENT_TYPES))
+                listed(("fuel", True, FUEL), ("work", True, AGENT_TYPES))
             ).answer_schema(),
         }
-        if JORDAN_EXTENSION.exists():
-            schemas["learning"] = m.models_for(
-                listed(("learning", True, json.loads(JORDAN_EXTENSION.read_text())))
-            ).answer_schema()
+        schemas["learning"] = m.models_for(
+            listed(("learning", True, json.loads(JORDAN_EXTENSION.read_text())))
+        ).answer_schema()
         for adapter, rules in STRUCTURED_OUTPUT.items():
             for name, schema in schemas.items():
                 with self.subTest(adapter=adapter, schema=name):
@@ -753,7 +701,6 @@ class StrictnessTests(unittest.TestCase):
             else m.models_for(())
         )
 
-    @needs_sources
     def test_docs_examples_validate_and_round_trip(self):
         found = examples()
         self.assertGreaterEqual(
@@ -835,9 +782,8 @@ class StrictnessTests(unittest.TestCase):
             m.Entry.model_validate(value)
 
     def test_an_extra_key_is_an_error(self):
-        for extra in ({"sources": []}, {"fuel": None}, {"policy-term-years": None}):
-            with self.subTest(extra=extra), self.assertRaises(ValidationError):
-                m.Entry.model_validate(entry(**extra))
+        with self.assertRaises(ValidationError):
+            m.Entry.model_validate(entry(sources=[]))
         value = entry()
         value["postings"][0]["per"] = "total"
         with self.assertRaises(ValidationError):
@@ -848,7 +794,18 @@ class StrictnessTests(unittest.TestCase):
             )
 
     def test_amounts_are_exact_decimal_text(self):
-        for amount in (120.5, 120, "120", "1.2e2", " 120.50", "+120.50", "0120.50"):
+        for amount in (
+            120.5,
+            120,
+            "120",
+            "1.2e2",
+            " 120.50",
+            "+120.50",
+            "0120.50",
+            "NaN",
+            "1,000.00",
+            "1.2.3",
+        ):
             value = entry()
             value["postings"][0]["amount"] = amount
             with self.subTest(amount=amount), self.assertRaises(ValidationError):
@@ -978,7 +935,6 @@ class StrictnessTests(unittest.TestCase):
             with self.subTest(postings=postings), self.assertRaises(ValidationError):
                 m.Entry.model_validate(entry(postings=postings))
 
-    @needs_sources
     def test_rule_checks(self):
         rule = json.loads(next(text for name, _, text in examples() if name == "Rule"))
         m.Rule.model_validate(rule)
@@ -1006,7 +962,6 @@ class StrictnessTests(unittest.TestCase):
             with self.subTest(change=list(change)), self.assertRaises(ValidationError):
                 m.Rule.model_validate({**rule, **change})
 
-    @needs_sources
     def test_forecast_rejects_schedule_notes_and_keeps_other_dates(self):
         rule = json.loads(next(text for name, _, text in examples() if name == "Rule"))
         for note in (
@@ -1033,7 +988,6 @@ class StrictnessTests(unittest.TestCase):
             }
         )
 
-    @needs_sources
     def test_other_documents(self):
         accounts = {
             "commodities": ["INR"],

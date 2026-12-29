@@ -3,13 +3,10 @@
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import date
-from importlib.util import find_spec
 import os
-import shutil
 import subprocess
 import sys
 import threading
-import unittest
 from unittest.mock import patch
 
 from support import Fixture, ready
@@ -18,10 +15,6 @@ from audit import records
 from setup import new_ledger
 from store import entries, load
 from test_first_run import card_pdf
-
-needs_core = unittest.skipUnless(
-    find_spec("agentexpense_core"), "optional core wheel unavailable"
-)
 
 
 class NewLedger(Fixture):
@@ -58,7 +51,6 @@ class NewLedger(Fixture):
     def saved(self):
         return [row["description"] for row in entries(load(self.view))]
 
-    @needs_core
     def test_setup_first_save_history_snapshot_and_restore(self):
         from format3_store import connect
 
@@ -138,7 +130,6 @@ class NewLedger(Fixture):
             self.assertFalse(client.get("/api/setup").json()["fresh"])
             self.assertTrue(self.ledger_clean())
 
-    @needs_core
     def test_setup_can_start_from_a_past_statement(self):
         self.create_ledger()
         self.use(self.base / "new-ledger")
@@ -178,7 +169,6 @@ class NewLedger(Fixture):
             self.saved(), ["Statement starting balance", "Paper Kite Market"]
         )
 
-    @needs_core
     def test_a_failed_creation_leaves_nothing(self):
         with patch.object(
             new_ledger, "verify", side_effect=new_ledger.SetupError("injected")
@@ -191,7 +181,6 @@ class NewLedger(Fixture):
                 self.create_ledger("present")
             self.assertEqual(list((self.base / "present").iterdir()), [])
 
-    @needs_core
     def test_a_folder_without_its_marker_is_not_a_ledger(self):
         from ledger_manifest import activated, sqlite_identity
 
@@ -203,4 +192,3 @@ class NewLedger(Fixture):
         self.assertFalse(activated(root))
         with self.assertRaises(ValueError):
             sqlite_identity(root)
-        shutil.rmtree(root)

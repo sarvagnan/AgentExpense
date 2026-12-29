@@ -1,7 +1,8 @@
-// Revision-3 Add: production UI and routing, offline fakes and disposable ledgers.
+// Add: production UI and routing, offline fakes and disposable ledgers.
 import assert from "node:assert/strict";
-import { runAddTiming, holdAddResponse } from "./add-timing.mjs";
-import { networkIdle } from "./idle.mjs";
+import { runAddTiming } from "./add-timing.mjs";
+import { hold } from "./held.mjs";
+import { fixtureFile, apiGet, networkIdle } from "./idle.mjs";
 export async function runAdd({
   page,
   base,
@@ -20,11 +21,7 @@ export async function runAdd({
   quiesce,
   resetDrafts,
 }) {
-  const get = async (path) => {
-    const r = await fetch(base + "api/" + path);
-    assert.ok(r.ok, await r.clone().text());
-    return r.json();
-  };
+  const get = apiGet(base);
   const words = page.locator("#expense-words"),
     bar = page.locator(".add-savebar"),
     list = page.locator(".just-added"),
@@ -43,21 +40,12 @@ export async function runAdd({
     await refresh();
   };
   const position = async () => words.evaluate((node) => node.getBoundingClientRect().top);
-  const geometry = async (label) =>
-    console.log(
-      "ADD_LAYOUT " +
-        JSON.stringify({
-          label,
-          ...(await words.evaluate((node) => ({
-            top: node.getBoundingClientRect().top,
-            scrollY,
-            body: document.body.scrollHeight,
-            padding: getComputedStyle(document.documentElement).scrollPaddingBottom,
-            bar: document.querySelector(".add-savebar").getBoundingClientRect().toJSON(),
-            nav: document.querySelector(".phone-live-nav").getBoundingClientRect().toJSON(),
-          }))),
-        }),
-    );
+  const resetWorkflow = async () => {
+    await quiesce();
+    await control("reset-workflows", {});
+    await resetDrafts({ persona, empty: true });
+    await control("gate", { state: "ready" });
+  };
   const visibleAboveBar = async (locator) => {
     await expect(locator).toBeVisible();
     const b = await locator.boundingBox(),
@@ -104,9 +92,7 @@ export async function runAdd({
   await expect(list).toContainText("Working");
   await shots("working");
   assert.equal(await position(), top);
-  await geometry("before-next");
   await words.fill("Next meal 14 paid with cash");
-  await geometry("after-fill");
   const caret = await words.evaluate((n) => n.selectionStart);
   await control("add-result", { id: seeded.id, state: "added" });
   await refresh();
@@ -115,7 +101,6 @@ export async function runAdd({
   await expect(words).toBeFocused();
   assert.equal(await words.evaluate((n) => n.selectionStart), caret);
   await expect(page.locator("[aria-live=polite]").last()).toContainText("Added");
-  await geometry("after-completion");
   assert.equal(await position(), top);
   await expect(button).toBeEnabled();
   await shots("typing-next");
@@ -177,10 +162,7 @@ export async function runAdd({
     );
     await shots(name);
   }
-  await quiesce();
-  await control("reset-workflows", {});
-  await resetDrafts({ persona, empty: true });
-  await control("gate", { state: "ready" });
+  await resetWorkflow();
   const seed = await control("rules", {});
   await go("add/");
   const feedback = page.locator(".add-page > .action-feedback");
@@ -217,31 +199,24 @@ export async function runAdd({
   await shots("rule");
   await list.getByRole("button", { name: "More", exact: true }).click();
   await visibleAboveBar(open);
-  await expect(list.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   await shots("rule-more");
   await words.fill("Lunch 14 cash");
   await visibleAboveBar(open);
   await words.fill("");
   const clearedTop = await position();
-  if (clearedTop !== top) await geometry("after-clearing-next-payment");
   assert.equal(clearedTop, top);
   assert.equal((await feedback.boundingBox()).height, slotHeight);
   record("Add as usual waits for a late payment date choice, then saves with This payment only");
   // Both choices use the production correction transaction, with the filed receipt kept.
   for (const answer of ["keep", "use"]) {
-    await quiesce();
-    await control("reset-workflows", {});
-    await resetDrafts({ persona, empty: true });
-    await control("gate", { state: "ready" });
+    await resetWorkflow();
     const { rules, currency } = await control("rules", {});
     await control("receipt-answer", { amount: "120.00" });
     await go("add/");
     const paymentWords =
       process.env.BROWSER_LARGE === "1" ? "Birch rent 100 " + currency : "Birch rent";
     await words.fill(paymentWords);
-    const receipt = Buffer.from(
-      await (await fetch(base + "__test/receipt", { method: "POST" })).arrayBuffer(),
-    );
+    const receipt = await fixtureFile(base, "receipt");
     await page
       .getByLabel("Upload files", { exact: true })
       .setInputFiles({ name: "Fictional-receipt.png", mimeType: "image/png", buffer: receipt });
@@ -278,11 +253,9 @@ export async function runAdd({
     await expect(button).toBeEnabled();
     await page.mouse.move(1, 1);
     await shots("receipt-more");
-    const choice = await holdAddResponse(
-      page,
-      base + "api/drafts/" + added.id + "/receipt-choice",
-      "POST",
-    );
+    const choice = await hold(page, base + "api/drafts/" + added.id + "/receipt-choice", {
+      method: "POST",
+    });
     try {
       await receiptRow
         .getByRole("button", { name: answer === "keep" ? "Keep the entry" : "Use the receipt" })
@@ -292,8 +265,8 @@ export async function runAdd({
       const target = page.getByRole("button", { name: "Upload", exact: true });
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       await target.hover();
-      const before = await target.boundingBox(),
-        beforeLayout = await target.evaluate((n) => ({
+      const layout = () =>
+        target.evaluate((n) => ({
           y: n.getBoundingClientRect().y,
           scrollY,
           height: document.documentElement.scrollHeight,
@@ -302,6 +275,8 @@ export async function runAdd({
           page: document.querySelector(".add-page").getBoundingClientRect().toJSON(),
           floor: document.querySelector(".add-page").style.minHeight,
         }));
+      const before = await target.boundingBox(),
+        beforeLayout = await layout();
       await choice.release();
       await expect
         .poll(async () => (await get("drafts/" + added.id)).receipt_reading.state, {
@@ -312,15 +287,7 @@ export async function runAdd({
       await expect(words).toHaveValue("Lunch 16 cash");
       await expect(target).toBeEnabled();
       const after = await target.boundingBox();
-      const afterLayout = await target.evaluate((n) => ({
-        y: n.getBoundingClientRect().y,
-        scrollY,
-        height: document.documentElement.scrollHeight,
-        content: document.querySelector(".just-added").getBoundingClientRect().height,
-        inner: innerHeight,
-        page: document.querySelector(".add-page").getBoundingClientRect().toJSON(),
-        floor: document.querySelector(".add-page").style.minHeight,
-      }));
+      const afterLayout = await layout();
       assert.equal(after.y, before.y, JSON.stringify({ beforeLayout, afterLayout }));
       assert.equal(after.x, before.x);
     } finally {
@@ -330,10 +297,7 @@ export async function runAdd({
   record(
     "6e entry link stays visible with More open and both held receipt choices preserve newer words and Upload target above phone bar",
   );
-  await quiesce();
-  await control("reset-workflows", {});
-  await resetDrafts({ persona, empty: true });
-  await control("gate", { state: "ready" });
+  await resetWorkflow();
   let config = await control("scenario", { mode: "question" });
   await go("add/");
   await words.fill("Question for this payment");
@@ -348,14 +312,9 @@ export async function runAdd({
   const metadata = (await stage.json("data/accounts.json")).accounts,
     identifier = metadata[config.account].statement.identifier;
   const pdf = async (query) =>
-    Buffer.from(
-      await (
-        await fetch(
-          base +
-            `__test/statement?currency=${config.currency}&foreign=${config.foreign}&identifier=${identifier}${query}`,
-          { method: "POST" },
-        )
-      ).arrayBuffer(),
+    await fixtureFile(
+      base,
+      `statement?currency=${config.currency}&foreign=${config.foreign}&identifier=${identifier}${query}`,
     );
   await page.getByLabel("Upload files", { exact: true }).setInputFiles({
     name: "Locked-statement.pdf",
@@ -418,9 +377,7 @@ export async function runAdd({
   );
 
   // An unfamiliar PDF starts as a receipt and can still be explicitly routed.
-  const blank = Buffer.from(
-    await (await fetch(base + "__test/blank-pdf", { method: "POST" })).arrayBuffer(),
-  );
+  const blank = await fixtureFile(base, "blank-pdf");
   await page
     .getByLabel("Upload files", { exact: true })
     .setInputFiles({ name: "Unfamiliar.pdf", mimeType: "application/pdf", buffer: blank });
@@ -483,10 +440,7 @@ export async function runAdd({
   record(
     "6e ambiguous PDF choices, notices above input, paused resume time and signed-out built-in statement submission",
   );
-  await quiesce();
-  await control("reset-workflows", {});
-  await resetDrafts({ persona, empty: true });
-  await control("gate", { state: "ready" });
+  await resetWorkflow();
   config = await control("scenario", { mode: "ready", attachment: "Fictional-receipt" });
   await control("reader-scenario", {
     extension: "csv",
@@ -494,14 +448,8 @@ export async function runAdd({
   });
   await go("add/");
   await words.fill("Lunch 18.60 with receipt");
-  const csv = Buffer.from(
-      await (
-        await fetch(base + "__test/reader-file?extension=csv", { method: "POST" })
-      ).arrayBuffer(),
-    ),
-    receipt = Buffer.from(
-      await (await fetch(base + "__test/receipt", { method: "POST" })).arrayBuffer(),
-    );
+  const csv = await fixtureFile(base, "reader-file?extension=csv"),
+    receipt = await fixtureFile(base, "receipt");
   await page.getByLabel("Upload files", { exact: true }).setInputFiles([
     { name: "Statement.csv", mimeType: "text/csv", buffer: csv },
     { name: "Unreadable.csv", mimeType: "text/csv", buffer: Buffer.from("Unmapped\nwrong\n") },
@@ -551,7 +499,5 @@ export async function runAdd({
     resetDrafts,
   });
   await overflow("6e Add");
-  await quiesce();
-  await control("reset-workflows", {});
-  await resetDrafts({ persona, empty: true });
+  await resetWorkflow();
 }

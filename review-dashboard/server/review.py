@@ -18,6 +18,7 @@ from currency_settings import SettingsRecords
 from store import load, entries, points_codes
 from ledger_manifest import activated
 from read_cache import committed_inputs, revision_signature
+from review_checks import fact_version, observations, possible_duplicates
 from audit import records, event
 
 REASONS = {
@@ -397,6 +398,69 @@ def timed_snapshot(root, at, *, base=None, documents=None, lines=None, pending=N
     )
 
 
+def recent_doubts(lines, identities, at):
+    cutoff = at - DOUBT_WINDOW
+    reviewed = {
+        c["entry_id"]
+        for line in lines
+        if line["kind"] == "review-action"
+        for c in line["changes"]
+        if c.get("decision", {}).get("status") == "resolved"
+    }
+    verdicts = {
+        line["line_id"]: line["verdict"] for line in lines if line["kind"] == "review"
+    }
+    accepted_audits = {
+        identity for identity, verdict in verdicts.items() if verdict == "ok"
+    }
+    return {
+        line["entry_id"]: line
+        for line in lines
+        if line["id"] not in accepted_audits
+        and line["kind"] == "draft"
+        and line.get("outcome") == "added"
+        and line.get("entry_id") in identities
+        and saved_doubts(line)
+        and cutoff <= datetime.fromisoformat(line["time"]) <= at
+        and line["entry_id"] not in reviewed
+    }
+
+
+def waiting_item(entry, entry_summary, accounts, doubts, paired, kept_pending):
+    identity = entry["id"]
+    pending = entry["status"] == "pending"
+    if identity in paired or not (pending or identity in doubts):
+        return None
+    public = entry_summary(identity)
+    if (
+        pending
+        and identity in kept_pending
+        and kept_pending[identity] == public["version"]
+    ):
+        return None
+    details = pending_details(entry, public, accounts) if pending else {}
+    if identity in doubts:
+        line = doubts[identity]
+        return dict(
+            id=identity,
+            kind="doubt",
+            important=True,
+            reason="Added this week — the agent wasn’t sure",
+            doubts=saved_doubts(line),
+            added_at=line["time"],
+            entries=[public],
+            **details,
+        )
+    return dict(
+        id=identity,
+        kind="pending",
+        important=False,
+        reason=details["pendingReason"],
+        entries=[public],
+        **details,
+    )
+
+
 def snapshot(
     root,
     *,
@@ -430,41 +494,10 @@ def snapshot(
         for identity in by_id:
             entry_summary(identity)
     at = clock() if clock else datetime.now(timezone.utc)
-    cutoff = at - DOUBT_WINDOW
-    reviewed = {
-        c["entry_id"]
-        for line in lines
-        if line["kind"] == "review-action"
-        for c in line["changes"]
-        if c.get("decision", {}).get("status") == "resolved"
-    }
-    verdicts = {
-        line["line_id"]: line["verdict"] for line in lines if line["kind"] == "review"
-    }
-    accepted_audits = {
-        identity for identity, verdict in verdicts.items() if verdict == "ok"
-    }
-    doubts = {
-        line["entry_id"]: line
-        for line in lines
-        if line["id"] not in accepted_audits
-        and line["kind"] == "draft"
-        and line.get("outcome") == "added"
-        and line.get("entry_id") in by_id
-        and saved_doubts(line)
-        and cutoff <= datetime.fromisoformat(line["time"]) <= at
-        and line["entry_id"] not in reviewed
-    }
-    items, paired = (
-        [],
-        {
-            identity
-            for s in documents[root / "data/card-statements.json"]
-            for row in s.get("members", [])
-            if row["disposition"] == "overlap-pending"
-            for identity in row["review-candidates"]
-        },
-    )
+    doubts = recent_doubts(lines, by_id, at)
+    statements = documents[root / "data/card-statements.json"]
+    paired = possible_duplicates(actual, statements)
+    items: list[dict] = []
     for entry in actual:
         for link in entry.get("possible-duplicate-of", []):
             other = entry_summary(link["id"])
@@ -485,45 +518,12 @@ def snapshot(
                     entries=[entry_summary(entry["id"]), other],
                 )
             )
-            paired.update((entry["id"], other["id"]))
     for entry in actual:
-        identity = entry["id"]
-        if identity in paired or (
-            entry["status"] == "pending"
-            and identity in kept_pending
-            and kept_pending[identity] == entry_summary(identity)["version"]
+        if item := waiting_item(
+            entry, entry_summary, accounts, doubts, paired, kept_pending
         ):
-            continue
-        pending = (
-            pending_details(entry, entry_summary(identity), accounts)
-            if entry["status"] == "pending"
-            else {}
-        )
-        if identity in doubts:
-            items.append(
-                dict(
-                    id=identity,
-                    kind="doubt",
-                    important=True,
-                    reason="Added this week — the agent wasn’t sure",
-                    doubts=saved_doubts(doubts[identity]),
-                    added_at=doubts[identity]["time"],
-                    entries=[entry_summary(identity)],
-                    **pending,
-                )
-            )
-        elif entry["status"] == "pending":
-            items.append(
-                dict(
-                    id=identity,
-                    kind="pending",
-                    important=False,
-                    reason=pending["pendingReason"],
-                    entries=[entry_summary(identity)],
-                    **pending,
-                )
-            )
-    for statement in documents[root / "data/card-statements.json"]:
+            items.append(item)
+    for statement in statements:
         for row in statement.get("members", []):
             if row["disposition"] == "overlap-pending":
                 items.append(
@@ -541,8 +541,6 @@ def snapshot(
                         ],
                     )
                 )
-    from review_checks import observations
-
     automatic = observations(
         items, actual, accounts, paired, lines, at, pending=waiting_purchase
     )
@@ -638,89 +636,21 @@ def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
         if identity in bank_members:
             item["statement"] = True
         public[identity] = item
-    paired = {
-        identity
-        for s in documents[root / "data/card-statements.json"]
-        for row in s.get("members", [])
-        if row["disposition"] == "overlap-pending"
-        for identity in row["review-candidates"]
-        if identity in selected_ids
-    }
-    if selected_ids:
-        for entry in actual.values():
-            links = entry.get("possible-duplicate-of")
-            if not links:
-                continue
-            eid = entry["id"]
-            if eid in selected_ids:
-                paired.add(eid)
-            for link in links:
-                if link["id"] in selected_ids:
-                    paired.add(link["id"])
+    paired = (
+        possible_duplicates(
+            actual.values(), documents[root / "data/card-statements.json"]
+        )
+        if selected_ids
+        else set()
+    )
     at = clock() if clock else datetime.now(timezone.utc)
-    cutoff = at - DOUBT_WINDOW
-    reviewed = {
-        c["entry_id"]
-        for line in lines
-        if line["kind"] == "review-action"
-        for c in line["changes"]
-        if c.get("decision", {}).get("status") == "resolved"
-    }
-    verdicts = {
-        line["line_id"]: line["verdict"] for line in lines if line["kind"] == "review"
-    }
-    accepted_audits = {
-        identity for identity, verdict in verdicts.items() if verdict == "ok"
-    }
-    doubts = {
-        line["entry_id"]: line
-        for line in lines
-        if line["id"] not in accepted_audits
-        and line["kind"] == "draft"
-        and line.get("outcome") == "added"
-        and line.get("entry_id") in selected_ids
-        and saved_doubts(line)
-        and cutoff <= datetime.fromisoformat(line["time"]) <= at
-        and line["entry_id"] not in reviewed
-    }
+    doubts = recent_doubts(lines, selected_ids, at)
     items = []
     for identity in selected_ids:
-        entry = actual[identity]
-        if identity in paired or (
-            entry["status"] == "pending"
-            and identity in kept_pending
-            and kept_pending[identity] == public[identity]["version"]
+        if item := waiting_item(
+            actual[identity], public.__getitem__, accounts, doubts, paired, kept_pending
         ):
-            continue
-        pending = (
-            pending_details(entry, public[identity], accounts)
-            if entry["status"] == "pending"
-            else {}
-        )
-        if identity in doubts:
-            items.append(
-                dict(
-                    id=identity,
-                    kind="doubt",
-                    important=True,
-                    reason="Added this week — the agent wasn’t sure",
-                    doubts=saved_doubts(doubts[identity]),
-                    added_at=doubts[identity]["time"],
-                    entries=[public[identity]],
-                    **pending,
-                )
-            )
-        elif entry["status"] == "pending":
-            items.append(
-                dict(
-                    id=identity,
-                    kind="pending",
-                    important=False,
-                    reason=pending["pendingReason"],
-                    entries=[public[identity]],
-                    **pending,
-                )
-            )
+            items.append(item)
     return dict(entries=public, items=items), touched
 
 
@@ -953,9 +883,9 @@ def apply(settings, body, *, clock=None):
     root = settings.ledger
     identity, request_hash = body["request_id"], digest(body)
     store = ReviewRecords(root)
-    from review_decisions import review_writer
+    from format3_server import writer
 
-    with review_writer(settings).session() as session:
+    with writer(settings).session() as session:
         # Read the selected ledger policy on every run, including recovery.
         import bookkeeping_policy
 
@@ -980,23 +910,19 @@ def apply(settings, body, *, clock=None):
         if action == "merge":
             documents = deepcopy(session.absolute_documents())
             rules_before = deepcopy(documents[root / "data/forecast.json"])
-            changed_paths = None
         else:
             documents = dict(session.absolute_documents())
             rules_before = None
-            changed_paths = set()
         actual = {e["id"]: e for e in entries(documents)}
-        copied_years = set()
+        copied_paths = set()
         copied_entries = set()
 
         def mutable_entry(entry_id):
-            if changed_paths is None:
-                return actual[entry_id]
             entry = actual[entry_id]
             year_path = root / "data/expenses" / f"{entry['date'][:4]}.json"
-            if year_path not in copied_years:
+            if year_path not in copied_paths:
                 documents[year_path] = list(documents[year_path])
-                copied_years.add(year_path)
+                copied_paths.add(year_path)
             rows = documents[year_path]
             if entry_id not in copied_entries:
                 idx = next(i for i, row in enumerate(rows) if row["id"] == entry_id)
@@ -1004,31 +930,29 @@ def apply(settings, body, *, clock=None):
                 rows[idx] = entry
                 actual[entry_id] = entry
                 copied_entries.add(entry_id)
-            changed_paths.add(year_path)
             return entry
 
         def mutable_accounts():
             acc_path = root / "data/accounts.json"
-            if changed_paths is not None and acc_path not in changed_paths:
+            if acc_path not in copied_paths:
                 acc_doc = documents[acc_path]
                 documents[acc_path] = {
                     **acc_doc,
                     "accounts": dict(acc_doc["accounts"]),
                 }
-                changed_paths.add(acc_path)
+                copied_paths.add(acc_path)
             return documents[acc_path]["accounts"]
 
         def mutable_statements():
             stmt_path = root / "data/card-statements.json"
-            if changed_paths is not None and stmt_path not in changed_paths:
+            if stmt_path not in copied_paths:
                 documents[stmt_path] = deepcopy(documents[stmt_path])
-                changed_paths.add(stmt_path)
+                copied_paths.add(stmt_path)
             return documents[stmt_path]
 
         changes = []
         refused = {}
         correction = None
-        evidence_moves = []
         expected = deepcopy(body.get("versions", {}))
         if not isinstance(expected, dict):
             raise ValueError("Reload Review before applying this decision")
@@ -1051,8 +975,6 @@ def apply(settings, body, *, clock=None):
         state, touched = _target_state(
             root, documents, actual, lines, target_ids, clock=clock
         )
-
-        from review_checks import fact_version
 
         match = None
         details = (
@@ -1308,7 +1230,7 @@ def apply(settings, body, *, clock=None):
                 statement = next(
                     (
                         s
-                        for s in documents[root / "data/card-statements.json"]
+                        for s in mutable_statements()
                         if s["id"] == body["statement_id"]
                     ),
                     None,
@@ -1326,22 +1248,16 @@ def apply(settings, body, *, clock=None):
                     if statement
                     else None
                 )
-                if not row or entry["id"] not in row["review-candidates"]:
+                if (
+                    not statement
+                    or not row
+                    or entry["id"] not in row["review-candidates"]
+                ):
                     raise ValueError(
                         "This overlapping row is no longer waiting for review"
                     )
                 if any(m.get("entry-id") == entry["id"] for m in statement["members"]):
                     raise ValueError("That entry is already assigned to another row")
-                statements = mutable_statements()
-                statement = next(
-                    s for s in statements if s["id"] == body["statement_id"]
-                )
-                row = next(
-                    r
-                    for r in statement.get("members", [])
-                    if r["serial"] == body.get("row_serial")
-                    and r["disposition"] == "overlap-pending"
-                )
                 row.update(
                     disposition="already-in-ledger",
                     **{"entry-id": entry["id"], "review-candidates": []},
@@ -1493,7 +1409,7 @@ def apply(settings, body, *, clock=None):
                     dict.fromkeys(kept["evidence"] + removed["evidence"])
                 )
                 kept["notes"] = list(dict.fromkeys(kept["notes"] + removed["notes"]))
-                from replacements import replace_entry, entry_hash, move_evidence
+                from replacements import replace_entry, entry_hash
 
                 kept = replace_entry(
                     documents,
@@ -1505,7 +1421,6 @@ def apply(settings, body, *, clock=None):
                     removed_expected=entry_hash(removed_before),
                 )
                 actual[kept["id"]] = kept
-                evidence_moves = move_evidence(documents, root, kept_before, kept)
                 # Retarget other unsettled edges without leaving dangling IDs.
                 edges = [
                     (e["id"], l["id"], l["reason"])
@@ -1574,18 +1489,14 @@ def apply(settings, body, *, clock=None):
             message = correction_message(before, after, identity).replace(
                 f"Draft: {identity}\n", f"Draft: {identity}\nReview: {identity}\n"
             )
-        return save_decided(
-            session, root, documents, record, result, message, evidence_moves
-        )
+        return save_decided(session, root, documents, record, result, message)
 
 
-def save_decided(session, root, planned, record, result, message, moves):
+def save_decided(session, root, planned, record, result, message):
     """Format 3: commit the documents a Review decision changed, checked again before apply."""
     from confirmed_balances import raise_failure
     from review_write import save_format3
 
-    if moves:
-        raise ValueError("Review decisions do not move evidence on format 3")
     before = session.documents()
     changed = {
         relative: value

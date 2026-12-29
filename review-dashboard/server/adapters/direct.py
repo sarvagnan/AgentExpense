@@ -5,7 +5,6 @@ import json
 import hashlib
 import os
 from pathlib import Path
-import threading
 import time
 from urllib.parse import urlparse
 import httpx
@@ -17,7 +16,6 @@ from .base import (
     Description,
     LookupTools,
     Result,
-    Task,
     image_content,
     review_json,
     strict_json,
@@ -484,39 +482,9 @@ class DirectAPI:
             ) from None
 
     def live_probe(self, work, account, *, stop=None):
-        from agent_check import (
-            probe_prompt,
-            check_review_calls,
-            probe_schema,
-            DiagnosticUnavailable,
-        )
+        from agent_check import run_probe
 
-        task = Task(
-            probe_prompt(self.settings),
-            (),
-            LookupTools.for_settings(self.settings, probe=True),
-            probe_schema(self.settings),
-            time.monotonic()
-            + (
-                min(self.settings.timeout, 180)
-                if self.settings.role == "review"
-                else self.settings.timeout
-            ),
-            stop or threading.Event(),
-            work,
-        )
-        result = self.run(task)
-        check_review_calls(self.settings, result.lookups)
-        if result.answer != {"account": account, "shell_unavailable": True} or not any(
-            c["tool"] == "list_accounts" and account in json.dumps(c.get("result"))
-            for c in result.lookups
-        ):
-            raise DiagnosticUnavailable(
-                "Probe account, shell refusal, or lookup evidence failed"
-            )
-        print(
-            "PASS " + self.id + " probe: lookup evidence, shell unavailable, valid JSON"
-        )
+        run_probe(self.settings, self.run, self.id, work, account, stop=stop)
 
     def headers(self):
         key = self.key()

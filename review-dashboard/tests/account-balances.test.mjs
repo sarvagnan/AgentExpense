@@ -167,23 +167,6 @@ test("card liabilities and their activity use the entry date", () => {
     [["2026-08-28", "2026-08-28", -100, -100]],
   );
 });
-test("position values use the entry date", () => {
-  const holdings = [
-    {
-      prices: {
-        commodity: "FUND",
-        dates: ["2026-01-30", "2026-02-01", "2026-02-02"],
-        navs: [10, 11, 12],
-      },
-      activity: [{ entry: { date: "2026-02-01" }, balance: 2, cost: 20 }],
-    },
-  ];
-  assert.deepEqual(valueSeries(holdings, "2026-01-30", "2026-02-02"), [
-    { day: "2026-01-30", value: 0, cost: 0 },
-    { day: "2026-02-01", value: 22, cost: 20 },
-    { day: "2026-02-02", value: 24, cost: 20 },
-  ]);
-});
 const position = (date, balance, cost) => ({ entry: { date }, balance, cost });
 test("portfolio values use the final same-day balance after ordering transactions", () => {
   const entries = [

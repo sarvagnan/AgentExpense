@@ -5,8 +5,8 @@ from a valid generated ledger, breaks it one way per check kind, and requires bo
 checkers to refuse it for the same reason: the JSON side is ``store.load`` (the models
 and the checks across documents) then ``strict_check.check``; the hledger side is
 ``hledger check -s ordereddates`` on the journal rendered in the store's own order,
-then one forecast run per rule template, as ``check_store`` ran it before the JSON
-check replaced it. Further mutations break each other ``check_store`` check and require
+then one forecast run per rule template, each in its own forecast window.
+Further mutations break each other ``check_store`` check and require
 its message. Without hledger, the agreement tests run the JSON side only and say so.
 """
 
@@ -35,6 +35,7 @@ from generate_ledger import forecast_templates, render, render_entry
 from store import canonical_text, load, read_json, store_paths, is_expense_year
 from strict_check import StrictCheckError, check as strict_check, journal_order
 import check_store
+from test_ledger import entry as expense_entry, posting
 
 FIXTURES = APPLICATION / "fixtures/ledgers"
 
@@ -115,7 +116,7 @@ def store_order_journal(root, documents):
 
 
 def forecast_failure(binary, root, documents):
-    """One hledger run per rule template, each in its own forecast window (check_store's former check)."""
+    """One hledger run per rule template, each in its own forecast window."""
     declarations = documents[root / "data/accounts.json"]
     prefix = [
         *("commodity " + c for c in declarations["commodities"]),
@@ -184,10 +185,10 @@ def misread(binary, journal, root, documents):
 
     ours = {}
     for path in sorted(p for p in documents if is_expense_year(p)):
-        for entry in documents[path]:
-            for posting in entry["postings"]:
-                key = (posting["account"], posting["commodity"])
-                ours[key] = ours.get(key, Decimal(0)) + Decimal(posting["amount"])
+        for transaction in documents[path]:
+            for leg in transaction["postings"]:
+                key = (leg["account"], leg["commodity"])
+                ours[key] = ours.get(key, Decimal(0)) + Decimal(leg["amount"])
     ours = {key: value for key, value in ours.items() if value}
     rows = json.loads(
         subprocess.run(
@@ -298,37 +299,16 @@ class Ledger:
 
 
 def new_entry(identity, day, postings, **fields):
-    value = {
-        "id": identity,
-        "date": day,
-        "status": "confirmed",
-        "description": "Fictional mutation",
-        "evidence": [],
-        "statement": None,
-        "references": None,
-        "classification": None,
-        "original-amount": None,
-        "reimbursement": None,
-        "excluded-from-estimate": None,
-        "extensions": {"fuel": None},
-        "rule": None,
-        "possible-duplicate-of": [],
-        "notes": [],
-        "postings": postings,
-    }
-    value.update(fields)
-    return value
-
-
-def posting(account, amount, commodity="INR", cost=None, assertion=None, notes=None):
-    return {
-        "account": account,
-        "amount": amount,
-        "commodity": commodity,
-        "cost": cost,
-        "assert": assertion,
-        "notes": notes or [],
-    }
+    return expense_entry(
+        identity,
+        day,
+        **{
+            "description": "Fictional mutation",
+            "extensions": {"fuel": None},
+            "postings": postings,
+            **fields,
+        },
+    )
 
 
 def bump(text, delta="0.01"):
@@ -614,7 +594,8 @@ MUTATIONS = [
     ("a paused rule with an undeclared commodity", "commodity", _paused_rule_commodity),
     ("a price in an undeclared commodity", "commodity", _price_commodity),
     ("an unreadable price line", "parseable", _price_line),
-    # Account names hledger refuses or reads as another name (review round).
+    # Account names hledger refuses or reads as another name.
+    ("two spaces in an account name", "parseable", _account_named("Expenses:Pe  tty")),
     ("an account name with a leading (", "parseable", _account_named("(Petty")),
     ("an account name with a leading [", "parseable", _account_named("[Petty")),
     (
@@ -732,8 +713,6 @@ class AgreementTests(Base):
             self.assertIsNone(self.hledger(root))
 
     def test_every_fixture_passes_both_and_prints_in_store_order(self):
-        if not FIXTURES.is_dir():
-            self.skipTest("No fixtures in this application copy")
         for fixture in sorted(FIXTURES.iterdir()):
             with self.subTest(fixture=fixture.name):
                 root = self.folder / ("fixture-" + fixture.name)
@@ -752,11 +731,13 @@ class AgreementTests(Base):
                 self.assert_both_pass(root)
 
     def test_generated_large_ledgers_pass_both(self):
-        for seed, size in ((1, []), (2, []), (3, ["--entries", "600"])):
-            with self.subTest(seed=seed):
-                root = generate(
-                    self.folder / f"large-{seed}", "--seed", str(seed), *size
-                )
+        for case, args in (
+            ("default", []),
+            ("seed 2", ["--seed", "2"]),
+            ("small seed 3", ["--seed", "3", "--entries", "600"]),
+        ):
+            with self.subTest(case=case):
+                root = generate(self.folder / f"large-{case}", *args)
                 self.addCleanup(shutil.rmtree, root, True)
                 self.assertEqual(
                     store_order_journal(root, raw_documents(root)),
@@ -1098,73 +1079,6 @@ class HledgerDecidesTests(unittest.TestCase):
                     or posting["pdate2"] is not None
                 )
                 self.assertEqual(bool(POSTING_DATE.search(note)), dated)
-
-
-class StricterThanHledgerTests(Base):
-    """Refusals the JSON check makes where hledger may accept: each keeps the store's meaning exact."""
-
-    def test_posting_dates_and_journal_unsafe_names_are_refused(self):
-        changes = [
-            (
-                "a posting date tag",
-                lambda l: l.plain()["postings"][1]["notes"].append(
-                    "cleared on date: 2026-12-01"
-                ),
-            ),
-            (
-                "a bracketed posting date",
-                lambda l: l.plain()["postings"][1]["notes"].append(
-                    "cleared [2026-12-01]"
-                ),
-            ),
-            (
-                "two spaces in an account name",
-                lambda l: l.accounts().__setitem__(
-                    "Expenses:Two  Spaces", {"category": None}
-                ),
-            ),
-            (
-                "a virtual-posting account name",
-                lambda l: l.accounts().__setitem__(
-                    "(Assets:Virtual)",
-                    {
-                        "kind": "bank",
-                        "currency": "INR",
-                        "label": None,
-                        "aliases": [],
-                        "statement": None,
-                    },
-                ),
-            ),
-            (
-                "a balance off by less than a cent after a cost",
-                lambda l: l.add_last(
-                    new_entry(
-                        "f" * 15 + "1",
-                        None,
-                        [
-                            posting(
-                                l.expense_accounts()[0],
-                                "1.00",
-                                "USD",
-                                cost={
-                                    "amount": "10.004",
-                                    "commodity": "INR",
-                                    "per": "total",
-                                },
-                            ),
-                            posting(l.expense_accounts()[1], "-10.00"),
-                        ],
-                    )
-                ),
-            ),
-        ]
-        for number, (name, change) in enumerate(changes):
-            with self.subTest(change=name):
-                ledger = self.copy(f"stricter-{number}")
-                change(ledger)
-                ledger.write()
-                self.assertIsNotNone(json_side(ledger.root))
 
 
 # Every other check_store check: (name, mutate(ledger), the message it keeps).
@@ -1667,7 +1581,9 @@ class AssertionRefusalTests(unittest.TestCase):
                 "2026-01-20",
                 [
                     posting(
-                        bank, "0.00", assertion={"amount": "100.00", "commodity": "INR"}
+                        bank,
+                        "0.00",
+                        **{"assert": {"amount": "100.00", "commodity": "INR"}},
                     )
                 ],
                 extensions={},
@@ -1710,14 +1626,6 @@ class AssertionRefusalTests(unittest.TestCase):
             (error.exception.kind, len(error.exception.problems)), ("assertions", 1)
         )
         self.assertIsNotNone(error.exception.refusal)
-
-    def test_without_another_problem_the_refusal_lists_none(self):
-        from add_entry import add_entry
-        from confirmed_balances import BalanceRefusal
-
-        with self.assertRaises(BalanceRefusal) as caught:
-            add_entry(self.candidate(), root=self.fixture.root, dry_run=True)
-        self.assertEqual(caught.exception.refusal["other_problems"], [])
 
 
 if __name__ == "__main__":

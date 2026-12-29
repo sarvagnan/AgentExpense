@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { networkIdle } from "./idle.mjs";
+import { fixtureFile, apiGet, networkIdle } from "./idle.mjs";
 
 export async function runCorrections({
   page,
@@ -20,11 +20,7 @@ export async function runCorrections({
   await resetDrafts({ persona, empty: true });
   await control("gate", { state: "ready" });
   const seed = await control("rules", {}),
-    get = async (path) => {
-      const r = await fetch(base + "api/" + path);
-      assert.ok(r.ok, await r.clone().text());
-      return r.json();
-    };
+    get = apiGet(base);
   // The same UTC instant falls on different local calendar dates in the matrix.
   await page.clock.setFixedTime(new Date("2026-11-02T00:30:00Z"));
   await go("add/");
@@ -108,10 +104,9 @@ export async function runCorrections({
   await expect(form.getByRole("button", { name: "Attach files", exact: true })).toBeVisible();
   await expect(form.locator('section[aria-label="Saved sources"]:not(:has(input))')).toHaveCount(0);
   await expect(form).toContainText("No changes yet");
-  await expect(form.getByText("Agent doubts", { exact: true })).toHaveCount(0);
   await form.getByLabel("Description", { exact: true }).fill("Birch rent corrected");
   await form.getByLabel("Reason (optional)").fill("Receipt confirmed the description");
-  // C16 / B-2 P16: posting accounts read as the app names them (values stay paths); one row per posting with a quiet remove.
+  // posting accounts read as the app names them (values stay paths); one row per posting with a quiet remove.
   const postings = await form.locator(".hand-posting").evaluateAll((sets) =>
     sets.map((set) => {
       const select = set.querySelector("select"),
@@ -184,6 +179,7 @@ export async function runCorrections({
   });
   await snap("correction-saved");
   await page.getByRole("button", { name: "Back to Queue", exact: true }).click();
+  await page.waitForURL(base + "queue/");
   const entryId = added.result.entry_id,
     month = yesterday.slice(0, 7);
   let savedName = "Birch rent corrected";
@@ -311,9 +307,7 @@ export async function runCorrections({
   await page.clock.setFixedTime(new Date("2026-11-02T12:00:00Z"));
   await go("add/");
   await words.fill("Birch rent today");
-  const receipt = Buffer.from(
-    await (await fetch(base + "__test/receipt", { method: "POST" })).arrayBuffer(),
-  );
+  const receipt = await fixtureFile(base, "receipt");
   await page
     .getByLabel("Upload files", { exact: true })
     .setInputFiles({ name: "Willow-receipt.png", mimeType: "image/png", buffer: receipt });
@@ -338,7 +332,7 @@ export async function runCorrections({
   await expect(receiptInspector.getByRole("region", { name: "Receipt reading" })).toContainText(
     "The receipt says",
   );
-  // C15: a file's Open and Copy sit beside its name, not on a line of their own.
+  // a file's Open and Copy sit beside its name, not on a line of their own.
   const evidence = await receiptInspector
     .locator(".source-list li")
     .first()

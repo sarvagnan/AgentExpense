@@ -11,6 +11,7 @@ from account_currency import can_change_currency, currency_changes
 from store import commodities, commodity_directive, is_expense_year
 from setup_writes import change_context, documents_at, plan_setup
 from save_timing import operation
+from format3_server import writer
 
 SETUP_REQUEST_CHANGED = (
     "This setup request changed. Check the saved accounts before starting again."
@@ -65,12 +66,8 @@ def update_name(settings, name):
         raise ValueError("Enter a name on one line")
     # Each request is its own operation, and the current name saves nothing.
     from audit import stamp
-    from format3_server import after_commit
-    from ledger_writer import LedgerWriter
 
-    with LedgerWriter(
-        settings.ledger, post_commit=(after_commit(settings),)
-    ).session() as session:
+    with writer(settings).session() as session:
         documents = session.documents("ledger.json")
         if documents["ledger.json"]["name"] == trimmed:
             return session.committed(dict(name=trimmed, commit_id=session.revision))
@@ -81,7 +78,6 @@ def update_name(settings, name):
             lambda: dict(
                 versions=session.versions("ledger"),
                 documents=documents,
-                setup=dict(change_id="", canonical_manifest=True),
             ),
             lambda: dict(
                 time=stamp(),
@@ -198,8 +194,6 @@ def update_settings(
     request_hash=None,
 ):
     from audit import stamp
-    from format3_server import after_commit
-    from ledger_writer import LedgerWriter
 
     if operation_id and (
         not isinstance(operation_id, str)
@@ -208,9 +202,7 @@ def update_settings(
         raise ValueError("Invalid settings record identity")
     operation = operation_id or secrets.token_hex(16)
     key = request_hash or operation
-    with LedgerWriter(
-        settings.ledger, post_commit=(after_commit(settings),)
-    ).session() as session:
+    with writer(settings).session() as session:
         if (
             operation_id
             and (
@@ -315,14 +307,11 @@ def create_account(settings, kind, name, currency, *, intake=None):
 
 def setup_operation(settings, identity):
     """Read or recover an identified opening transaction without resubmitting it."""
-    from format3_server import after_commit
-    from ledger_writer import LedgerWriter, receipt_result
+    from ledger_writer import receipt_result
 
     if not re.fullmatch(r"[0-9a-f]{32}", identity):
         raise ValueError("Invalid settings record identity")
-    with LedgerWriter(
-        settings.ledger, post_commit=(after_commit(settings),)
-    ).session() as session:
+    with writer(settings).session() as session:
         for row in session.store.receipts(identity):
             if (
                 row["kind"] == "format3"

@@ -985,7 +985,6 @@ class Retention:
                     "retention",
                     dict(
                         action="set_time_limits",
-                        limits=body["limits"],
                         reason=body.get("reason", ""),
                         confirmation_token=body.get("confirmation_token"),
                         request_hash=hashed,

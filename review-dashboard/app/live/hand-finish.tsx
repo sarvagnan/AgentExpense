@@ -1,4 +1,5 @@
-import { discardEdit, editRecoveryNames } from "./edit-recovery";
+import { useWriteCompletion } from "./write-completion";
+import { clearEditRecovery, discardEdit, editRecoveryNames } from "./edit-recovery";
 import { subscribeWrites, writeSnapshot, dismissWrite, retryWrite } from "./direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-state";
 import { ActionFeedback, PendingLabel } from "./pending-actions";
@@ -277,7 +278,9 @@ export default function HandFinish({
     [newAccounts, setNewAccounts] = useState<string[]>([]),
     [ticks, setTicks] = useState<string[]>([]),
     [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    // Back, Cancel and Discard lock the fields, so nothing typed while they wait is lost.
+    [leaving, setLeaving] = useState(false);
   const latestTicks = useRef(ticks);
   latestTicks.current = ticks;
   const [issue, setIssue] = useState<FieldIssue | null>(null);
@@ -342,11 +345,12 @@ export default function HandFinish({
     generation.current = claimToken;
     liveEditors.set(key, claimToken);
     sessionStorage.setItem(key, claimToken);
-    void api
+    // Back waits on this chain, so it releases with the token.
+    chain.current = api
       .claim(draft.id, claimToken, previousToken)
       .then((result) => {
         // Left before the claim arrived: cleanup had no token to release, so give it back now.
-        if (!ownsGeneration()) {
+        if (generation.current !== claimToken || !ownsGeneration()) {
           // A reordered request may have won after its successor was refused.
           // Releasing only this token (with no form) cannot affect a successor.
           void api.release(draft.id, result.claim_token).catch(() => {});
@@ -370,7 +374,8 @@ export default function HandFinish({
         if (active.current) initializeForm({ ...value });
       })
       .catch((e) => {
-        if (active.current && ownsGeneration()) setError(e.message);
+        if (active.current && generation.current === claimToken && ownsGeneration())
+          setError(e.message);
       });
     const canRelease = () =>
       !saved.current &&
@@ -600,35 +605,46 @@ export default function HandFinish({
       if (active.current) setBusy(false);
     }
   }
-  useEffect(() => {
-    const complete = (event: Event) => {
-      const detail = (event as CustomEvent<{ path: string; result: CorrectionResult }>).detail;
-      if (detail?.path !== writePath || saved.current) return;
+  useWriteCompletion<CorrectionResult>(
+    (write) => write.path === writePath && !saved.current,
+    ({ result }) => {
       saved.current = true;
       uncertainCorrection.current = null;
       clearClaim();
       setError("");
-      if (correction) onCorrected?.(detail.result);
-    };
-    window.addEventListener("direct-write-saved", complete);
-    return () => window.removeEventListener("direct-write-saved", complete);
-  }, [writePath, correction, clearClaim, onCorrected]);
+      if (correction) onCorrected?.(result);
+    },
+  );
   async function back() {
-    clearRetained(editRecoveryNames(draft.id));
+    const names = editRecoveryNames(draft.id);
     if (submitting.current || pendingSave() || saved.current) {
+      // A pending Save clears the edits it sent once it succeeds.
+      if (saved.current) clearRetained(names);
       await onDone();
       return;
     }
     stopAutosave();
+    setLeaving(true);
     setBusy(true);
     try {
-      await persist(true);
-      await api.release(draft.id, token.current, latest.current || undefined);
-      saved.current = true;
-      clearClaim();
+      await chain.current.catch(() => {});
+      if (!active.current) return;
+      // Without a claim nothing can be saved, so edits recovered from this browser stay.
+      if (token.current) {
+        const retained = retainedSnapshot(names);
+        // An earlier Save of unknown outcome blocks this write, so its edits stay here.
+        const written = await persist(true);
+        if (!active.current) return;
+        await api.release(draft.id, token.current, latest.current || undefined);
+        saved.current = true;
+        // The item may be open again by now; its new edits are not this form's to clear.
+        if (written && ownsGeneration()) clearEditRecovery(draft.id, retained);
+        clearClaim();
+      }
       if (active.current) await onDone();
     } catch (e) {
       departing.current = false;
+      setLeaving(false);
       if (e instanceof ApiError && e.refusal) setRefusal(e.refusal);
       else setError((e as Error).message);
       setBusy(false);
@@ -648,6 +664,7 @@ export default function HandFinish({
     const names = editRecoveryNames(draft.id),
       retained = retainedSnapshot(names);
     cancelling.current = true;
+    setLeaving(true);
     stopAutosave();
     setBusy(true);
     setError("");
@@ -679,12 +696,14 @@ export default function HandFinish({
       if (active.current) {
         setError((e as Error).message);
         setBusy(false);
+        setLeaving(false);
       }
     }
   }
   async function discard() {
     if (busy || directBusy || unknownWrite || uncertainCorrection.current) return;
     discarding.current = true;
+    setLeaving(true);
     stopAutosave();
     setBusy(true);
     setError("");
@@ -700,8 +719,11 @@ export default function HandFinish({
         },
       });
       if (result?.trashed === false) {
-        discarding.current = false;
-        if (active.current) setBusy(false);
+        discarding.current = departing.current = false;
+        if (active.current) {
+          setBusy(false);
+          setLeaving(false);
+        }
         return;
       }
       if (active.current) await onDone();
@@ -711,6 +733,7 @@ export default function HandFinish({
       if (active.current) {
         setError((e as Error).message);
         setBusy(false);
+        setLeaving(false);
       }
     }
   }
@@ -851,6 +874,7 @@ export default function HandFinish({
                   className="button"
                   disabled={!remoteForm.current}
                   onClick={() => {
+                    if (leaving) return;
                     setSources(correction!.sources);
                     setReason("");
                     setNotesText(null);
@@ -894,7 +918,7 @@ export default function HandFinish({
             <p className="sr-only" role={issue?.message && !refusal ? "alert" : undefined}>
               {issue?.message}
             </p>
-            <fieldset className="hand-fields" disabled={cancelling.current || discarding.current}>
+            <fieldset className="hand-fields" disabled={leaving}>
               <label>
                 Date
                 <input

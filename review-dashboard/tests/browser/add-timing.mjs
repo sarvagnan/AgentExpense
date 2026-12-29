@@ -1,7 +1,5 @@
 import { hold } from "./held.mjs";
 
-export const holdAddResponse = (page, pattern, method = "GET") => hold(page, pattern, { method });
-
 export async function runAddTiming({
   page,
   base,
@@ -27,7 +25,7 @@ export async function runAddTiming({
   await control("scenario", { mode: "question" });
   await words.fill("Fictional payment");
   await expect(button).toBeEnabled();
-  const save = await holdAddResponse(page, base + "api/drafts/*/save", "POST");
+  const save = await hold(page, base + "api/drafts/*/save", { method: "POST" });
   try {
     await button.click();
     await save.ready;

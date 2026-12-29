@@ -1,3 +1,4 @@
+import { still } from "./immediate-actions.mjs";
 import { openPanel } from "./settings.mjs";
 import assert from "node:assert/strict";
 
@@ -27,12 +28,6 @@ export async function runLightSave({
         (locator) => locator.boundingBox(),
       ),
     );
-  const still = (a, b) =>
-    a.forEach((box, i) => {
-      assert.ok(box && b[i]);
-      for (const key of ["x", "y"])
-        assert.ok(Math.abs(box[key] - b[i][key]) <= 2, `Control ${i} moved at ${key}`);
-    });
   const status = page.getByRole("status", { name: "Dashboard data status" });
   const clearActions = async () => {
     const notice = await status.boundingBox();

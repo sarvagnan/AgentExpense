@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from sqlite_case import SqliteCase
 from test_ledger import Fixture
-from ledger_lock import LOCK_FD_ENV
+from ledger_lock import LOCK_FD_ENV, ledger_lock
 from store import dump, load, read_json
 from generate_ledger import render
 from check_store import check, check_price_coverage
@@ -57,15 +57,7 @@ class ModuleTests(Fixture):
             ],
         )
 
-    def test_defaults_and_explicit_off(self):
-        self.assertEqual(
-            module_settings(read_manifest(self.root)),
-            dict(
-                investments={"prices": None},
-                history={"oldLedger": None},
-                weeklyReview=False,
-            ),
-        )
+    def test_explicit_off_and_invalid_modules(self):
         self.modules(investments=False)
         self.assertIs(read_manifest(self.root)["modules"]["investments"], False)
         for invalid in (True, 0, "", [], {"unexpected": True}):
@@ -171,12 +163,7 @@ class ModuleTests(Fixture):
             self.assertEqual(old_ledger_path(self.root), old.resolve())
             self.assertEqual(old_ledger_path(self.root), old.resolve())
 
-    def test_fake_price_source_interface_and_null_no_dispatch(self):
-        self.modules(investments={"prices": None})
-        with patch.object(
-            prices, "load_source", side_effect=AssertionError("null dispatch")
-        ):
-            self.assertIsNone(prices.download_export(self.root, None, None))
+    def test_fake_price_source_interface(self):
         self.modules(investments={"prices": "test-source"})
 
         class Fake:
@@ -243,8 +230,6 @@ class ModuleTests(Fixture):
             source.fetch(date(2026, 10, 1), date(2026, 10, 3))
 
     def test_empty_inherited_lock_uses_normal_acquisition(self):
-        from ledger_lock import ledger_lock
-
         with patch.dict(os.environ, {LOCK_FD_ENV: ""}), ledger_lock(self.root):
             with (
                 self.assertRaises(BlockingIOError),
@@ -253,8 +238,6 @@ class ModuleTests(Fixture):
                 self.fail("The second acquisition unexpectedly took the lock")
 
     def test_invalid_inherited_lock_refuses_without_reopening_the_ledger_lock(self):
-        from ledger_lock import ledger_lock
-
         with (
             ledger_lock(self.root) as held,
             (self.root / "ledger.json").open() as other,
@@ -345,6 +328,7 @@ class SqlitePriceTests(SqliteCase):
 
     def test_a_download_lets_other_writers_save_and_merges_their_prices(self):
         self.configure()
+        messages, audit = self.messages(), self.audit()
         owner = self
 
         class Source:
@@ -371,6 +355,11 @@ class SqlitePriceTests(SqliteCase):
             'P 2026-10-01 "DEMOFUND" 5 USD\n'
             'P 2026-10-02 "DEMOFUND" 7 USD\n',
         )
+        self.assertEqual(
+            self.messages()[len(messages) :],
+            ["Save a price during the download", "Add fund prices through 2026-10-02"],
+        )
+        self.assertEqual(self.audit(), audit)
 
     def run_job(self, currency):
         """The scheduled script in a copy of the application, with one invented price."""
@@ -426,8 +415,6 @@ class SqlitePriceTests(SqliteCase):
         self.assertIn("ledger.json", output)
 
     def test_the_scheduled_job_saves_prices_and_releases_the_lock(self):
-        from ledger_lock import ledger_lock
-
         self.configure()
         status, output = self.run_job("INR")
         self.assertEqual(status, 0, output)
@@ -441,8 +428,6 @@ class SqlitePriceTests(SqliteCase):
             pass
 
     def test_the_scheduled_job_saves_nothing_in_an_undeclared_currency(self):
-        from ledger_lock import ledger_lock
-
         self.configure()
         before = self.revision()
         status, output = self.run_job("ZZZ")

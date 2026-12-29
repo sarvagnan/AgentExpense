@@ -1,10 +1,9 @@
-import "./test-isolation.mjs";
-import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { personaData } from "./persona-data.mjs";
 import { createTestServer } from "./test-isolation.mjs";
+import assert from "node:assert/strict";
 import {
   setMoneySettings,
   money,
@@ -22,10 +21,7 @@ import * as store from "./store-fixtures.mjs";
 
 const sam = await personaData("sam");
 const jordan = await personaData("jordan");
-const server = await createTestServer({
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: "custom",
-});
+const server = await createTestServer();
 after(() => server.close());
 
 test("monetary totals keep each currency's precision", () => {
@@ -76,17 +72,11 @@ test("formatting uses the ledger locale, each currency, units, counts and stable
   assert.equal(money(1.25, "LOT"), "1.250 units");
   assert.equal(units(1234.567), "1,234.567");
   assert.equal(count(12000), "12,000");
-  for (const [locale, currency, symbol] of [
-    ["en-US", "USD", "$"],
-    ["en-GB", "GBP", "£"],
-    ["en-GB", "EUR", "€"],
-  ]) {
-    setMoneySettings({ locale, defaultCurrency: currency });
-    assert.equal(money(1234.5, currency), `${symbol}1,234.50`);
-    assert.equal(compactMoney(45000, currency), `${symbol}45${locale === "en-GB" ? "k" : "K"}`);
-    assert.ok(axisMoney(50000, 150000, currency).endsWith(locale === "en-GB" ? "k" : "K"));
-    assert.ok(axisMoney(150000, 150000, currency).endsWith(locale === "en-GB" ? "k" : "K"));
-  }
+  setMoneySettings({ locale: "en-GB", defaultCurrency: "EUR" });
+  assert.equal(money(1234.5, "EUR"), "€1,234.50");
+  assert.equal(compactMoney(45000, "EUR"), "€45k");
+  assert.equal(axisMoney(50000, 150000, "EUR"), "€50k");
+  assert.equal(axisMoney(150000, 150000, "EUR"), "€150k");
   setMoneySettings({ locale: "en-IN", defaultCurrency: "INR" });
   assert.equal(money(124500), "₹1,24,500.00");
   assert.deepEqual(

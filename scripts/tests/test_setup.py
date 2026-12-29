@@ -14,6 +14,8 @@ import shlex
 import tempfile
 import unittest
 import urllib.error
+import importlib.util
+from unittest.mock import MagicMock, patch
 
 APPLICATION = Path(__file__).resolve().parents[2]
 PAGE = (
@@ -252,20 +254,13 @@ class DemoTests(SetupCase):
         before = {path: path.stat().st_mtime_ns for path in generated if path.exists()}
         parent = self.work / "demo-parent"
         parent.mkdir()
-        # The demo ledger is in SQLite: nothing calls jj.
-        tools = self.work / "tools"
-        tools.mkdir()
-        (tools / "jj").write_text(f'#!/bin/sh\ntouch "{tools}/called"\nexit 1\n')
-        (tools / "jj").chmod(0o755)
         code, output = self.make(
             "demo",
             "SMOKE=1",
             "PERSONA=empty",
             AGENTEXPENSE_DEMO_PARENT=str(parent),
-            PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
         )
         self.assertEqual(code, 0, output)
-        self.assertFalse((tools / "called").exists())
         self.assertIn("Smoke check passed at http://127.0.0.1:", output)
         self.assertIn("agent ready", output)
         self.assertIn("Demo stopped; removed", output)
@@ -285,8 +280,6 @@ class DemoWaitTests(unittest.TestCase):
     """The demo's two waits under a controlled clock: polling interval, deadline, early exit."""
 
     def setUp(self):
-        import importlib.util
-
         spec = importlib.util.spec_from_file_location(
             "demo_under_test", APPLICATION / "scripts/setup/demo.py"
         )
@@ -298,8 +291,6 @@ class DemoWaitTests(unittest.TestCase):
         def sleep(seconds):
             self.sleeps.append(seconds)
             self.now[0] += seconds
-
-        from unittest.mock import patch
 
         for target, value in (("monotonic", lambda: self.now[0]), ("sleep", sleep)):
             patcher = patch.object(self.demo.time, target, value)
@@ -320,8 +311,6 @@ class DemoWaitTests(unittest.TestCase):
         self.addCleanup(self.instance.out.close)
 
     def server(self, exits_after=None):
-        from unittest.mock import MagicMock
-
         process = MagicMock()
         process.poll.side_effect = lambda: (
             1 if exits_after is not None and self.now[0] >= exits_after else None
@@ -329,8 +318,6 @@ class DemoWaitTests(unittest.TestCase):
         return process
 
     def health(self, *states):
-        from unittest.mock import MagicMock
-
         replies = iter(states)
         self.assets = []
 
@@ -361,8 +348,6 @@ class DemoWaitTests(unittest.TestCase):
     def test_start_returns_on_the_first_healthy_answer_and_stops_waiting_when_the_server_exits(
         self,
     ):
-        from unittest.mock import patch
-
         with (
             patch.object(self.demo.subprocess, "Popen", return_value=self.server()),
             patch.object(
@@ -387,8 +372,6 @@ class DemoWaitTests(unittest.TestCase):
         self.assertLess(self.now[0], 1.5)
 
     def test_smoke_waits_for_the_agent_check_and_fails_when_it_never_settles(self):
-        from unittest.mock import patch
-
         self.now[0] = 0
         with patch.object(
             self.demo.urllib.request,
@@ -415,8 +398,6 @@ class DemoWaitTests(unittest.TestCase):
                 self.demo.smoke(self.instance)
 
     def test_smoke_loads_the_pages_scripts_and_styles_under_the_base_path(self):
-        from unittest.mock import patch
-
         with patch.object(
             self.demo.urllib.request,
             "urlopen",

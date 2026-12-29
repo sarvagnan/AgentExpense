@@ -16,6 +16,9 @@ from ledger_lock import ledger_lock
 import ledger_check
 from ledger_check import LedgerCheck
 import second_check
+import time
+from drafts import Drafts
+from types import SimpleNamespace
 
 HLEDGER = second_check.find_hledger()
 needs_hledger = unittest.skipUnless(HLEDGER, "hledger is not installed")
@@ -121,9 +124,7 @@ class LedgerCheckTests(Fixture):
         for n in range(6):
             rows.append(lunch(f"{n + 1:016x}", day=f"2026-10-{n + 10:02d}"))
             latest = self.commit(rows, f"Fictional change {n}")
-            ledger_check.committed(
-                self.ledger
-            )  # what save_timing.make_commit calls after each commit
+            ledger_check.committed(self.ledger)  # What each save calls.
         self.assertTrue(check.running and check.queued)
         release.set()
         self.assertTrue(check.wait_idle(timeout=60))
@@ -150,7 +151,7 @@ class LedgerCheckTests(Fixture):
         self.assertEqual(
             len(calls),
             1,
-            "The first tick checks the main bookmark it has never checked",
+            "The first tick checks the current revision",
         )
         first = self.commit([lunch("1" * 16)])
         now[0] += 29.9
@@ -166,9 +167,7 @@ class LedgerCheckTests(Fixture):
         now[0] += 30
         check.tick()
         check.wait_idle(60)
-        self.assertEqual(
-            len(calls), 2, "An unchanged main bookmark is not checked again"
-        )
+        self.assertEqual(len(calls), 2, "An unchanged revision is checked once")
 
     def test_start_up_check_and_commits_through_the_server(self):
         with patch.object(
@@ -642,8 +641,6 @@ class LedgerCheckTests(Fixture):
                 "Allowed again once a check passes",
             )
 
-    # Review round: lock order, Apply when it runs, and the minor items.
-
     def failing(self, *, entry="1" * 16, json_fails=True, rows=None):
         """A committed ledger whose check fails on one entry (fed hledger result)."""
         self.commit(rows or [lunch("1" * 16)])
@@ -658,7 +655,7 @@ class LedgerCheckTests(Fixture):
         return check
 
     def test_apply_never_waits_for_drafts_while_holding_the_statements_mutex(self):
-        """Item 1: with a fix recorded, Apply's check reads the record only, so a request holding
+        """With a fix recorded, Apply's check reads the record only, so a request holding
         drafts → statements can't deadlock with Apply holding statements → drafts."""
         check = self.failing()
         record = check.read()
@@ -699,7 +696,7 @@ class LedgerCheckTests(Fixture):
             self.assertEqual(sorted(map(str, results)), ["apply", "other"])
 
     def test_a_check_failing_after_apply_was_queued_stops_it_when_it_runs(self):
-        """Item 2: Statements.work asks again under the ledger lock; a refused session goes back to review
+        """Statements.work asks again under the ledger lock; a refused session goes back to review
         and nothing is applied. While a check of a newer commit runs, Apply waits for it."""
         check = self.failing()
         with self.client(worker=False, ledger_check=False) as client:
@@ -746,9 +743,8 @@ class LedgerCheckTests(Fixture):
                 )
 
     def test_a_pass_resolves_open_fix_proposals(self):
-        """Item 5: the fix draft stays for the person, marked resolved."""
+        """The fix draft stays for the person, marked resolved."""
         check = self.failing()
-        from drafts import Drafts
 
         drafts = Drafts(self.ledger)
         check.drafts = drafts
@@ -765,10 +761,8 @@ class LedgerCheckTests(Fixture):
         self.assertEqual(drafts.get(draft["id"])["ledger_fix"]["state"], "resolved")
 
     def test_two_quick_fix_requests_make_one_draft(self):
-        """Item 6: fix() is serialised; the second request returns the first draft."""
+        """Fix() is serialised; the second request returns the first draft."""
         check = self.failing()
-        from drafts import Drafts
-        from types import SimpleNamespace
 
         drafts = Drafts(self.ledger)
         check.drafts = drafts
@@ -792,8 +786,6 @@ class LedgerCheckTests(Fixture):
         """A commit under drafts.mutex (Continue with a new account) calls request(), which takes the
         condition; fix() reads drafts, so it must not hold the condition while it does."""
         check = self.failing()
-        from drafts import Drafts
-        from types import SimpleNamespace
 
         drafts = Drafts(self.ledger)
         check.drafts = drafts
@@ -831,7 +823,7 @@ class LedgerCheckTests(Fixture):
         self.assertEqual(len(results), 2)
 
     def test_the_target_is_never_an_unrelated_entry(self):
-        """Item 7: a rule or a non-entry line names no target; an assertion prefers a changed entry
+        """A rule or a non-entry line names no target; an assertion prefers a changed entry
         posting to its account; with no location the newest change is marked as a guess."""
         check = self.checker()
         changed = [
@@ -892,7 +884,7 @@ class LedgerCheckTests(Fixture):
         )
 
     def test_a_last_good_commit_that_left_the_history_is_said_plainly(self):
-        """Item 8: the changes can't be listed because the good commit is gone, not because none passed."""
+        """The changes can't be listed because the good commit is gone, not because none passed."""
         self.commit([lunch("1" * 16)])
         check = self.checker(
             runner=self.fed(
@@ -916,7 +908,7 @@ class LedgerCheckTests(Fixture):
         )
 
     def test_a_record_of_another_shape_never_breaks_the_status(self):
-        """Item 9: the status carries no item rather than an error."""
+        """The status carries no item rather than an error."""
         check = self.checker()
         check.path.parent.mkdir(parents=True, exist_ok=True)
         for broken in (
@@ -935,7 +927,7 @@ class LedgerCheckTests(Fixture):
 
     @needs_hledger
     def test_stopping_the_server_kills_a_hung_check(self):
-        """Item 11: close() kills the snapshot's process and doesn't wait for its 10-minute limit."""
+        """Close() kills the snapshot's process and doesn't wait for its 10-minute limit."""
         self.commit([lunch("1" * 16)])
         started = self.base / "hung-started"
         fake = self.fake_hledger(
@@ -944,7 +936,6 @@ class LedgerCheckTests(Fixture):
         check = self.checker(hledger=fake)
         check.closed = False
         check.request("test")
-        import time
 
         deadline = time.monotonic() + 60
         while not started.exists() and time.monotonic() < deadline:
@@ -955,7 +946,7 @@ class LedgerCheckTests(Fixture):
         self.assertLess(time.monotonic() - began, 12)
 
     def test_a_check_that_cannot_run_is_recorded_and_not_retried_by_the_tick(self):
-        """Item 12: an error becomes an app-problem failure for that commit; the tick leaves it."""
+        """An error becomes an app-problem failure for that commit; the tick leaves it."""
         commit = self.commit([lunch("1" * 16)])
         calls = []
 

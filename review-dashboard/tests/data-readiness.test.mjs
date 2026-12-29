@@ -1,22 +1,15 @@
 import "./test-isolation.mjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
-import ts from "typescript";
 
-const source = ts.transpileModule(
-  readFileSync(new URL("../app/data.ts", import.meta.url), "utf8").replaceAll(
-    "import.meta.env.BASE_URL",
-    "'/expenses/'",
-  ),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-).outputText;
-const timers = new Map(),
-  window = new EventTarget(),
-  document = new EventTarget();
-document.hidden = false;
-let timerId = 0,
-  status = { version: 1, epoch: "fixture", generation: "old", data_stale: false, updating: false },
+import { hookHarness } from "./hook-harness.mjs";
+
+let status = {
+    version: 1,
+    epoch: "fixture",
+    generation: "old",
+    data_stale: false,
+    updating: false,
+  },
   hold = null,
   reads = 0,
   failStatus = false,
@@ -29,57 +22,47 @@ const value = (name) =>
   name === "dashboard"
     ? { meta: { ledger: { name: "New fixture", extensions: {} }, accounts: {} }, transactions: [] }
     : { transactions: [] };
-const exports = {};
-vm.runInNewContext(source, {
+const {
   exports,
-  window,
+  events: window,
   document,
-  Event,
-  Response,
-  ReadableStream,
-  Uint8Array,
-  DecompressionStream,
-  AbortController,
-  setTimeout: (fn, delay) => {
-    const id = ++timerId;
-    timers.set(id, { fn, delay });
-    return id;
+  timers,
+  settle,
+} = hookHarness(
+  "../app/data.ts",
+  {
+    "../scripts/ledger-modules.mjs": { hasExtension: () => false },
+    "../scripts/account-metadata.mjs": { setCurrentAccounts() {} },
+    "../scripts/dashboard-wire.mjs": { unpackDashboard: (data) => data },
+    "../scripts/formatting.mjs": { setMoneySettings() {} },
+    "./date-time": { setDateLocale() {} },
+    "./live/api": {
+      waitForDataProgress: async () => {
+        progressStarts++;
+        return progressHold;
+      },
+    },
   },
-  clearTimeout: (id) => timers.delete(id),
-  require: (name) =>
-    name.includes("ledger-modules")
-      ? { hasExtension: () => false }
-      : name.includes("account-metadata")
-        ? { setCurrentAccounts() {} }
-        : name.includes("dashboard-wire")
-          ? { unpackDashboard: (data) => data }
-          : name.includes("formatting")
-            ? { setMoneySettings() {} }
-            : name.includes("live/api")
-              ? {
-                  waitForDataProgress: async () => {
-                    progressStarts++;
-                    return progressHold;
-                  },
-                }
-              : { setDateLocale() {} },
-  fetch: async (url) => {
-    if (url.endsWith("data-status")) {
-      statusReads++;
-      if (failStatus) throw new TypeError("fixture connection failure");
-      const captured = status;
-      if (statusHold) await statusHold;
-      return Response.json(captured);
-    }
-    reads++;
-    fileUrls.push(url);
-    if (hold) await hold;
-    return Response.json(value(url.includes("dashboard.json") ? "dashboard" : "review"));
+  {
+    Response,
+    ReadableStream,
+    Uint8Array,
+    DecompressionStream,
+    fetch: async (url) => {
+      if (url.endsWith("data-status")) {
+        statusReads++;
+        if (failStatus) throw new TypeError("fixture connection failure");
+        const captured = status;
+        if (statusHold) await statusHold;
+        return Response.json(captured);
+      }
+      reads++;
+      fileUrls.push(url);
+      if (hold) await hold;
+      return Response.json(value(url.includes("dashboard.json") ? "dashboard" : "review"));
+    },
   },
-});
-const settle = async () => {
-  for (let n = 0; n < 12; n++) await new Promise((r) => setImmediate(r));
-};
+);
 const pollTimers = () => [...timers.values()].filter((timer) => timer.delay !== 12000);
 const fire = (delay) => {
   const [id, t] = [...timers].find(([, timer]) =>

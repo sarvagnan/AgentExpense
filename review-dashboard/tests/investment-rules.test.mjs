@@ -1,9 +1,8 @@
-import "./test-isolation.mjs";
-import test from "node:test";
-import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createTestServer } from "./test-isolation.mjs";
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
 import { loadPublishedData } from "./load-data.mjs";
 import { rule, posting } from "./store-fixtures.mjs";
 import {
@@ -27,6 +26,9 @@ const contribution = () =>
     date: "2026-11-15",
     postings: [posting(destination, "5000.00", "EUR"), posting("Assets:Bank", "-5000.00", "EUR")],
   });
+const server = await createTestServer();
+after(() => server.close());
+
 test("destination choice and helpers use investment metadata, never own bank transfers", () => {
   assert.deepEqual(ruleDestinations(accounts), [destination, "Expenses:Food"]);
   const r = contribution();
@@ -65,22 +67,14 @@ test("destination choice and helpers use investment metadata, never own bank tra
   );
 });
 test("Rules show investment amounts as money set aside", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
-  try {
-    const data = await loadPublishedData(server);
-    data.dashboard.meta.accounts = accounts;
-    (await server.ssrLoadModule("/app/data.ts")).setData(data);
-    const { RuleSummary } = await server.ssrLoadModule("/app/rules.tsx");
-    assert.match(
-      renderToStaticMarkup(createElement(RuleSummary, { rule: contribution() })),
-      /Money set aside/,
-    );
-  } finally {
-    await server.close();
-  }
+  const data = await loadPublishedData(server);
+  data.dashboard.meta.accounts = accounts;
+  (await server.ssrLoadModule("/app/data.ts")).setData(data);
+  const { RuleSummary } = await server.ssrLoadModule("/app/rules.tsx");
+  assert.match(
+    renderToStaticMarkup(createElement(RuleSummary, { rule: contribution() })),
+    /Money set aside/,
+  );
 });
 test("unit contributions show and sort by money cost while keeping their balanced editor read-only", async () => {
   const r = contribution();
@@ -100,73 +94,57 @@ test("unit contributions show and sort by money cost while keeping their balance
     sortRules([r, expense], "amount", "asc", accounts).map((r) => r.id),
     [expense.id, r.id],
   );
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
-  });
-  try {
-    const data = await loadPublishedData(server);
-    data.dashboard.meta.accounts = accounts;
-    (await server.ssrLoadModule("/app/data.ts")).setData(data);
-    const { RuleSummary } = await server.ssrLoadModule("/app/rules.tsx");
-    const html = renderToStaticMarkup(createElement(RuleSummary, { rule: r }));
-    assert.match(html, /5,000\.00/);
-    assert.doesNotMatch(html, /units/);
-  } finally {
-    await server.close();
-  }
+  const data = await loadPublishedData(server);
+  data.dashboard.meta.accounts = accounts;
+  (await server.ssrLoadModule("/app/data.ts")).setData(data);
+  const { RuleSummary } = await server.ssrLoadModule("/app/rules.tsx");
+  const html = renderToStaticMarkup(createElement(RuleSummary, { rule: r }));
+  assert.match(html, /5,000\.00/);
+  assert.doesNotMatch(html, /units/);
 });
 test("forecast keeps contributions outside spending while projecting cash needed", async () => {
-  const server = await createTestServer({
-    server: { middlewareMode: true, hmr: false, ws: false },
-    appType: "custom",
+  const { forecastProjection } = await server.ssrLoadModule("/app/forecast-projection.ts");
+  const base = {
+    currency: "EUR",
+    currentMonth: "2026-11",
+    variableAfterDay: 1,
+    variable: { portions: [{ from: 1, to: 31, average: 31 }] },
+    items: [
+      {
+        kind: "Expense",
+        month: "2026-11",
+        date: "2026-11-20",
+        signedExpense: 40,
+        amount: 40,
+        setAside: 0,
+      },
+      {
+        kind: "Investment",
+        month: "2026-11",
+        date: "2026-11-20",
+        signedExpense: 0,
+        amount: 5000,
+        setAside: 5000,
+      },
+    ],
+  };
+  const result = forecastProjection(base, [], "2026-11-02", "2026-11", false);
+  assert.equal(result.total, 40);
+  assert.equal(result.committed, 40);
+  assert.equal(result.setAside, 5000);
+  assert.equal(result.cashRequired, 5040);
+  assert.equal(result.items.length, 2);
+  assert.equal(result.expected.at(-1).value, 40);
+  base.items.push({
+    kind: "Expense",
+    month: "2026-11",
+    date: "2026-11-25",
+    signedExpense: 10,
+    amount: 10,
+    setAside: 1000,
   });
-  try {
-    const { forecastProjection } = await server.ssrLoadModule("/app/forecast-projection.ts");
-    const base = {
-      currency: "EUR",
-      currentMonth: "2026-11",
-      variableAfterDay: 1,
-      variable: { portions: [{ from: 1, to: 31, average: 31 }] },
-      items: [
-        {
-          kind: "Expense",
-          month: "2026-11",
-          date: "2026-11-20",
-          signedExpense: 40,
-          amount: 40,
-          setAside: 0,
-        },
-        {
-          kind: "Investment",
-          month: "2026-11",
-          date: "2026-11-20",
-          signedExpense: 0,
-          amount: 5000,
-          setAside: 5000,
-        },
-      ],
-    };
-    const result = forecastProjection(base, [], "2026-11-02", "2026-11", false);
-    assert.equal(result.total, 40);
-    assert.equal(result.committed, 40);
-    assert.equal(result.setAside, 5000);
-    assert.equal(result.cashRequired, 5040);
-    assert.equal(result.items.length, 2);
-    assert.equal(result.expected.at(-1).value, 40);
-    base.items.push({
-      kind: "Expense",
-      month: "2026-11",
-      date: "2026-11-25",
-      signedExpense: 10,
-      amount: 10,
-      setAside: 1000,
-    });
-    const mixed = forecastProjection(base, [], "2026-11-02", "2026-11", false);
-    assert.equal(mixed.total, 50);
-    assert.equal(mixed.setAside, 6000);
-    assert.equal(mixed.cashRequired, 6050);
-  } finally {
-    await server.close();
-  }
+  const mixed = forecastProjection(base, [], "2026-11-02", "2026-11", false);
+  assert.equal(mixed.total, 50);
+  assert.equal(mixed.setAside, 6000);
+  assert.equal(mixed.cashRequired, 6050);
 });

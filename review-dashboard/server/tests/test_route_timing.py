@@ -1,11 +1,11 @@
-"""API measurements stay scoped to one request and contain no client data."""
+"""API snapshot consistency, caching, compression, and media responses."""
 
 import fcntl
 import json
 import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from gzip import decompress
+from gzip import compress as gzip_compress, decompress
 from secrets import token_hex
 from unittest.mock import patch
 
@@ -13,17 +13,35 @@ from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
 from support import (
+    addition,
     Fixture,
     entry,
     external_locks,
     metadata,
     posting,
 )
+import io
+from PIL import Image, ImageDraw
+from random import Random
+from agentexpense_core import format3_committed_read
+from app import create_app
+from audit import event, stamp, append, records
+from compression import zstd
+from currency_settings import account_details, account_details_index
+from format3_review import unattributed
+from format3_store import connect, generation_lock, pinned_export
+from ledger_lock import ledger_lock
+from ledger_manifest import read_manifest
+from retention_service import Retention, limits, AdditionTimes
+from review import timed_snapshot, DOUBT_WINDOW
+from review_decisions import queue_projection
+from review_followup import queue
+from sqlite_ledger import Callbacks
+from statement_readers import Registry
+from store import dump, read_json, load
 
 
 def retention_reader(retention, settings, export):
-    from retention_service import Retention
-
     reader = replace(settings, ledger=export)
     service = Retention(reader, retention.drafts, retention.clock)
     service.statements = retention.statements
@@ -40,32 +58,12 @@ def retention_reader(retention, settings, export):
 class CommittedReadTests(Fixture):
     @staticmethod
     def addition(identity, at, *, draft_id=None, doubts=()):
-        from audit import event
-
-        row = event(
-            "draft",
-            draft_id=draft_id or token_hex(16),
-            outcome="added",
-            text="Fictional expense",
-            saved_at=None,
-            pieces=None,
-            files=[],
-            questions=[],
-            runs=[],
-            proposal=None,
-            doubts=list(doubts),
-            check_errors=[],
-            error=None,
-            entry_id=identity,
+        row = addition(
+            identity, draft_id=draft_id or token_hex(16), doubts=list(doubts)
         )
         return dict(row, time=at.isoformat())
 
     def revise(self, *, documents=None, rows=()):
-        from audit import stamp
-        from sqlite_ledger import Callbacks
-        from format3_store import connect
-        from ledger_lock import ledger_lock
-
         operation = token_hex(16)
         with ledger_lock(self.ledger):
             store = connect(self.ledger, callbacks=Callbacks())
@@ -90,9 +88,6 @@ class CommittedReadTests(Fixture):
             )
 
     def seed_identity(self, at):
-        from audit import append, event
-        from store import dump, read_json
-
         cash, bank = "Assets:Cash", "Assets:Bank:Willow"
         expense = "Expenses:Food"
         account_file = self.ledger / "data/accounts.json"
@@ -213,19 +208,6 @@ class CommittedReadTests(Fixture):
         return cash, bank, recent, added
 
     def test_cold_and_warm_reads_use_no_ledger_or_export_lock_and_match_export(self):
-        from app import create_app
-        from audit import records
-        from currency_settings import account_details
-        from format3_store import generation_lock, pinned_export
-        from ledger_manifest import read_manifest
-        from retention_service import limits
-        from review import timed_snapshot
-        from format3_review import unattributed
-        from review_decisions import queue_projection
-        from review_followup import queue
-        from statement_readers import Registry
-        from store import load
-
         at = datetime(2026, 11, 1, tzinfo=timezone.utc)
         clock = [at]
         cash, bank, recent, added = self.seed_identity(at)
@@ -404,11 +386,6 @@ class CommittedReadTests(Fixture):
                 )
 
     def test_retention_inspector_checks_leased_receipt_after_live_file_removal(self):
-        from app import create_app
-        from audit import append, records
-        from format3_store import generation_lock, pinned_export
-        from store import dump, load
-
         at = datetime(2026, 11, 1, tzinfo=timezone.utc)
         source = "Bills/willow.txt"
         live_receipt = self.ledger / source
@@ -443,8 +420,6 @@ class CommittedReadTests(Fixture):
                 lease.assert_any_call(generation, fcntl.LOCK_SH)
 
     def test_settings_keep_the_captured_revision_when_a_save_overtakes_the_read(self):
-        from agentexpense_core import format3_committed_read
-
         url = "/api/settings?account=Assets:Cash"
         with self.client(worker=False) as client:
             before = client.get(url).json()
@@ -478,12 +453,6 @@ class CommittedReadTests(Fixture):
             )
 
     def test_review_pairs_audit_and_documents_and_invalidates_review_and_queue(self):
-        from agentexpense_core import format3_committed_read
-        from app import create_app
-        from audit import append
-        from review import DOUBT_WINDOW
-        from store import dump
-
         at = datetime(2026, 11, 1, 6, tzinfo=timezone.utc)
         now = [at]
         expense = entry(
@@ -537,8 +506,6 @@ class CommittedReadTests(Fixture):
             self.assertEqual(client.get(review).json()["items"], [])
 
     def test_preview_bounds_coverage_work_and_indexes_first_additions(self):
-        from retention_service import AdditionTimes, Retention, limits
-
         class CountedLines(list):
             passes = 0
 
@@ -621,8 +588,6 @@ class CommittedReadTests(Fixture):
             self.assertNotEqual(self.head(), head)
 
     def test_account_details_bound_retries_and_recover_after_overlapping_saves(self):
-        from currency_settings import account_details_index
-
         cash = "Assets:Cash"
         route = "/api/accounts/details?account=" + cash
         changes = iter(("a" * 16, "b" * 16))
@@ -648,22 +613,6 @@ class CommittedReadTests(Fixture):
             self.assertFalse(current.json()["currencyEditable"])
             self.assertIn("b" * 16, current.json()["reason"])
 
-    def test_new_revision_invalidates_a_warm_retention_read(self):
-        limits = "/api/settings/retention"
-        with self.client() as client:
-            before = client.get(limits).json()
-            head = self.head()
-            changed = dict(before, trash_days=14)
-            response = client.post(
-                "/api/retention/operations/" + "a" * 32,
-                json=dict(action="settings", limits=changed),
-            )
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertNotEqual(self.head(), head)
-            with external_locks(self.ledger / ".format3/export.lock"):
-                self.assertEqual(client.get(limits).json(), changed)
-                self.assertEqual(client.get("/api/trash").json()["limits"], changed)
-
     def test_live_get_endpoints_emit_etag_and_return_304(self):
         at = datetime(2026, 11, 1, tzinfo=timezone.utc)
         cash, _, _, _ = self.seed_identity(at)
@@ -676,6 +625,7 @@ class CommittedReadTests(Fixture):
             "/api/update",
             "/api/review/weekly",
             "/api/settings/retention",
+            "/api/statements",
             f"/api/accounts/details?account={cash}",
         )
         with self.client(worker=False) as client:
@@ -707,144 +657,35 @@ class CommittedReadTests(Fixture):
             prefs_before = client.get("/api/settings/retention")
             trash_before = client.get("/api/trash")
             changed = dict(prefs_before.json(), trash_days=14)
+            before = self.head()
             saved = client.post(
                 "/api/retention/operations/" + token_hex(16),
                 json=dict(action="settings", limits=changed),
             )
             self.assertEqual(saved.status_code, 200, saved.text)
-            prefs_after = client.get(
-                "/api/settings/retention",
-                headers={"If-None-Match": prefs_before.headers["etag"]},
-            )
-            self.assertEqual(prefs_after.status_code, 200)
-            self.assertNotEqual(
-                prefs_after.headers["etag"], prefs_before.headers["etag"]
-            )
-            self.assertEqual(prefs_after.json(), changed)
-            trash_after = client.get(
-                "/api/trash",
-                headers={"If-None-Match": trash_before.headers["etag"]},
-            )
-            self.assertEqual(trash_after.status_code, 200)
-            self.assertNotEqual(
-                trash_after.headers["etag"], trash_before.headers["etag"]
-            )
-            self.assertEqual(trash_after.json()["limits"], changed)
-
-    def test_statements_list_omits_members_while_filed_detail_retains_them(self):
-        from reconcile_statement import reconciliation_path
-        from store import dump
-
-        at = datetime(2026, 11, 1, tzinfo=timezone.utc)
-        _, bank, _, _ = self.seed_identity(at)
-        docs = self.load()
-        stored = docs[self.ledger / "data/card-statements.json"][0]
-        rec_path = reconciliation_path(
-            self.ledger,
-            stored["end"],
-            bank,
-            docs[self.ledger / "data/accounts.json"]["accounts"][bank],
-        )
-        rec_path.parent.mkdir(parents=True, exist_ok=True)
-        dump(
-            rec_path,
-            dict(
-                rows=[
-                    dict(
-                        serial=m["serial"],
-                        date=m["date"],
-                        description=m["description"],
-                        amount=m["amount"],
-                        direction=m["direction"],
-                    )
-                    for m in stored["members"]
-                ]
-            ),
-        )
-        self.checkpoint("Seed statement reconciliation rows")
-        with self.client(worker=False) as client:
-            listing = client.get("/api/statements")
-            self.assertEqual(listing.status_code, 200, listing.text)
-            filed = listing.json()["filed"]
-            self.assertEqual(len(filed), 1)
-            self.assertNotIn("members", filed[0])
-            self.assertEqual(
-                filed[0],
-                {k: v for k, v in stored.items() if k != "members"},
-            )
-            unchanged = client.get(
-                "/api/statements",
-                headers={"If-None-Match": listing.headers["etag"]},
-            )
-            self.assertEqual((unchanged.status_code, unchanged.content), (304, b""))
-
-            detail = client.get(
-                f"/api/statements/filed/{stored['end']}",
-                params={"account": bank},
-            )
-            self.assertEqual(detail.status_code, 200, detail.text)
-            payload = detail.json()
-            self.assertEqual(payload["summary"], stored)
-            self.assertEqual(len(payload["summary"]["members"]), 2)
-            self.assertEqual(len(payload["rows"]), 2)
-            self.assertTrue(all(r["entry_id"] for r in payload["rows"]))
+            self.assertNotEqual(self.head(), before)
+            with external_locks(self.ledger / ".format3/export.lock"):
+                prefs_after = client.get(
+                    "/api/settings/retention",
+                    headers={"If-None-Match": prefs_before.headers["etag"]},
+                )
+                self.assertEqual(prefs_after.status_code, 200)
+                self.assertNotEqual(
+                    prefs_after.headers["etag"], prefs_before.headers["etag"]
+                )
+                self.assertEqual(prefs_after.json(), changed)
+                trash_after = client.get(
+                    "/api/trash",
+                    headers={"If-None-Match": trash_before.headers["etag"]},
+                )
+                self.assertEqual(trash_after.status_code, 200)
+                self.assertNotEqual(
+                    trash_after.headers["etag"], trash_before.headers["etag"]
+                )
+                self.assertEqual(trash_after.json()["limits"], changed)
 
 
 class RouteTimingTests(Fixture):
-    def test_review_details_respects_accept_encoding_on_the_wire(self):
-        from store import dump
-
-        dump(
-            self.ledger / "data/expenses/2026.json",
-            [
-                entry(
-                    f"{i:016x}",
-                    "2026-10-29",
-                    f"Willow lunch {i}",
-                    [
-                        posting("Assets:Cash", "-20.00"),
-                        posting("Expenses:Food", "20.00"),
-                    ],
-                    status="pending",
-                )
-                for i in range(1, 5)
-            ],
-        )
-        route = "/api/review/details"
-        with self.client(worker=False) as client:
-            identity = client.get(route, headers={"Accept-Encoding": "identity"})
-            self.assertEqual(identity.status_code, 200)
-            self.assertGreaterEqual(len(identity.content), 1024)
-            for encoding, compressed in (
-                ("gzip", True),
-                ("GZIP; q=0.5", True),
-                ("*;q=0, gzip", True),
-                ("br;q=0, *;q=0.7", True),
-                ("gzip;q=0", False),
-                ("gzip; Q = 0.000", False),
-                ("*;q=1, gzip;q=0", False),
-                ("gzip;q=0, gzip;q=1", False),
-                ("br;q=1, *;q=0", False),
-                ("", False),
-            ):
-                with self.subTest(encoding=encoding):
-                    with client.stream(
-                        "GET", route, headers={"Accept-Encoding": encoding}
-                    ) as response:
-                        self.assertEqual(response.status_code, 200)
-                        self.assertEqual(
-                            response.headers.get("Content-Encoding"),
-                            "gzip" if compressed else None,
-                        )
-                        self.assertEqual(
-                            response.headers["ETag"], identity.headers["ETag"]
-                        )
-                        self.assertIn("Accept-Encoding", response.headers["Vary"])
-                        wire = b"".join(response.iter_raw())
-                        self.assertEqual(
-                            decompress(wire) if compressed else wire, identity.content
-                        )
-
     def test_small_review_details_stays_uncompressed(self):
         with self.client(worker=False) as client:
             response = client.get(
@@ -857,8 +698,6 @@ class RouteTimingTests(Fixture):
 
 class HttpCachingAndCompressionTests(Fixture):
     def test_static_caching_precompressed_negotiation_and_conditional_304(self):
-        from gzip import compress as gzip_compress
-
         dash = self.application / "review-dashboard"
         dist = dash / "dist"
         assets = dist / "assets"
@@ -1028,8 +867,6 @@ class HttpCachingAndCompressionTests(Fixture):
                     self.assertEqual(again.status_code, 304)
 
     def test_generation_data_immutable_caching_brotli_negotiation_and_304(self):
-        from gzip import compress as gzip_compress
-
         generation = "a" * 32
         payload = json.dumps({"meta": {"ok": True}}).encode()
         gz_bytes = gzip_compress(payload, compresslevel=6)
@@ -1104,9 +941,6 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertEqual(decompress(fallback.content), payload)
 
     def test_dynamic_api_zstd_negotiation_and_gzip_fallback(self):
-        from compression import zstd
-        from store import dump
-
         dump(
             self.ledger / "data/expenses/2026.json",
             [
@@ -1138,6 +972,16 @@ class HttpCachingAndCompressionTests(Fixture):
                     ("zstd;q=0, *", "gzip"),
                     ("zstd;q=0, gzip;q=0", None),
                     ("zstd;q=0, zstd;q=1", None),
+                    ("gzip", "gzip"),
+                    ("GZIP; q=0.5", "gzip"),
+                    ("*;q=0, gzip", "gzip"),
+                    ("br;q=0, *;q=0.7", "gzip"),
+                    ("gzip;q=0", None),
+                    ("gzip; Q = 0.000", None),
+                    ("*;q=1, gzip;q=0", None),
+                    ("gzip;q=0, gzip;q=1", None),
+                    ("br;q=1, *;q=0", None),
+                    ("", None),
                 ):
                     with self.subTest(route=route, accept_encoding=header):
                         with client.stream(
@@ -1148,6 +992,9 @@ class HttpCachingAndCompressionTests(Fixture):
                                 resp.headers.get("content-encoding"), expected_enc
                             )
                             self.assertIn("Accept-Encoding", resp.headers["vary"])
+                            self.assertEqual(
+                                resp.headers["etag"], identity.headers["etag"]
+                            )
                             wire = b"".join(resp.iter_raw())
                             if expected_enc == "zstd":
                                 self.assertEqual(
@@ -1165,52 +1012,30 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertNotIn("content-encoding", small.headers)
 
     def test_receipt_thumbnails_for_draft_files_and_bills(self):
-        import io
-        from PIL import Image, ImageDraw
+        def encoded(image, format, **options):
+            output = io.BytesIO()
+            image.save(output, format=format, **options)
+            return output.getvalue()
 
-        def make_receipt_jpeg(width=1200, height=1600):
-            img = Image.new("RGB", (width, height), (248, 246, 240))
-            draw = ImageDraw.Draw(img)
-            for y in range(40, height - 40, 28):
-                tone = (y * 13) % 180
-                draw.rectangle(
-                    (60, y, width - 60 - (y % 240), y + 12),
-                    fill=(tone, (tone + 40) % 200, (tone + 90) % 220),
-                )
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=92)
-            return buf.getvalue()
-
-        def make_rgba_png(width=600, height=800):
-            import random
-
-            rng = random.Random(42)
-            # Transparent border around a textured center so PNG stays realistic in size.
-            img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-            center = Image.frombytes(
-                "RGBA",
-                (width - 120, height - 120),
-                rng.randbytes((width - 120) * (height - 120) * 4),
+        width, height = 1200, 1600
+        photo = Image.new("RGB", (width, height), (248, 246, 240))
+        draw = ImageDraw.Draw(photo)
+        for y in range(40, height - 40, 28):
+            tone = (y * 13) % 180
+            draw.rectangle(
+                (60, y, width - 60 - (y % 240), y + 12),
+                fill=(tone, (tone + 40) % 200, (tone + 90) % 220),
             )
-            img.paste(center, (60, 60))
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            return buf.getvalue()
-
-        def make_tiny_png():
-            buf = io.BytesIO()
-            Image.new("RGB", (1, 1), "white").save(buf, format="PNG")
-            return buf.getvalue()
-
-        def make_pdf():
-            buf = io.BytesIO()
-            Image.new("RGB", (200, 200), "white").save(buf, format="PDF")
-            return buf.getvalue()
-
-        receipt_jpg = make_receipt_jpeg()
-        rgba_png = make_rgba_png()
-        tiny_png = make_tiny_png()
-        sample_pdf = make_pdf()
+        center = Image.frombytes(
+            "RGBA", (480, 680), Random(42).randbytes(480 * 680 * 4)
+        )
+        transparent = Image.new("RGBA", (600, 800))
+        transparent.paste(center, (60, 60))
+        tiny = Image.new("RGB", (1, 1), "white")
+        receipt_jpg = encoded(photo, "JPEG", quality=92)
+        rgba_png = encoded(transparent, "PNG")
+        tiny_png = encoded(tiny, "PNG")
+        sample_pdf = encoded(Image.new("RGB", (200, 200), "white"), "PDF")
 
         dash = self.application / "review-dashboard"
         dist = dash / "dist"
@@ -1292,7 +1117,6 @@ class HttpCachingAndCompressionTests(Fixture):
             with Image.open(io.BytesIO(alpha_jpeg.content)) as flattened:
                 self.assertEqual(flattened.mode, "RGB")
                 pixel = flattened.getpixel((0, 0))
-                self.assertIsInstance(pixel, tuple)
                 assert isinstance(pixel, tuple)
                 self.assertGreaterEqual(min(pixel), 250)
 
@@ -1311,11 +1135,7 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertEqual(tiny_resp.headers["content-type"], "image/png")
             self.assertEqual(tiny_resp.content, tiny_png)
 
-            tiny_webp_buf = io.BytesIO()
-            Image.new("RGB", (1, 1), "white").save(
-                tiny_webp_buf, format="WEBP", quality=75, method=4
-            )
-            tiny_webp = tiny_webp_buf.getvalue()
+            tiny_webp = encoded(tiny, "WEBP", quality=75, method=4)
             tiny_webp_id = upload("tiny.webp", tiny_webp)
             tiny_webp_resp = client.get(
                 f"/api/drafts/{draft_id}/files/{tiny_webp_id}?thumb=1",
@@ -1378,8 +1198,6 @@ class HttpCachingAndCompressionTests(Fixture):
             self.assertEqual(bill_broken.content, b"not-a-real-jpeg-image")
 
     def test_dashboard_wire_v2_encoding_and_cache_validators(self):
-        from gzip import compress as gzip_compress
-
         generation = "b" * 32
         canonical = json.dumps(
             {"months": [{"month": "2026-10", "total": 100}]}

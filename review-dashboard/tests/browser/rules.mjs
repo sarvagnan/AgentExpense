@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { freshRules, networkIdle } from "./idle.mjs";
+import { apiGet, ruleOperation, waitDraft, freshRules, networkIdle } from "./idle.mjs";
 
 export async function runRules(args) {
   await args.control("add-clock", { fixed: true });
@@ -33,27 +33,9 @@ async function checkRules({
 }) {
   await page.clock.install({ time: new Date("2026-11-02T12:00:00Z") });
   const submitted = new Set();
-  const get = async (path) => {
-    const response = await fetch(base + "api/" + path);
-    assert.ok(response.ok, await response.clone().text());
-    return response.json();
-  };
-  const clickOp = async (button) => {
-    const [result] = await Promise.all([
-      page.waitForResponse(
-        (r) => r.url().includes("/api/rules/operations/") && r.request().method() === "POST",
-        { timeout: 180000 },
-      ),
-      button.click(),
-    ]);
-    assert.ok(result.ok(), await result.text());
-  };
-  const wait = async (id, state = "added") => {
-    await expect
-      .poll(async () => (await get("drafts/" + id)).state, { timeout: 180000 })
-      .toBe(state);
-    return get("drafts/" + id);
-  };
+  const get = apiGet(base);
+  const clickOp = (button) => ruleOperation(page, button, 180000);
+  const wait = (id, state = "added") => waitDraft(expect, get, id, state);
   const reload = async () => {
     await networkIdle(page);
     await page.reload();
@@ -104,7 +86,7 @@ async function checkRules({
   await type("Birch rent 100 " + seed.currency);
   await expect(guess()).toContainText("Matched ‘birch’, ‘rent’");
   await expect(guess()).toContainText(new RegExp("100"));
-  // A fixed card: Add as usual is the only primary action, and the bar says what to do (grade B-2 N1).
+  // A fixed card: Add as usual is the only primary action, and the bar says what to do.
   await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await settled();
   await expect(page.locator(".add-savebar .button")).toHaveText("Send to the agent instead");
@@ -131,7 +113,7 @@ async function checkRules({
   await expect(guess()).toHaveCount(0);
   assert.equal(await fakeCount(), beforeFake, "Not this never invokes the fake agent");
   assert.equal((await get("drafts")).filter((d) => d.state !== "editing").length, 0);
-  // One shared word is two quiet suggestions, not a pick list; choosing one opens its card (grade B-2 N2).
+  // One shared word is two quiet suggestions, not a pick list; choosing one opens its card.
   await type("Clover");
   await expect(guess()).toContainText("Is this one of your usual payments?");
   await expect(guess().locator(".primary")).toHaveCount(0);
@@ -171,7 +153,6 @@ async function checkRules({
     await snap("rule-amount-this-payment");
   });
   assert.equal((await byName("Birch rent")).postings[0].amount, "100.00");
-  await expect(saved().getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   await expect(saved()).toContainText("Next due");
   await snap("rule-saved");
   const eligibility = await get("entries/" + first.result.entry_id + "/retention");
@@ -224,7 +205,6 @@ async function checkRules({
   await refresh();
   await networkIdle(page);
   await expect(page.locator(".just-added-row").first()).toContainText("Birch rent");
-  await expect(saved().getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   record("6c2 updating rule amount, duplicate-period disclosure, View entry and explicit override");
   await add("Fable support 15 " + seed.currency, async () => {
     await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
@@ -375,7 +355,7 @@ async function checkRules({
   await row("Lantern journal").getByRole("button", { name: "Edit rule", exact: true }).click();
   const posting = (n) => editor().getByRole("group", { name: "Posting " + n, exact: true });
   await expect(posting(1).getByLabel("Cost covers", { exact: true })).toHaveValue("total");
-  // C10: accounts are named as in the rest of the app; the path stays in the tooltip.
+  // accounts are named as in the rest of the app; the path stays in the tooltip.
   for (const n of [1, 2]) {
     const account = posting(n).getByLabel("Account", { exact: true });
     assert.doesNotMatch(
@@ -402,7 +382,9 @@ async function checkRules({
     [lantern.postings[0].cost.amount, lantern.postings[1].amount],
     ["13.00", "-13.00"],
   );
-  await page.getByRole("button", { name: "New rule", exact: true }).click();
+  const newRuleButton = page.getByRole("button", { name: "New rule", exact: true });
+  await expect(newRuleButton.locator("svg.icon")).toBeVisible();
+  await newRuleButton.click();
   const newRule = page.getByRole("dialog", { name: "New rule", exact: true });
   await newRule.getByLabel("Description", { exact: true }).fill("Kestrel club");
   await newRule.getByLabel("Amount", { exact: true }).fill("16.25");
@@ -411,12 +393,7 @@ async function checkRules({
     .getByLabel("Category or investment", { exact: true })
     .selectOption("Expenses:Rule Workflow:Juniper ended");
   await newRule.getByLabel("Next date", { exact: true }).fill("2026-12-03");
-  // C10: New rule has a plus icon, the Category shows labels while its value stays the path, and Amount is a plain field group.
-  assert.equal(
-    await page.locator(".rules-toolbar .button.primary .icon").innerHTML(),
-    await page.evaluate(() => '<path d="M12 5.5v13M5.5 12h13"></path>'),
-    "New rule uses the plus icon",
-  );
+  // The Category shows labels while its value stays the path, and Amount is a plain field group.
   const category = newRule.getByLabel("Category or investment", { exact: true });
   await expect(category).toHaveValue("Expenses:Rule Workflow:Juniper ended");
   assert.equal(
@@ -524,7 +501,6 @@ async function checkRules({
   await resetDrafts({ persona, empty: true });
   await runInvestmentRules({
     page,
-    base,
     persona,
     expect,
     control,

@@ -115,13 +115,7 @@ class AuditTests(unittest.TestCase):
         self.add(one)
         path = audit_path(self.root, one)
         first = path.read_bytes()
-        two = event(
-            "review",
-            line_id=one["id"],
-            verdict="ok",
-            note="Checked",
-            reviewer="Offline reviewer",
-        )
+        two = verdict(one["id"])
         self.add(two)
         self.assertTrue(path.read_bytes().startswith(first))
         self.assertEqual(len(path.read_bytes().splitlines()), 2)

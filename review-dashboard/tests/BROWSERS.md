@@ -9,10 +9,16 @@ commits. No model or authentication is needed.
 
 All profiles, downloads, artifacts, application copies and fixture repositories stay
 under `/tmp`. Servers and browsers close in cleanup. The capture index is
-`/tmp/agentexpense-4b-shots/index.html`; the manifest records actual routes.
+`$AGENTEXPENSE_TEST_ROOT/shots/index.html` by default. Set `BROWSER_SHOTS` to
+choose another directory. The manifest records actual routes.
 
 Private history, evidence and revision replay suites
 remain excluded. Node rendering checks use in-process Vite without listening.
 
-The runtime gzip reader streams fetched bytes directly. It must not depend on a document-bound Blob URL: WebKit can retire that origin during navigation after statement Apply. The decoder regression covers both gzip and plain JSON when Blob streams are unavailable; browser console/page-error assertions remain unfiltered.
-Full-page companions also anchor the offscreen skip link at the document origin, so a scrolled WebKit capture cannot composite it into the middle of the image. Viewport captures retain its ordinary keyboard behavior.
+The dashboard reads the response bytes and detects gzip before decoding. It
+avoids a document-bound Blob URL because WebKit can retire that origin during
+navigation after statement Apply. The browser harness checks for unexpected
+console errors and uncaught page errors.
+Full-page captures anchor the offscreen skip link at the document origin so a
+scrolled WebKit capture cannot composite it into the middle of the image.
+Viewport captures retain its ordinary keyboard behavior.

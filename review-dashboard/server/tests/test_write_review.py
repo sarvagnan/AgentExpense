@@ -15,7 +15,8 @@ from drafts import Drafts
 from format3_store import pinned_export, revision
 from outcomes import draft_event
 from review import apply, digest, import_preview, link_pair, snapshot
-from review_decisions import keep, review_writer
+from format3_server import writer
+from review_decisions import keep
 from review_followup import owner_message, pending, reply_id, turn
 from store import dump, entries, read_json
 from weekly_review_service import WeeklyReview
@@ -23,6 +24,25 @@ from worker import Worker
 from write_case import CLIENT, NOW, OPERATION, WriteCase, audit_rows, documents
 
 PERSONA_SENSITIVE = True
+
+
+def draft_line(*, outcome, text, doubts=(), entry_id=None):
+    return audit.event(
+        "draft",
+        draft_id="e" * 32,
+        outcome=outcome,
+        text=text,
+        saved_at=None,
+        pieces=None,
+        files=[],
+        questions=[],
+        runs=[],
+        proposal=None,
+        doubts=list(doubts),
+        check_errors=[],
+        error=None,
+        entry_id=entry_id,
+    )
 
 
 class ReviewWrite(WriteCase):
@@ -65,22 +85,7 @@ class ReviewWrite(WriteCase):
         existing = audit.records(self.ledger)
         lines = [f"{10**18 + index:032x}" for index in range(line_count)]
         for line in lines:
-            row = audit.event(
-                "draft",
-                draft_id="e" * 32,
-                outcome="failed",
-                text="Fictional expense",
-                saved_at=None,
-                pieces=None,
-                files=[],
-                questions=[],
-                runs=[],
-                proposal=None,
-                doubts=[],
-                check_errors=[],
-                error=None,
-                entry_id=None,
-            )
+            row = draft_line(outcome="failed", text="Fictional expense")
             audit.append(
                 self.ledger, dict(row, id=line, time=NOW.isoformat()), lines=existing
             )
@@ -135,20 +140,10 @@ class ReviewWrite(WriteCase):
             scheduled = rule("fa" * 8, day, "Willow Workshops", postings)
             dump(path, [*read_json(path), scheduled])
         if doubt:
-            row = audit.event(
-                "draft",
-                draft_id="e" * 32,
+            row = draft_line(
                 outcome="added",
                 text="Willow Workshop",
-                saved_at=None,
-                pieces=None,
-                files=[],
-                questions=[],
-                runs=[],
-                proposal=None,
                 doubts=["Check the category"],
-                check_errors=[],
-                error=None,
                 entry_id=entry_id,
             )
             audit.append(root, dict(row, id="ee" * 16, time=NOW.isoformat()))
@@ -567,20 +562,10 @@ class ReviewWrite(WriteCase):
         cash = transfer["postings"][1]["account"]
         transfer["postings"][0]["account"] = cash
         self.replace_action_rows({two: transfer})
-        record = audit.event(
-            "draft",
-            draft_id="e" * 32,
+        record = draft_line(
             outcome="added",
             text="Fictional workshop",
-            saved_at=None,
-            pieces=None,
-            files=[],
-            questions=[],
-            runs=[],
-            proposal=None,
             doubts=["Check both legs"],
-            check_errors=[],
-            error=None,
             entry_id=two,
         )
         audit.append(self.ledger, dict(record, id="ee" * 16, time=NOW.isoformat()))
@@ -1005,7 +990,7 @@ class ReviewWrite(WriteCase):
                 prior_turns=[],
             )
         ]
-        with review_writer(settings).session() as session:
+        with writer(settings).session() as session:
             return audit.review(
                 session,
                 verdicts,

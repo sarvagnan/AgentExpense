@@ -1,9 +1,10 @@
+import { fixtureFile, waitDraft, foundStatement, apiGet } from "./idle.mjs";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { hold } from "./held.mjs";
 
-export async function runQueueProgress({
+async function runQueueProgress({
   page,
   base,
   persona,
@@ -122,20 +123,9 @@ export async function runWorkflows({
     november = `Fictional-November-${tag}.pdf`,
     foreignFile = `Fictional-Foreign-${tag}.pdf`,
     newAccountFile = `Fictional-New-Account-${tag}.pdf`;
-  const get = async (path) => {
-    const r = await fetch(base + "api/" + path);
-    assert.ok(r.ok, await r.clone().text());
-    return r.json();
-  };
-  const wait = async (id, state) => {
-    await expect
-      .poll(async () => (await get("drafts/" + id)).state, { timeout: 180000 })
-      .toBe(state);
-    return get("drafts/" + id);
-  };
-  const receipt = Buffer.from(
-    await (await fetch(base + "__test/receipt", { method: "POST" })).arrayBuffer(),
-  );
+  const get = apiGet(base);
+  const wait = (id, state) => waitDraft(expect, get, id, state);
+  const receipt = await fixtureFile(base, "receipt");
   const submit = async (text, attachment) => {
     await go("add/");
     await page.locator("#expense-words").fill(text);
@@ -337,14 +327,9 @@ export async function runWorkflows({
   config = await control("scenario", { mode: "ready" });
   const metadata = (await stage.json("data/accounts.json")).accounts;
   const identifier = metadata[config.account].statement?.identifier || "5678";
-  const pdf = Buffer.from(
-    await (
-      await fetch(
-        base +
-          `__test/statement?currency=${config.currency}&foreign=${config.foreign}&identifier=${identifier}`,
-        { method: "POST" },
-      )
-    ).arrayBuffer(),
+  const pdf = await fixtureFile(
+    base,
+    `statement?currency=${config.currency}&foreign=${config.foreign}&identifier=${identifier}`,
   );
   await go("add/");
   await page
@@ -441,14 +426,9 @@ export async function runWorkflows({
     "4B matching-currency statement upload, checklist gating and checked apply replaces the currency estimate",
   );
   // An explicit mismatch never starts an agent conversion or permits Apply.
-  const mismatch = Buffer.from(
-    await (
-      await fetch(
-        base +
-          `__test/statement?currency=${config.foreign}&foreign=${config.currency}&identifier=${identifier}`,
-        { method: "POST" },
-      )
-    ).arrayBuffer(),
+  const mismatch = await fixtureFile(
+    base,
+    `statement?currency=${config.foreign}&foreign=${config.currency}&identifier=${identifier}`,
   );
   await go("add/");
   await page
@@ -473,13 +453,7 @@ export async function runWorkflows({
   await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
   await snap("add-r3-currency-resolved");
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect
-    .poll(
-      async () =>
-        (await get("statements")).sessions.find((s) => s.original_name === foreignFile)?.state,
-      { timeout: 30000 },
-    )
-    .toBe("found");
+  await foundStatement(expect, get, foreignFile, 30000);
   await go("add/");
   await page
     .getByLabel("Upload files", { exact: true })
@@ -501,13 +475,7 @@ export async function runWorkflows({
     false,
   );
   await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await expect
-    .poll(
-      async () =>
-        (await get("statements")).sessions.find((s) => s.original_name === newAccountFile)?.state,
-      { timeout: 180000 },
-    )
-    .toBe("found");
+  await foundStatement(expect, get, newAccountFile, 180000);
   record(
     "4B statement mismatch blocks Continue, supports reassignment and stages account creation until a verified Continue",
   );

@@ -147,11 +147,9 @@ class VersionTests(unittest.TestCase):
     def test_this_changelog_has_a_section_for_the_current_version(self):
         version = (APPLICATION / "VERSION").read_text().strip()
         text = (APPLICATION / "CHANGELOG.md").read_text()
-        self.assertIn(f"## [{version}]", text)
-        previous = releases.Version(version)
         self.assertEqual(
             releases.changelog_sections(
-                text, releases.Version("0.0.0"), previous
+                text, releases.Version("0.0.0"), releases.Version(version)
             ).count(f"## [{version}]"),
             1,
         )

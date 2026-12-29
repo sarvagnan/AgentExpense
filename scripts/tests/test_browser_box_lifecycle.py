@@ -52,8 +52,7 @@ class LifecycleTests(unittest.TestCase):
             time.sleep(0.02)
 
     def until(self, function, timeout=40):
-        # This bounds fixture setup/result publication, including multiple
-        # process-heavy attempts. Stop timing has its own unchanged assertion.
+        # Bound fixture setup and result publication across process-heavy attempts.
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             result = function()
@@ -119,9 +118,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(launch.returncode, 0, launch.stderr)
         pid = self.read(output / "launcher.json")["pid"]
         self.controllers.append(pid)
-        # The host's Git launcher can initialise its developer-tool cache under
-        # a fresh test TMPDIR. Separate source/image preparation from the case
-        # checks; the measured stop bound below remains unchanged.
+        # Allow time for the Git launcher to initialise its cache in a fresh TMPDIR.
         self.until(
             lambda: (
                 s

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app import create_app
 from support import (
+    addition,
     Fixture,
     entry as store_entry,
     posting,
@@ -18,7 +19,7 @@ from support import (
     ready,
 )
 from store import dump, load, read_json, entries
-from audit import records, event
+from audit import records
 from review import snapshot, apply, import_preview, link_pair, merge_order
 
 AT = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
@@ -593,21 +594,11 @@ class ReviewTests(Fixture):
         for i, offset in enumerate(
             [timedelta(days=7), timedelta(days=7, microseconds=1), timedelta(days=6)]
         ):
-            record = event(
-                "draft",
+            record = addition(
+                rows[i]["id"],
                 draft_id=str(i),
-                outcome="added",
                 text="Fictional",
-                saved_at=None,
-                pieces=None,
-                files=[],
-                questions=[],
-                runs=[],
-                proposal=None,
                 doubts=["Unclear category"],
-                check_errors=[],
-                error=None,
-                entry_id=rows[i]["id"],
             )
             record["time"] = (AT - offset).isoformat()
             self.add_audit(record)
@@ -628,22 +619,6 @@ class ReviewTests(Fixture):
             "Acknowledging the confirmed entry settles its doubt without changing postings",
         )
         exported = snapshot(self.view, clock=lambda: AT)
-        self.assertEqual(
-            import_preview(
-                self.view,
-                dict(
-                    reviewVersion=2,
-                    transactions=[
-                        dict(
-                            **exported["export_entries"][rows[0]["id"]],
-                            decision=exported["decisions"][rows[0]["id"]],
-                        )
-                    ],
-                ),
-                clock=lambda: AT,
-            )["already"],
-            1,
-        )
         portable = dict(
             reviewVersion=2,
             transactions=[
@@ -652,6 +627,9 @@ class ReviewTests(Fixture):
                     decision=exported["decisions"][rows[0]["id"]],
                 )
             ],
+        )
+        self.assertEqual(
+            import_preview(self.view, portable, clock=lambda: AT)["already"], 1
         )
         self.fresh_ledger()
         audit_file.write_bytes(before_audit)
@@ -792,24 +770,15 @@ class ReviewTests(Fixture):
         ]
         dump(self.ledger / "data/expenses/2026.json", entries_)
         for item in entries_[:2]:
-            line = event(
-                "draft",
+            line = addition(
+                item["id"],
                 draft_id="fictional-" + item["id"],
-                outcome="added",
                 text="Repayment",
-                saved_at=None,
-                pieces=None,
-                files=[],
-                questions=[],
-                runs=[],
                 proposal={
                     "doubts": [REPAYMENT],
                     "review-checks": [dict(kind="repayment", memo="")],
                 },
                 doubts=[REPAYMENT],
-                check_errors=[],
-                error=None,
-                entry_id=item["id"],
             )
             line["time"] = AT.isoformat()
             self.add_audit(line)
@@ -970,21 +939,12 @@ class ReviewTests(Fixture):
         settled, open_ = self.seed()[:2]
         earlier = "No account is declared for these points"
         for row, doubts in ((settled, []), (open_, ["Check the category"])):
-            line = event(
-                "draft",
+            line = addition(
+                row["id"],
                 draft_id="fictional-" + row["id"],
-                outcome="added",
                 text="Willow workshop",
-                saved_at=None,
-                pieces=None,
-                files=[],
-                questions=[],
-                runs=[],
                 proposal=dict(ready(), doubts=doubts),
                 doubts=[earlier, *doubts],
-                check_errors=[],
-                error=None,
-                entry_id=row["id"],
             )
             line["time"] = (AT - timedelta(days=1)).isoformat()
             self.add_audit(line)
@@ -1000,21 +960,11 @@ class ReviewTests(Fixture):
 
     def test_review_cache_ages_out_doubts_and_reads_a_committed_decision(self):
         row = self.seed()[0]
-        line = event(
-            "draft",
+        line = addition(
+            row["id"],
             draft_id="fictional",
-            outcome="added",
             text="Willow workshop",
-            saved_at=None,
-            pieces=None,
-            files=[],
-            questions=[],
-            runs=[],
-            proposal=None,
             doubts=["Check the category"],
-            check_errors=[],
-            error=None,
-            entry_id=row["id"],
         )
         line["time"] = (AT - timedelta(days=7)).isoformat()
         self.add_audit(line)
@@ -1464,28 +1414,6 @@ class ReviewTests(Fixture):
             1,
         )
 
-    def test_merge_keeps_earlier_import_even_when_its_id_and_date_are_later(self):
-        rows = self.seed()
-        self.activate_format3()
-        older = rows[1]
-        newer = deepcopy(rows[0])
-        newer["id"] = "0000000000000000"
-        newer["date"] = "2026-10-20"
-        newer["description"] = "Later imported receipt"
-        rows.insert(0, newer)
-        link_pair(
-            {e["id"]: e for e in rows}, newer["id"], older["id"], "amount-date-gap"
-        )
-        dump(self.ledger / "data/expenses/2026.json", rows)
-        self.checkpoint("Import a later receipt with an earlier calendar date")
-        # A converted ledger keeps the order its entries were first committed in.
-        with patch("review.entry_ranks", return_value={older["id"]: 0, newer["id"]: 1}):
-            result = apply(self.settings, self.body("merge", newer["id"], older["id"]))
-        self.assertEqual(result["changes"][0]["kept_id"], older["id"])
-        self.assertEqual(
-            snapshot(self.view)["entries"][older["id"]]["postings"], older["postings"]
-        )
-
     def test_the_page_and_the_merge_keep_the_entry_imported_first(self):
         import sqlite3
         from ledger_manifest import SQLITE_DATABASE
@@ -1515,6 +1443,9 @@ class ReviewTests(Fixture):
         self.assertEqual(pair["kept_id"], two)
         result = apply(self.settings, self.body("merge", one, two))
         self.assertEqual(result["changes"][0]["kept_id"], two)
+        self.assertEqual(
+            snapshot(self.view)["entries"][two]["postings"], rows[1]["postings"]
+        )
 
     def test_decisions_do_not_write_out_the_ledger(self):
         rows = self.seed(pair=True)
@@ -1524,11 +1455,8 @@ class ReviewTests(Fixture):
             ("separate", one, two),
             ("followup", one),
         ):
-            extra = (
-                {} if action == "separate" else dict(decision=self.decide("resolved"))
-            )
-            if action == "followup":
-                extra["decision"]["status"] = "followup"
+            status = "followup" if action == "followup" else "resolved"
+            extra = {} if action == "separate" else dict(decision=self.decide(status))
             body = self.body(action, *ids, **extra)
             with (
                 self.subTest(action),

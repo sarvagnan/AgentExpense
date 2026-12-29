@@ -1,6 +1,11 @@
 """Disposable browser-test host. Test controls never enter the production app."""
 
+import asyncio
+import base64
+from copy import deepcopy
+import csv
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal
 import io
 import json
 import os
@@ -9,17 +14,25 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 sys.path.insert(1, str(Path(__file__).resolve().parents[3] / "scripts/fixtures"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "server/tests"))
 from app import create_app
+from audit import event
+from cited_statement_fixtures import answer as cited_answer, file_bytes, table
+from corrections import wire_entry
+from fastapi.responses import Response
+from replacements import entry_hash
+from statement_fixtures import TEXT, statement_pdf
 from settings import Settings
 from agent import now
 from fixture_seed import save_fixture
 from format3_snapshot import install_snapshot, publish_snapshot
 from format3_store import connect, pinned_export, revision
 from ledger_lock import ledger_lock
-from store import dump, empty_entry, posting
+from store import dump, empty_entry, entries, posting
 from account_metadata import complete
 from answers import answer_extensions
 import uvicorn
@@ -29,14 +42,11 @@ assert settings.ledger.resolve().is_relative_to(Path("/tmp").resolve())
 assert settings.state_dir.is_relative_to(Path("/tmp").resolve())
 assert settings.codex_home.is_relative_to(Path("/tmp").resolve())
 assert Path(settings.codex).name == "fake-agent"
-add_clock_shift = 0
 fixed_add_time = None
 
 
 def add_time():
-    return (fixed_add_time or datetime.now(timezone.utc)) + timedelta(
-        seconds=add_clock_shift
-    )
+    return fixed_add_time or datetime.now(timezone.utc)
 
 
 app = create_app(
@@ -44,7 +54,6 @@ app = create_app(
     review_clock=lambda: datetime(2026, 11, 1, 12, tzinfo=timezone.utc),
     agent_clock=add_time,
 )
-from fastapi.responses import Response
 
 
 # Hold native upload responses in the fixture host. WebKit's intercepted
@@ -67,15 +76,12 @@ async def hold_upload_responses(request, call_next):
             if selected:
                 held["seen"] += 1
         if selected:
-            import asyncio
-
             await asyncio.to_thread(held["release"].wait)
     return response
 
 
 @app.post("/__test/hold-uploads")
 def hold_uploads(body: dict):
-    import threading
 
     global upload_hold
     if body.get("action") == "hold":
@@ -108,7 +114,6 @@ def fixture_refresh(result):
 
 @app.post("/__test/data-refresh")
 def data_refresh_control(body: dict):
-    import threading
 
     job = app.state.data_refresh
     mode = body.get("mode", "status")
@@ -265,6 +270,15 @@ def answer_entry(description, postings, day="2026-11-02"):
 config = Path(os.environ["EXPENSES_FAKE_CONFIG"])
 
 
+def set_agent_steps(steps):
+    data = json.loads(config.read_text())
+    previous = data.get("steps", [])
+    data["steps"] = steps
+    config.write_text(json.dumps(data))
+    config.with_suffix(".count").unlink(missing_ok=True)
+    return previous
+
+
 def committed_originals():
     """The fixture's starting documents, keyed by path."""
     documents = stored()
@@ -295,7 +309,6 @@ with ledger_lock(settings.ledger):
 @app.post("/__test/ledger-file")
 def ledger_file(path: str):
     """One committed ledger file, or a folder's file names, from an export of the store."""
-    from fastapi.responses import Response
 
     with pinned_export(settings.ledger) as export:
         target = (export / path).resolve()
@@ -443,9 +456,7 @@ def add_statement_state(body: dict):
 
 @app.post("/__test/add-clock")
 def add_clock(body: dict):
-    global add_clock_shift, fixed_add_time
-    add_clock_shift = body.get("seconds", 0)
-    assert add_clock_shift in (0, 1860)
+    global fixed_add_time
     fixed_add_time = (
         datetime(2026, 11, 2, 12, tzinfo=timezone.utc) if body.get("fixed") else None
     )
@@ -464,7 +475,6 @@ def add_pause(body: dict):
 @app.post("/__test/blank-pdf")
 def blank_pdf():
     from pypdf import PdfWriter
-    import io
 
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
@@ -479,7 +489,6 @@ attachment_retry_hold = None
 @app.post("/__test/attachment-timeouts")
 def attachment_timeouts(body: dict):
     from dataclasses import replace
-    import threading
 
     global attachment_retry_hold
     worker = app.state.worker
@@ -501,12 +510,7 @@ def attachment_timeouts(body: dict):
                 + [
                     dict(
                         answer={
-                            "status": "not_expense",
-                            "question": None,
-                            "entry": None,
-                            "new-accounts": [],
-                            "doubts": [],
-                            "attachment-names": [],
+                            **answer_envelope("not_expense"),
                             "explanation": "Fictional offline note",
                         }
                     )
@@ -548,9 +552,6 @@ def attachment_timeouts(body: dict):
 @app.post("/__test/attachment-receipt-failed")
 def attachment_receipt_failed():
     from PIL import Image
-    from replacements import entry_hash
-    from corrections import wire_entry
-    from copy import deepcopy
 
     docs = stored(settings.ledger / "data/accounts.json")
     accounts = docs["accounts"]
@@ -733,7 +734,6 @@ def openings(body: dict):
             account = next(
                 name for name, meta in accounts.items() if meta.get("label") == label
             )
-            from decimal import Decimal
 
             rows.append(
                 store_entry(
@@ -897,10 +897,7 @@ def scenario(body: dict):
                 cost=None,
             ),
         ]
-    data = json.loads(config.read_text())
-    data["steps"] = [dict(kind="exit")] if mode == "failure" else [dict(answer=answer)]
-    config.write_text(json.dumps(data))
-    config.with_suffix(".count").unlink(missing_ok=True)
+    set_agent_steps([dict(kind="exit")] if mode == "failure" else [dict(answer=answer)])
     return dict(
         account=account,
         currency=currency,
@@ -956,9 +953,7 @@ def install_store(snapshot):
 
 @app.post("/__test/receipt")
 def receipt_file():
-    from fastapi.responses import Response
     from PIL import Image
-    import io
 
     output = io.BytesIO()
     Image.new("RGB", (64, 64), "orange").save(output, format="PNG")
@@ -973,17 +968,7 @@ def statement_file(
     locked: bool = False,
     bad: bool = False,
 ):
-    from fastapi.responses import Response
 
-    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
-    from statement_fixtures import statement_pdf
-
-    assert (
-        currency.isalpha()
-        and len(currency) == 3
-        and foreign.isalpha()
-        and len(foreign) == 3
-    )
     text = f"""Example Card Statement
 Statement currency: {currency}
 Statement period: 2026-11-01 to 2026-11-28
@@ -1002,35 +987,20 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
 """.replace("Café", "Cafe")
     if bad:
         text = text.replace("Purchases: 78.47", "Purchases: 79.47")
-    content = statement_pdf(text)
-    if locked:
-        from pypdf import PdfReader, PdfWriter
-        import io
-
-        writer = PdfWriter()
-        for page in PdfReader(io.BytesIO(content)).pages:
-            writer.add_page(page)
-        writer.encrypt("fictional-passphrase")
-        output = io.BytesIO()
-        writer.write(output)
-        content = output.getvalue()
-    return Response(content, media_type="application/pdf")
+    password = "fictional-passphrase" if locked else None
+    return Response(
+        statement_pdf(text, password=password), media_type="application/pdf"
+    )
 
 
 @app.post("/__test/reader-scenario")
 def reader_scenario(body: dict):
-    from decimal import Decimal
 
     extension = body["extension"]
     assert extension in ("csv", "xlsx", "xls")
     documents = stored(settings.ledger / "data/accounts.json")
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
-    tag = body.get("tag", "development")
-    assert (
-        isinstance(tag, str)
-        and len(tag) < 100
-        and all(c.isalnum() or c == "-" for c in tag)
-    )
+    tag = body["tag"]
     account = "Assets:Bank:Statement Workflow " + tag + " " + extension
     documents["accounts"][account] = meta(
         account,
@@ -1104,9 +1074,6 @@ def reader_scenario(body: dict):
 
 @app.post("/__test/reader-file")
 def reader_file(extension: str):
-    from fastapi.responses import Response
-    import io
-    import csv
 
     assert extension in ("csv", "xlsx", "xls")
     rows = [
@@ -1145,16 +1112,9 @@ def reader_file(extension: str):
 
 @app.post("/__test/agent-statement-scenario")
 def agent_statement_scenario(body: dict):
-    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
-    from cited_statement_fixtures import answer
 
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
     tag = body["tag"]
-    assert (
-        isinstance(tag, str)
-        and len(tag) < 100
-        and all(c.isalnum() or c == "-" for c in tag)
-    )
     account = "Assets:Deposits:Agent Export " + tag
     documents = stored(settings.ledger / "data/accounts.json")
     documents["accounts"][account] = meta(
@@ -1171,18 +1131,13 @@ def agent_statement_scenario(body: dict):
         dict(reader=True),
         "Fictional unmapped statement account",
     )
-    data = json.loads(config.read_text())
-    data["steps"] = [dict(answer=answer(currency))]
-    config.write_text(json.dumps(data))
-    config.with_suffix(".count").unlink(missing_ok=True)
+    set_agent_steps([dict(answer=cited_answer(currency))])
     app.state.worker.pause.success()
     return dict(account=account, currency=currency)
 
 
 @app.post("/__test/agent-statement-file")
 def agent_statement_file():
-    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
-    from cited_statement_fixtures import file_bytes
 
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
     return Response(file_bytes(currency, "csv"), media_type="text/csv")
@@ -1191,21 +1146,9 @@ def agent_statement_file():
 @app.post("/__test/early-card-scenario")
 def early_card_scenario(body: dict):
     """Disposable card purchases made before their posting period, never a model."""
-    import base64
-    import csv
-    import io
-
-    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
-    from statement_fixtures import TEXT, statement_pdf
-    from cited_statement_fixtures import table, answer
 
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
     tag = body["tag"]
-    assert (
-        isinstance(tag, str)
-        and len(tag) < 100
-        and all(c.isalnum() or c == "-" for c in tag)
-    )
     use_agent = body.get("agent", False)
     account = (
         "Liabilities:Cards:Early Purchases "
@@ -1233,7 +1176,7 @@ def early_card_scenario(body: dict):
         rows[0][1] = "2026-11-01"
         rows[0][3] = "2026-11-28"
         rows[3][1] = "108.00"
-        reading = answer(currency)
+        reading = cited_answer(currency)
         reading["balanceStyle"] = "debt"
         reading["closingBalance"]["value"] = "108.00"
         reading["periodStart"]["value"] = "2026-11-01"
@@ -1248,10 +1191,7 @@ def early_card_scenario(body: dict):
         output = io.StringIO()
         csv.writer(output).writerows(rows)
         content = output.getvalue().encode()
-        data = json.loads(config.read_text())
-        data["steps"] = [dict(answer=reading)]
-        config.write_text(json.dumps(data))
-        config.with_suffix(".count").unlink(missing_ok=True)
+        set_agent_steps([dict(answer=reading)])
         app.state.worker.pause.success()
     else:
         content = statement_pdf(
@@ -1299,8 +1239,6 @@ def fixture_rules(rules):
 
 @app.post("/__test/rules")
 def recurring_controls(body: dict):
-    from copy import deepcopy
-    from audit import event
 
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
     declarations = stored(settings.ledger / "data/accounts.json")
@@ -1453,30 +1391,21 @@ def recurring_controls(body: dict):
         events=[proposal],
     )
     # Configure only the existing offline fake, with a complete balanced payment.
-    mode = body.get("agent", "automatic")
-    if mode == "paused":
-        template = rules[5]
-        description = template["description"]
-        postings = deepcopy(template["postings"])
-    else:
-        category = "Expenses:Rule Workflow:New membership"
-        declarations["accounts"][category] = meta(category)
-        update_settings(
-            settings,
-            lambda: {settings.ledger / "data/accounts.json": declarations},
-            dict(category=True),
-            "Fictional recurring agent category",
-        )
-        description = "Pine studio"
-        postings = [
-            posting(category, "22.00", currency),
-            posting(pay, "-22.00", currency),
-        ]
+    category = "Expenses:Rule Workflow:New membership"
+    declarations["accounts"][category] = meta(category)
+    update_settings(
+        settings,
+        lambda: {settings.ledger / "data/accounts.json": declarations},
+        dict(category=True),
+        "Fictional recurring agent category",
+    )
+    description = "Pine studio"
+    postings = [
+        posting(category, "22.00", currency),
+        posting(pay, "-22.00", currency),
+    ]
     answer = answer_envelope(entry=answer_entry(description, postings))
-    data = json.loads(config.read_text())
-    data["steps"] = [dict(answer=answer)]
-    config.write_text(json.dumps(data))
-    config.with_suffix(".count").unlink(missing_ok=True)
+    set_agent_steps([dict(answer=answer)])
     return dict(currency=currency, pay=pay, foreign=foreign, rules=rules)
 
 
@@ -1489,10 +1418,7 @@ def rule_agent(body: dict):
         if r["description"] == "Cedar archive"
     )
     answer = answer_envelope(entry=answer_entry(rule["description"], rule["postings"]))
-    data = json.loads(config.read_text())
-    data["steps"] = [dict(answer=answer)]
-    config.write_text(json.dumps(data))
-    config.with_suffix(".count").unlink(missing_ok=True)
+    set_agent_steps([dict(answer=answer)])
     return dict(ok=True)
 
 
@@ -1522,10 +1448,7 @@ def receipt_answer(body: dict):
     if body.get("hold"):
         config.with_suffix(".progress").write_text("hold")
         step.update(progress=True, hold_progress=True)
-    data = json.loads(config.read_text())
-    data["steps"] = [step]
-    config.write_text(json.dumps(data))
-    config.with_suffix(".count").unlink(missing_ok=True)
+    set_agent_steps([step])
     return dict(ok=True)
 
 
@@ -1574,8 +1497,6 @@ def correction_statement(body: dict):
             "000000000000d003", account, "2026-11-01", "2026-11-01", source, "10.00"
         )
     ]
-    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
-    from statement_fixtures import statement_pdf
 
     documents = {
         settings.ledger / "data/accounts.json": declarations,
@@ -1599,7 +1520,6 @@ def correction_statement(body: dict):
 @app.post("/__test/confirmed-balances")
 def confirmed_balances(body: dict):
     """Fictional monthly bank statement and usual payment in this persona's currency."""
-    from copy import deepcopy
 
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
     account = "Assets:Bank:Cedar Confirmation"
@@ -1701,15 +1621,11 @@ def confirmed_balances(body: dict):
             / source: b"Date,Description,Amount\n2026-10-29,Cedar learning payment,-100.00\n"
         },
     )
-    from corrections import wire_entry
 
     proposal = wire_entry(settings, paid)
     proposal["entry"]["date"] = "2026-10-30"
     proposal["attachment-names"] = []
-    data = json.loads(config.read_text())
-    data["steps"] = [dict(answer=proposal)]
-    config.write_text(json.dumps(data))
-    config.with_suffix(".count").unlink(missing_ok=True)
+    set_agent_steps([dict(answer=proposal)])
     if body.get("review_link"):
         from reconcile_statement import reconciliation_path
 
@@ -1737,8 +1653,6 @@ def confirmed_balances(body: dict):
 
 @app.post("/__test/confirmed-receipt")
 def confirmed_receipt(body: dict):
-    from copy import deepcopy
-    from replacements import entry_hash
 
     rows = stored(settings.ledger / "data/expenses/2026.json")
     entry = deepcopy(next(e for e in rows if e["id"] == "000000000000b002"))
@@ -1789,17 +1703,12 @@ def confirmed_receipt(body: dict):
 
 
 @app.post("/__test/varying")
-def varying_rules(body: dict):
-    from copy import deepcopy
+def varying_rules():
 
     manifest = stored(settings.ledger / "ledger.json")
     currency = manifest["defaultCurrency"]
 
-    def starting(relative):
-        path = settings.ledger / relative
-        return stored(path) if body.get("preserve") else deepcopy(original[path])
-
-    declarations = starting("data/accounts.json")
+    declarations = deepcopy(original[settings.ledger / "data/accounts.json"])
     if os.environ["BROWSER_PERSONA"] == "sam":
         currency = next(
             m["currency"]
@@ -1823,7 +1732,7 @@ def varying_rules(body: dict):
         amount="varies",
         notes=["Keep original rule notes."],
     )
-    rows = starting("data/expenses/2026.json")
+    rows = deepcopy(original[settings.ledger / "data/expenses/2026.json"])
     for i, (day, value) in enumerate(
         [
             ("2026-07-15", "90.00"),
@@ -1848,14 +1757,7 @@ def varying_rules(body: dict):
     rows.sort(key=lambda e: e["date"])
     documents = {
         settings.ledger / "data/accounts.json": declarations,
-        settings.ledger / "data/forecast.json": [
-            *(
-                starting("data/forecast.json")
-                if body.get("preserve") or os.environ.get("BROWSER_LARGE") == "1"
-                else []
-            ),
-            rule,
-        ],
+        settings.ledger / "data/forecast.json": fixture_rules([rule]),
         settings.ledger / "data/expenses/2026.json": rows,
     }
     update_settings(
@@ -1973,13 +1875,7 @@ def retention_fixture(body: dict):
     files = {}
     for source in {s for e in [plain, shared, old, member] for s in e["evidence"]}:
         if source.endswith(".pdf"):
-            from pypdf import PdfWriter
-
-            writer = PdfWriter()
-            writer.add_blank_page(width=200, height=200)
-            output = io.BytesIO()
-            writer.write(output)
-            files[root / source] = output.getvalue()
+            files[root / source] = statement_pdf("Fictional retention evidence")
         else:
             files[root / source] = b"Fictional retention evidence.\n"
     result = update_settings(
@@ -2086,7 +1982,6 @@ def retention_queue(body: dict):
                 dict(question="Which account did you pay from?", answer=None)
             ]
             from PIL import Image
-            import io
 
             image = io.BytesIO()
             Image.new("RGB", (32, 32), "orange").save(image, format="PNG")
@@ -2110,8 +2005,6 @@ def retention_queue(body: dict):
 
 @app.post("/__test/retention-confirm")
 def retention_confirm(body: dict):
-    from decimal import Decimal
-    from store import entries
 
     docs = stored()
     account = "Assets:Bank:Willow everyday"
@@ -2149,33 +2042,19 @@ def retention_confirm(body: dict):
 
 
 @app.post("/__test/retention-saved-statement")
-def retention_saved_statement(body: dict = {}):
-    from pypdf import PdfWriter
-    import io
-
-    data = io.BytesIO()
-    writer = PdfWriter()
-    writer.add_blank_page(width=200, height=200)
-    writer.add_metadata({"/Title": "Fictional Saved for later statement"})
-    writer.write(data)
+def retention_saved_statement(body: dict):
+    content = statement_pdf("Fictional Saved for later statement")
     statements = app.state.statements
     with statements.mutex:
-        session = statements.create(data.getvalue(), "Willow-saved-statement.pdf")
+        session = statements.create(content, "Willow-saved-statement.pdf")
         session.update(
-            state="currency_mismatch"
-            if body.get("currency_mismatch")
-            else "locked"
-            if body.get("locked")
-            else "saved",
-            cancelled=not bool(body.get("currency_mismatch")),
+            state="locked" if body.get("locked") else "saved", cancelled=True
         )
-        if body.get("currency_mismatch"):
-            session["file_currency"] = body["currency_mismatch"]
         statements.put(session)
     return dict(id=session["id"])
 
 
-# First run (9-2): the persona ledger becomes a fresh template ledger in its own
+# First run: the persona ledger becomes a fresh template ledger in its own
 # currency and locale, then its complete files are restored afterwards.
 first_run_saved = None
 
@@ -2366,8 +2245,6 @@ def account_groups(body: dict):
     summaries.sort(key=lambda s: s["end"])
     expenses = stored(settings.ledger / "data/expenses/2026.json") + rows
     expenses.sort(key=lambda r: r["date"])
-    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
-    from statement_fixtures import statement_pdf
 
     documents = {
         settings.ledger / "data/accounts.json": declarations,
@@ -2446,15 +2323,10 @@ def first_run_fixture(body: dict):
         with ledger_lock(work / "ledger"):
             snapshot = publish_snapshot(work / "ledger", work / "snapshot")
         install_store(snapshot)
-        sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
-        from cited_statement_fixtures import answer
 
         # The agent's reading of the statement file no built-in reader knows.
         currency = body.get("agent_currency") or manifest["defaultCurrency"]
-        data = json.loads(config.read_text())
-        data["steps"] = [dict(answer=answer(currency))]
-        config.write_text(json.dumps(data))
-        config.with_suffix(".count").unlink(missing_ok=True)
+        set_agent_steps([dict(answer=cited_answer(currency))])
         app.state.worker.pause.success()
     restored = bool(body.get("restore"))
     # This fixture writes and commits outside the production save service. Seed
@@ -2467,12 +2339,8 @@ def first_run_file(kind: str, currency: str):
     assert (
         kind in ("card", "bad", "agent") and currency.isalpha() and len(currency) == 3
     )
-    sys.path.insert(0, str(settings.application / "review-dashboard/server/tests"))
     if kind == "agent":
-        from cited_statement_fixtures import file_bytes
-
         return Response(file_bytes(currency, "csv"), media_type="text/csv")
-    from statement_fixtures import statement_pdf
 
     prefix = "FB" if kind == "bad" else "FC"
     text = f"""Example Card Statement
@@ -2496,8 +2364,6 @@ Date | Serial | Description | Amount | Direction | Foreign amount | Currency
 
 # hledger's background second check, fed by the test (never a broken fixture): the real
 # snapshot and journal, with a canned hledger result for the commit it checks.
-import threading
-
 ledger_check_state = dict(mode="real", release=None)
 
 
@@ -2536,8 +2402,9 @@ def canned_hledger(kind, journal, text, account=None, entry_id=None):
 @app.post("/__test/ledger-check")
 def ledger_check_control(body: dict):
     """mode: real (hledger itself), pass, or fail (kind, account, entry, data: the JSON check
-    refuses it too, once: fail only the commit checked now). hold: the next check waits for
-    mode release. fix: the fake agent proposes the target entry with a note added."""
+    refuses it too, once: fail only the commit checked now). hold (pass/fail only): the
+    next check waits for mode release. fix: the fake agent proposes the target entry
+    with a note added."""
     import second_check
 
     check = app.state.ledger_check
@@ -2560,13 +2427,10 @@ def ledger_check_control(body: dict):
         "parse",
     )
     failing_commit = revision(settings.ledger) if body.get("once") else None
-    hold = threading.Event() if body.get("hold") else None
+    hold = threading.Event() if mode != "real" and body.get("hold") else None
     ledger_check_state.update(mode=mode, release=hold)
     target = body.get("entry")
     if mode == "fail" and body.get("fix"):
-        from corrections import wire_entry
-        from store import entries
-
         rows = [
             e
             for e in entries(stored())
@@ -2583,16 +2447,11 @@ def ledger_check_control(body: dict):
             doubts=["Only a note changes; the amounts stay."],
             explanation="Adds a note; the entry already balances.",
         )
-        data = json.loads(config.read_text())
-        data["steps"] = [dict(answer=proposal)]
-        config.write_text(json.dumps(data))
-        config.with_suffix(".count").unlink(missing_ok=True)
+        set_agent_steps([dict(answer=proposal)])
 
     def runner(root, commit, base):
         if hold and not hold.is_set():
             hold.wait(300)
-        if mode == "real":
-            return check.run_snapshot(root, commit, base)
         failing = mode == "fail" and (
             failing_commit is None or commit == failing_commit
         )
@@ -2626,8 +2485,6 @@ def ledger_check_control(body: dict):
             shutil.rmtree(work, ignore_errors=True)
 
     check.runner = check.run_snapshot if mode == "real" else runner
-    if hold:
-        check.runner = runner
     if body.get("check", True):
         check.request("test control")
         if not hold:
@@ -2638,8 +2495,6 @@ def ledger_check_control(body: dict):
 
 @app.post("/__test/recent-doubts")
 def recent_doubts(body: dict | None = None):
-    from audit import event
-    from store import entries
 
     documents = stored()
     rows = {e["description"]: e for e in entries(documents)}
@@ -2763,21 +2618,13 @@ def review_action_scenario(*, separate=False):
 @app.post("/__test/agent-steps")
 def agent_steps(body: dict):
     """The fake agent's next answers. Returns the ones it had, to put back."""
-    data = json.loads(config.read_text())
-    before = data.get("steps", [])
-    data["steps"] = body["steps"]
-    config.write_text(json.dumps(data))
-    config.with_suffix(".count").unlink(missing_ok=True)
-    return dict(steps=before)
+    return dict(steps=set_agent_steps(body["steps"]))
 
 
 @app.post("/__test/change-sets")
 def change_sets_scenario():
     """Payments to change together, and interest dated a day off with its balance check,
     twice: one finding has a prepared fix, the other has none."""
-    from audit import event
-    from corrections import wire_entry
-    from replacements import entry_hash
 
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
     account = "Assets:Bank:Cedar Savings"
@@ -2913,12 +2760,8 @@ def change_sets_scenario():
 
 @app.post("/__test/weekly-review-issue")
 def weekly_review_issue(body: dict | None = None):
-    from audit import event
-    from corrections import wire_entry
-    from replacements import entry_hash
     from review_decisions import EDIT_FIELDS
     from rules_service import digest
-    from store import entries
 
     options = body or {}
     entry_id = (
@@ -3108,20 +2951,6 @@ def weekly_review_issue(body: dict | None = None):
     )
 
 
-class FixtureControl:
-    """Mark this host's own controls, so format 3 admission does not treat them as ledger saves.
-    Outermost middleware, so `app` stays the FastAPI app that tests take from uvicorn.run."""
-
-    def __init__(self, inner):
-        self.inner = inner
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and "/__test/" in scope["path"]:
-            scope = {**scope, "fixture_control": True}
-        await self.inner(scope, receive, send)
-
-
-app.add_middleware(FixtureControl)
 if os.environ.get("BROWSER_TIMING") == "1":
     import logging
 

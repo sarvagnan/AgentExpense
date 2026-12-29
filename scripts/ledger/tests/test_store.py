@@ -9,10 +9,17 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from store import canonical_text, dump, read_json
+from store import canonical_text, dump, load_readonly, read_json, serialize
 
 
 class PublicationTests(unittest.TestCase):
+    def test_currency_list_matches_the_minor_unit_codes(self):
+        schema = Path(__file__).resolve().parents[3] / "schema"
+        self.assertEqual(
+            read_json(schema / "currencies.json"),
+            list(read_json(schema / "currency-minor-units.json")),
+        )
+
     def test_read_json_without_importing_the_native_formatter(self):
         script = """
 import sys
@@ -102,13 +109,8 @@ class DuplicateLinkTests(Fixture):
 FIXTURES = Path(__file__).resolve().parents[3] / "fixtures/ledgers"
 
 
-@unittest.skipUnless(
-    FIXTURES.is_dir(), "the fixture ledgers are not in this application copy"
-)
 class RoundTripTests(unittest.TestCase):
     def test_every_fixture_document_round_trips_byte_for_byte(self):
-        from store import load, serialize
-
         for root in sorted(
             path for path in FIXTURES.iterdir() if (path / "ledger.json").is_file()
         ):
@@ -123,8 +125,6 @@ class RoundTripTests(unittest.TestCase):
 
 class ReadonlyCacheTests(Fixture):
     def test_load_readonly_caches_invalidates_and_stays_isolated_from_load(self):
-        from store import load, load_readonly
-
         first = load_readonly(self.root)
         second = load_readonly(self.root)
         self.assertIs(first, second)

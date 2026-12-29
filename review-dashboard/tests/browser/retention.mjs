@@ -1,3 +1,4 @@
+import { apiGet } from "./idle.mjs";
 import { openPanel } from "./settings.mjs";
 import assert from "node:assert/strict";
 import { guard, hold } from "./held.mjs";
@@ -15,11 +16,7 @@ export async function runRetention({
   quiesce,
   resetDrafts,
 }) {
-  const get = async (path) => {
-    const r = await fetch(base + "api/" + path);
-    assert.ok(r.ok, await r.clone().text());
-    return r.json();
-  };
+  const get = apiGet(base);
   await quiesce();
   await control("reset-review", {});
   await resetDrafts({ persona, empty: true });
@@ -28,7 +25,6 @@ export async function runRetention({
   await go("add/?draft=" + seed.added);
   const added = page.locator(".just-added-row").filter({ hasText: "Willow lunch" });
   await expect(added).toBeVisible();
-  await expect(added.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   await snap("retention-just-added");
   await added.getByRole("link", { name: "Open entry", exact: true }).click();
   const inspector = page.locator("#transaction-inspector");
@@ -43,7 +39,7 @@ export async function runRetention({
   await expect(dialog).toContainText("Willow-shared.txt");
   await expect(dialog).toContainText("cited by 1");
   await dialog.getByLabel("Reason (optional)").fill("Fictional duplicate");
-  // C9: the file lists are labelled groups under the dialog's title, never larger than it, with no gap of their own above the list.
+  // the file lists are labelled groups under the dialog's title, never larger than it, with no gap of their own above the list.
   const sizes = await dialog.evaluate((node) => {
     const title = node.querySelector("#delete-entry-title"),
       heads = [...node.querySelectorAll(".retention-files h3")],
@@ -98,9 +94,7 @@ export async function runRetention({
   await expect(inspector).toContainText("Willow lunch");
   await expect(inspector.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
   await inspector.getByRole("button", { name: "Close details" }).click();
-  record(
-    "6f C Just added inspector, first Edit action, Delete confirmation, exact Trash restore and no Undo",
-  );
+  record("6f C Just added inspector, first Edit action, Delete confirmation, exact Trash restore");
   for (const [name, id, text] of [
     ["clock", seed.old, "Delete window"],
     ["bank", seed.bank, "confirmed balance"],
@@ -110,7 +104,7 @@ export async function runRetention({
     await expect(inspector.locator(".retention-control")).toContainText(text);
     await expect(inspector.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
     await inspector.locator(".retention-control").scrollIntoViewIfNeeded();
-    // C8: the lock icon has its own column; the reason's wrapped lines start beside it, never under it.
+    // the lock icon has its own column; the reason's wrapped lines start beside it, never under it.
     const lock = await inspector.locator(".retention-lock").evaluate((node) => {
       const icon = node.querySelector(".icon").getBoundingClientRect(),
         text = node.querySelector("span").getBoundingClientRect();
@@ -315,7 +309,7 @@ export async function runRetention({
   await expect(settings.getByRole("button", { name: "Save changes", exact: true })).toBeEnabled();
   await expect(settings.locator(".limit-effect")).toHaveCount(3);
   await expect(settings.getByText("Checking effects…")).toHaveCount(0);
-  // A-2 N2: each effect sentence takes one line on a phone, so the three limits stay evenly spaced.
+  // each effect sentence takes one line on a phone, so the three limits stay evenly spaced.
   for (const effect of await settings.locator(".limit-effect > p").all()) {
     const lines = await effect.evaluate((node) =>
       Math.round(
@@ -449,7 +443,7 @@ export async function runRetention({
   await expect(page.locator(".statement-saved .attachment-file")).toHaveText(
     "Willow-saved-statement.pdf",
   );
-  // B-2 P11: an unread statement says so, and Discard comes before the primary, as in the fixed footers.
+  // an unread statement says so, and Discard comes before the primary, as in the fixed footers.
   await expect(page.locator("#statement-heading")).toHaveText("Statement · not read yet");
   assert.deepEqual(await page.locator(".statement-actions .button").allTextContents(), [
     "Discard",

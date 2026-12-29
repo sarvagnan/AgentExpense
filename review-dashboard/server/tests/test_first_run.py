@@ -40,10 +40,8 @@ def card_pdf(currency, start, end, previous, rows, prefix):
         purchases=f"{purchases:.2f}",
         due=f"{previous + purchases:.2f}",
         rows="\n".join(
-            f"{day} | {serial} | {name} | {amount} | Debit | |"
-            for day, serial, name, amount in [
-                (d, f"{prefix}-{i:03d}", n, a) for i, (d, n, a) in enumerate(rows, 1)
-            ]
+            f"{day} | {prefix}-{i:03d} | {name} | {amount} | Debit | |"
+            for i, (day, name, amount) in enumerate(rows, 1)
         ),
     )
     return statement_pdf(text)
@@ -582,9 +580,14 @@ class FirstRun(Fixture):
                 202,
             )
             self.work(client)
-            self.assertEqual(
-                client.get(f"/api/statements/{identity}").json()["state"], "applied"
-            )
+            applied = client.get(f"/api/statements/{identity}").json()
+            self.assertEqual(applied["state"], "applied")
+            self.assertEqual(applied["result"]["added"], 2)
+        (audit,) = [row for row in records(self.view) if row["kind"] == "statement"]
+        self.assertEqual(
+            [decision.get("by") for decision in audit["decisions"]],
+            ["first run", "first run"],
+        )
         self.assertTrue(self.ledger_clean())
 
     def test_replanning_never_asks_the_agent(self):
