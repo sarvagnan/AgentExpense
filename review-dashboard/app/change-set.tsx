@@ -94,10 +94,7 @@ export function useChangeSet(onSaved: (changed: number) => void) {
 }
 
 function recordDiff(change: RecordChange) {
-  const diff =
-    change.kind === "entry"
-      ? suggestionDiff(change.before, change.after)
-      : suggestionDiff(change.before, change.after);
+  const diff = suggestionDiff(change.before, change.after);
   const fields = [...diff.fields],
     [old = [], next = []] = diff.postings;
   let postings = diff.postings;

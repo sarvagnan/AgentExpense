@@ -67,9 +67,8 @@ export function chargedExpenses(transaction, currency) {
   const charged = -counterparts.reduce((sum, posting) => sum + postingValue(posting, currency), 0);
   const remaining = charged - nativeTotal;
   const commodities = new Set(foreign.map((posting) => posting.currency));
-  // A single original commodity uses exactly the old charged/foreign-total rate.
-  // Several original commodities need their explicit costs as relative weights;
-  // those weights are still reconciled to the actual charged amount.
+  // One original commodity uses the charged/foreign-total rate; several use their
+  // explicit costs as relative weights, reconciled to the actual charged amount.
   const weight = (posting) =>
     commodities.size === 1 ? posting.amount : postingValue(posting, currency);
   const foreignTotal = foreign.reduce((sum, posting) => sum + weight(posting), 0);

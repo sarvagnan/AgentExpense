@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { request } from "./api";
+import { json, request } from "./api";
 export type FileChoice = {
   kind?: "statement" | "receipt";
   account?: string;
@@ -133,9 +133,7 @@ export function useAddInterpretation(
           ? request<Interpretation>(
               `drafts/${draftId}/interpret`,
               {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+                ...json("POST", {
                   text: typedText,
                   choices: fileChoices,
                   passwords: filePasswords,
@@ -145,9 +143,7 @@ export function useAddInterpretation(
               120000,
             )
           : request<Interpretation["words"]>("add/interpret", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: typedText }),
+              ...json("POST", { text: typedText }),
               signal: controller.signal,
             }).then((words) => ({ words, files: [] }));
         void operation

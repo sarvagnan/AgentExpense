@@ -2,7 +2,7 @@ import "../styles/live.css";
 import { useWriteCompletion, useCommittedError } from "./write-completion";
 import { ActionFeedback, useWriteOwner } from "./pending-actions";
 import { useState } from "react";
-import { dayLabel, money } from "../ui";
+import { ErrorText, dayLabel, money } from "../ui";
 import { dashboard } from "../data";
 import { BalanceNotice, type BalanceRefusal } from "./balance-refusal";
 import { api, ApiError, type Draft } from "./api";
@@ -68,6 +68,14 @@ export default function ReceiptReading({
       receipt’s details, or keep the entry?
     </p>
   ) : null;
+  const act = (operation: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    void operation()
+      .then(onAction)
+      .catch((failure) => setError(failure.message))
+      .finally(() => setBusy(false));
+  };
   return (
     <section aria-label="Receipt reading" className={compact ? "receipt-inline" : "live-notice"}>
       <div>
@@ -120,30 +128,14 @@ export default function ReceiptReading({
             <button
               className="button"
               disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                setError("");
-                void api
-                  .retry(draft.id)
-                  .then(onAction)
-                  .catch((e) => setError(e.message))
-                  .finally(() => setBusy(false));
-              }}
+              onClick={() => act(() => api.retry(draft.id))}
             >
               Retry
             </button>
             <button
               className="button"
               disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                setError("");
-                void api
-                  .receiptDismiss(draft.id)
-                  .then(onAction)
-                  .catch((e) => setError(e.message))
-                  .finally(() => setBusy(false));
-              }}
+              onClick={() => act(() => api.receiptDismiss(draft.id))}
             >
               Dismiss
             </button>
@@ -155,11 +147,7 @@ export default function ReceiptReading({
               <BalanceNotice refusal={(refusal || reading.refusal)!} />
             )}
             <div className="action-error-slot">
-              {error && (
-                <p className="live-error" role="alert">
-                  {error}
-                </p>
-              )}
+              <ErrorText className="live-error">{error}</ErrorText>
             </div>
             <ActionFeedback
               owner={owner}

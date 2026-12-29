@@ -35,13 +35,11 @@ export function useWordsRequest(records: string[]) {
 }
 
 export function WordsField({
-  id,
   label,
   value,
   onChange,
   placeholder,
 }: {
-  id?: string;
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -51,7 +49,6 @@ export function WordsField({
     <label className="change-field">
       {label}
       <textarea
-        id={id}
         className="field"
         rows={4}
         maxLength={WORDS_LENGTH}

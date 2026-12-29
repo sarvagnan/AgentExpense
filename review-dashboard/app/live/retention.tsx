@@ -6,7 +6,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { request } from "./api";
 import { LiveDraftsContext } from "./context";
 import { formatTimestamp } from "../date-time";
-import { Dialog, PageHeader, Icon, plural } from "../ui";
+import { ErrorText, Dialog, PageHeader, Icon, plural } from "../ui";
 import { useInteractionSnapshot } from "./interaction";
 import {
   retentionOperation,
@@ -119,11 +119,7 @@ export function DeleteEntry({ id, onDeleted }: { id: string; onDeleted: () => vo
         <p className="live-hint">Checking Delete availability…</p>
       )}
       <div className="action-error-slot">
-        {error && (
-          <p role="alert" className="live-error">
-            {error}
-          </p>
-        )}
+        <ErrorText className="live-error">{error}</ErrorText>
       </div>
       {confirm && status && (
         <Dialog
@@ -179,11 +175,7 @@ export function DeleteEntry({ id, onDeleted }: { id: string; onDeleted: () => vo
               />
             </label>
             <div className="action-error-slot">
-              {error && (
-                <p role="alert" className="live-error">
-                  {error}
-                </p>
-              )}
+              <ErrorText className="live-error">{error}</ErrorText>
             </div>
           </div>
           <ActionFeedback
@@ -360,19 +352,17 @@ export default function Trash() {
     }
   }
 
+  const remaining = visible.filter((item) => !completed[item.id]);
   return (
     <section className="page live-page trash-page" {...interaction}>
-      <PageHeader
-        title="Trash"
-        subtitle={`${visible.filter((item) => !completed[item.id]).length} ${visible.filter((item) => !completed[item.id]).length === 1 ? "item" : "items"}`}
-      >
+      <PageHeader title="Trash" subtitle={plural(remaining.length, "item")}>
         <button
           className="button destructive"
-          disabled={busy || !visible.some((item) => !completed[item.id])}
+          disabled={busy || !remaining.length}
           onClick={() => {
             op.current = null;
             setEmptying(true);
-            setRemoving(visible.filter((item) => !completed[item.id]));
+            setRemoving(remaining);
           }}
         >
           Empty Trash
@@ -515,11 +505,7 @@ export default function Trash() {
               still keeps a copy. This removal is permanent.
             </p>
             <div className="action-error-slot">
-              {error && (
-                <p role="alert" className="live-error">
-                  {error}
-                </p>
-              )}
+              <ErrorText className="live-error">{error}</ErrorText>
             </div>
           </div>
           <ActionFeedback

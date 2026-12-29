@@ -9,7 +9,7 @@ import "./styles/live.css";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
 import { entryHref, ruleHref, useLastPaymentLinks } from "./entry-links";
-import { dayLabel, Icon, money, PageHeader, useQueryState } from "./ui";
+import { ErrorText, dayLabel, Icon, money, PageHeader, useQueryState } from "./ui";
 import {
   cadenceLabel,
   mainPostings,
@@ -189,11 +189,7 @@ export default function Rules({ online }: { online: boolean | null }) {
         </label>
       </div>
       <div className="action-error-slot">
-        {op.error && (
-          <p className="live-error" role="alert">
-            {op.error}
-          </p>
-        )}
+        <ErrorText className="live-error">{op.error}</ErrorText>
       </div>
       <div className="rules-list">
         {data.rules.length === 0 ? (

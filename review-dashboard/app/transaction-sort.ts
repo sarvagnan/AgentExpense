@@ -36,18 +36,10 @@ export function sortTransactions<T extends SortableTransaction>(
       return factor * (primary || compareIsoDate(a.date, b.date) || a.sequence - b.sequence);
     });
   }
-  if (valueOf) {
-    return [...rows].sort((a, b) => {
-      const av = String(valueOf(a));
-      const bv = String(valueOf(b));
-      const primary = av === bv ? 0 : textCollator.compare(av, bv);
-      return factor * (primary || compareIsoDate(a.date, b.date) || a.sequence - b.sequence);
-    });
-  }
   return [...rows].sort((a, b) => {
-    const av = a[key];
-    const bv = b[key];
-    const primary = av === bv ? 0 : textCollator.compare(String(av), String(bv));
+    const av = String(valueOf ? valueOf(a) : a[key]);
+    const bv = String(valueOf ? valueOf(b) : b[key]);
+    const primary = av === bv ? 0 : textCollator.compare(av, bv);
     return factor * (primary || compareIsoDate(a.date, b.date) || a.sequence - b.sequence);
   });
 }

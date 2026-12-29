@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
-import { request } from "./live/api";
-import { Icon } from "./ui";
+import { json, request } from "./live/api";
+import { ErrorText, Icon } from "./ui";
 import {
   AgentNotice,
   agentNoticeCopy,
@@ -93,12 +93,7 @@ type Sample = {
   amount: string;
 };
 type Body = Record<string, unknown>;
-const send = <T,>(body: Body) =>
-  request<T>(
-    "settings/owner",
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
-    180000,
-  );
+const send = <T,>(body: Body) => request<T>("settings/owner", json("POST", body), 180000);
 const columns = [
   "date",
   "description",
@@ -780,13 +775,11 @@ function AgentProfiles({
                       : "model-ready"
                   }
                 >
-                  {status?.routing?.[0]?.until
+                  {status.routing?.[0]?.until || paused?.kind === "usage_limit"
                     ? "Usage limit"
-                    : paused?.kind === "usage_limit"
-                      ? "Usage limit"
-                      : paused
-                        ? "Paused"
-                        : status.state}
+                    : paused
+                      ? "Paused"
+                      : status.state}
                 </strong>
               )}
             </div>
@@ -1014,9 +1007,7 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
                     ? " · matches the latest ledger revision"
                     : " · newer changes pending")
                 : "No local snapshot recorded."
-              : d.format === 3
-                ? "Ask the operator to configure a snapshot folder."
-                : "Managed snapshots require ledger format 3."}
+              : "Ask the operator to configure a snapshot folder."}
           </p>
           <p>A local snapshot cannot confirm that an external backup finished.</p>
         </>
@@ -1420,11 +1411,7 @@ export function OwnerSettings({
               )}
             </div>
           )}
-          {error && (
-            <p role="alert" className="live-error">
-              {error}
-            </p>
-          )}
+          <ErrorText className="live-error">{error}</ErrorText>
           {message && <p>{message}</p>}
         </div>
       </div>

@@ -112,6 +112,25 @@ test("Reload preserves the request without sending; an explicit Retry uses the o
   hold.resolve({});
   await first.h.settle();
 });
+test("Reload drops a kept request whose body is damaged and keeps the others", () => {
+  const kept = { method: "POST", path: "settings/name", state: "failed", createdAt: Date.now() };
+  const { api } = fixture(
+    new Map([
+      [
+        "ledger-direct-writes-fictional",
+        JSON.stringify([
+          { ...kept, id: "damaged", path: "setup/opening", body: "{" },
+          { ...kept, id: "whole", body: JSON.stringify({ name: "Fictional" }) },
+        ]),
+      ],
+    ]),
+  );
+  api.recoverWrites("fictional", async () => ({}));
+  assert.deepEqual(
+    Array.from(api.writeSnapshot(), (item) => item.id),
+    ["whole"],
+  );
+});
 test("An asynchronous hand save stays pending through held polls and checks the 250ms interval with a controlled clock", async () => {
   const { h, api } = fixture(),
     held = deferred();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Icon, announce, copyText } from "../ui";
+import { ErrorText, Icon, announce, copyText } from "../ui";
 import { formatCalendarDate, formatTimestamp } from "../date-time";
 import { dashboard } from "../data";
 import { accountFieldLabel } from "../account-labels";
@@ -150,6 +150,14 @@ export function LedgerCheckDetail({
     setNote(done);
     announce(done);
   };
+  const fixLink = (text: string) => (
+    <a
+      href={`${import.meta.env.BASE_URL}queue/?draft=${fix!.draft_id}&edit=1&back=${encodeURIComponent(LEDGER_CHECK_HREF)}`}
+      onClick={() => void onChange()}
+    >
+      {text}
+    </a>
+  );
   return (
     <article
       className="panel draft-detail ledger-check-detail"
@@ -189,35 +197,16 @@ export function LedgerCheckDetail({
               {fix && (
                 <p className="live-hint" role="status">
                   {working ? (
-                    <>
-                      The agent is working on a fix.{" "}
-                      <a
-                        href={`${import.meta.env.BASE_URL}queue/?draft=${fix.draft_id}&edit=1&back=${encodeURIComponent(LEDGER_CHECK_HREF)}`}
-                        onClick={() => void onChange()}
-                      >
-                        Open it
-                      </a>
-                    </>
+                    <>The agent is working on a fix. {fixLink("Open it")}</>
                   ) : fix.state === "ready" ? (
                     <>
-                      The agent proposed a fix.{" "}
-                      <a
-                        href={`${import.meta.env.BASE_URL}queue/?draft=${fix.draft_id}&edit=1&back=${encodeURIComponent(LEDGER_CHECK_HREF)}`}
-                        onClick={() => void onChange()}
-                      >
-                        Review the fix
-                      </a>
-                      ; nothing changes until you save it.
+                      The agent proposed a fix. {fixLink("Review the fix")}; nothing changes until
+                      you save it.
                     </>
                   ) : (
                     <>
                       {fix.question || fix.message || "The agent couldn’t propose a fix."}{" "}
-                      <a
-                        href={`${import.meta.env.BASE_URL}queue/?draft=${fix.draft_id}&edit=1&back=${encodeURIComponent(LEDGER_CHECK_HREF)}`}
-                        onClick={() => void onChange()}
-                      >
-                        Open the entry
-                      </a>
+                      {fixLink("Open the entry")}
                     </>
                   )}
                 </p>
@@ -251,11 +240,7 @@ export function LedgerCheckDetail({
             </>
           )}
           <p className="live-hint ledger-check-note">{note}</p>
-          {error && (
-            <p className="live-error" role="alert">
-              {error}
-            </p>
-          )}
+          <ErrorText className="live-error">{error}</ErrorText>
         </section>
         {!item.app_problem && (
           <section aria-label="Changed entries">

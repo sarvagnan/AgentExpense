@@ -16,16 +16,16 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { count as formatCount } from "./formatting";
+import { count as formatCount } from "../scripts/formatting.mjs";
 export {
   money,
   compactMoney,
   currencySymbol,
   units,
   moneyTotal,
-  sumCurrencies,
   currencyOrder,
-} from "./formatting";
+} from "../scripts/formatting.mjs";
+export { sumCurrencies } from "../scripts/currency.mjs";
 const change = (value: number, base: number) => (base ? ((value - base) / base) * 100 : null);
 /** Change against a comparison, with an arrow and words. More spending reads as negative. */
 export function Delta({ value, base, suffix }: { value: number; base: number; suffix?: string }) {
@@ -243,7 +243,7 @@ const ICONS: Record<IconName, ReactNode> = {
   moon: <path d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10Z" />,
   plus: <path d="M12 5.5v13M5.5 12h13" />,
 };
-export function Icon({ name, label }: { name: IconName; label?: string }) {
+export function Icon({ name }: { name: IconName }) {
   return (
     <svg
       className="icon"
@@ -253,9 +253,7 @@ export function Icon({ name, label }: { name: IconName; label?: string }) {
       strokeWidth="1.6"
       strokeLinecap="round"
       strokeLinejoin="round"
-      role={label ? "img" : undefined}
-      aria-label={label}
-      aria-hidden={label ? undefined : true}
+      aria-hidden={true}
     >
       {ICONS[name]}
     </svg>
@@ -298,22 +296,19 @@ export function PanelHeader({
   title,
   meta,
   children,
-  level = 2,
   headingRef,
 }: {
   title: ReactNode;
   meta?: ReactNode;
   children?: ReactNode;
-  level?: 2 | 3;
   headingRef?: React.Ref<HTMLHeadingElement>;
 }) {
-  const Heading = level === 2 ? "h2" : "h3";
   return (
     <div className="panel-header">
       <div>
-        <Heading ref={headingRef} tabIndex={headingRef ? -1 : undefined}>
+        <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>
           {title}
-        </Heading>
+        </h2>
         {meta && <p>{meta}</p>}
       </div>
       {children && <div className="panel-header-tools">{children}</div>}
@@ -370,12 +365,10 @@ export function MonthStepper({
   months,
   value,
   onChange,
-  format = monthLong,
 }: {
   months: string[];
   value: string;
   onChange: (value: string) => void;
-  format?: (key: string) => string;
 }) {
   const index = months.indexOf(value);
   return (
@@ -396,7 +389,7 @@ export function MonthStepper({
         <select value={value} onChange={(event) => onChange(event.target.value)}>
           {[...months].reverse().map((key) => (
             <option key={key} value={key}>
-              {format(key)}
+              {monthLong(key)}
             </option>
           ))}
         </select>
@@ -542,6 +535,20 @@ export function useRowNavigation<T>(
     [],
   );
   return { onKeyDown, rowProps, focusRow, setCursor };
+}
+
+export function ErrorText({ children, ...props }: ComponentPropsWithRef<"p">) {
+  return children ? (
+    <p {...props} role="alert">
+      {children}
+    </p>
+  ) : null;
+}
+
+export function plainClick(
+  event: Pick<MouseEvent, "button" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">,
+) {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
 /** A selected cell fragment should finish its browser gesture without opening details. */
@@ -750,20 +757,20 @@ export type Appearance = "light" | "dark";
 let memoryAppearance: Appearance | undefined;
 const widthMemory = new Map<string, Record<string, number>>();
 const APPEARANCE_KEY = "ledger-appearance";
-const readAppearance = (): Appearance => {
+const storedAppearance = () => {
+  const value = window.localStorage.getItem(APPEARANCE_KEY);
+  return value === "light" || value === "dark" ? value : undefined;
+};
+const resolveAppearance = (system: MediaQueryList, updateMemory = false): Appearance => {
+  let chosen = memoryAppearance;
   try {
-    const value = window.localStorage.getItem(APPEARANCE_KEY);
-    return value === "light" || value === "dark"
-      ? value
-      : window.matchMedia("(prefers-color-scheme: dark)").matches
-        ? "dark"
-        : "light";
+    const stored = storedAppearance();
+    if (updateMemory) memoryAppearance = stored;
+    chosen = stored || memoryAppearance;
   } catch {
-    return (
-      memoryAppearance ||
-      (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
-    );
+    /* Keep the in-memory choice. */
   }
+  return chosen || (system.matches ? "dark" : "light");
 };
 const applyAppearance = (appearance: Appearance) => {
   document.documentElement.dataset.theme = appearance;
@@ -771,35 +778,21 @@ const applyAppearance = (appearance: Appearance) => {
 /** Start with the system appearance; remember a toggled choice and follow other tabs. */
 export function useAppearance(): [Appearance, (appearance: Appearance) => void] {
   const [appearance, setAppearance] = useState<Appearance>(() =>
-    typeof window === "undefined" ? "light" : readAppearance(),
+    typeof window === "undefined"
+      ? "light"
+      : resolveAppearance(window.matchMedia("(prefers-color-scheme: dark)")),
   );
   useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === APPEARANCE_KEY || event.key === null) {
-        try {
-          const value = localStorage.getItem(APPEARANCE_KEY);
-          memoryAppearance = value === "light" || value === "dark" ? value : undefined;
-        } catch {
-          /* Keep the in-memory choice. */
-        }
-        const next = readAppearance();
-        applyAppearance(next);
-        setAppearance(next);
-      }
-    };
     const system = window.matchMedia("(prefers-color-scheme: dark)");
-    const onSystem = () => {
-      let chosen = memoryAppearance;
-      try {
-        const value = localStorage.getItem(APPEARANCE_KEY);
-        if (value === "light" || value === "dark") chosen = value;
-      } catch {
-        /* An in-memory choice still wins. */
-      }
-      const next = chosen || (system.matches ? "dark" : "light");
+    const update = (fromStorage = false) => {
+      const next = resolveAppearance(system, fromStorage);
       applyAppearance(next);
       setAppearance(next);
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === APPEARANCE_KEY || event.key === null) update(true);
+    };
+    const onSystem = () => update();
     onSystem();
     system.addEventListener("change", onSystem);
     window.addEventListener("storage", onStorage);
@@ -819,6 +812,20 @@ export function useAppearance(): [Appearance, (appearance: Appearance) => void] 
     setAppearance(next);
   }, []);
   return [appearance, choose];
+}
+
+export function AppearanceButton({
+  className,
+  type,
+}: Pick<ComponentPropsWithRef<"button">, "className" | "type">) {
+  const [appearance, setAppearance] = useAppearance();
+  const next = appearance === "light" ? "dark" : "light";
+  return (
+    <button className={className} type={type} onClick={() => setAppearance(next)}>
+      <Icon name={next === "dark" ? "moon" : "sun"} />
+      {next === "dark" ? "Dark" : "Light"} appearance
+    </button>
+  );
 }
 
 /** Adds `window-inactive` to the page while the browser window is in the background, so selection turns gray. */
@@ -1130,8 +1137,7 @@ export function EntryLink({
       href={entryHref(entryId)}
       onClick={(event) => {
         event.stopPropagation();
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-          return;
+        if (!plainClick(event)) return;
         event.preventDefault();
         if (!hasSelectedText(event)) onOpen();
       }}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { dashboard } from "../data";
-import { Dialog, dayLabel } from "../ui";
+import { ErrorText, Dialog, dayLabel } from "../ui";
 import { RuleGuess } from "./rule-guess";
 import { validatePiece } from "./persistence";
 import { LABELS, SOURCES } from "./builder";
@@ -170,11 +170,7 @@ export function AddUnderstood({
                 />
               )}
             </label>
-            {editError && (
-              <p className="live-error" role="alert">
-                {editError}
-              </p>
-            )}
+            <ErrorText className="live-error">{editError}</ErrorText>
             <div className="piece-actions">
               <button className="button" type="button" onClick={() => setEdit(null)}>
                 Cancel

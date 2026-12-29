@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { dashboard } from "../data";
 import { localDate } from "../date-time";
 import { dayLabel, money, monthLong } from "../ui";
-import { minorUnits } from "../formatting";
+import { minorUnits } from "../../scripts/formatting.mjs";
 import {
   changedPaymentDay,
   matchRules,

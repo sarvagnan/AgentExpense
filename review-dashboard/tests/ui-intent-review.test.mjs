@@ -425,9 +425,9 @@ function reviewCardHarness() {
         reviewKeys: () => ({ drafts: "drafts", decisions: "decisions" }),
       },
       "../../scripts/ledger-modules.mjs": { hasExtension: () => false },
-      "./api": {
-        requestId: () => "request",
-        postReview: async (path, action) => {
+      "./api": { requestId: () => "request" },
+      "./weekly-api": {
+        reviewPost: async (path, action) => {
           decisions.push({ path, action });
           return {};
         },
@@ -488,7 +488,7 @@ test("Review leaves text drops to the browser and handles JSON file drops", asyn
     drop([{ text: async () => JSON.stringify({ reviewVersion: 2 }) }]);
     assert.equal(cancelled, true);
     await h.settle();
-    assert.equal(decisions[0].path, "import-preview");
+    assert.equal(decisions[0].path, "review/import-preview");
   } finally {
     h.close();
   }

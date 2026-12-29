@@ -19,41 +19,14 @@ const MAX_CALENDAR_CACHE = 8192;
 /** @type {Map<string, Intl.DateTimeFormat>} */
 const dateTimeFormats = new Map();
 /** @type {Map<string, string>} */
-const defaultCalendarCache = new Map();
-/** @type {Map<string, string>} */
 const calendarDateCache = new Map();
 
 /** @param {string | undefined} [locale] */
 export const setDateLocale = (locale) => {
   currentLocale = locale;
   dateTimeFormats.clear();
-  defaultCalendarCache.clear();
   calendarDateCache.clear();
 };
-
-const DATE_TIME_COMPONENT_KEYS = [
-  "dateStyle",
-  "timeStyle",
-  "year",
-  "month",
-  "day",
-  "weekday",
-  "era",
-  "hour",
-  "minute",
-  "second",
-  "dayPeriod",
-  "fractionalSecondDigits",
-  "timeZoneName",
-];
-
-/** @param {Intl.DateTimeFormatOptions} options */
-function hasDateTimeComponents(options) {
-  for (let i = 0; i < DATE_TIME_COMPONENT_KEYS.length; i++) {
-    if (options[DATE_TIME_COMPONENT_KEYS[i]] !== undefined) return true;
-  }
-  return false;
-}
 
 /** @param {Intl.DateTimeFormatOptions} options */
 function optionsKey(options) {
@@ -91,34 +64,15 @@ export function clientTime(now = new Date()) {
   };
 }
 
-/** @param {string} value @param {Intl.DateTimeFormatOptions} [options] @param {string} [locale] */
-export function formatTimestamp(value, options, locale = currentLocale) {
+/** @param {string} value */
+export function formatTimestamp(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "Invalid Date";
-  if (options === undefined) {
-    return getDateTimeFormat(locale, DEFAULT_TIMESTAMP_OPTIONS, "ts").format(date);
-  }
-  if (!hasDateTimeComponents(options)) return date.toLocaleString(locale, options);
-  return getDateTimeFormat(locale, options, optionsKey(options)).format(date);
+  return getDateTimeFormat(currentLocale, DEFAULT_TIMESTAMP_OPTIONS, "ts").format(date);
 }
 
 /** @param {string} value @param {Intl.DateTimeFormatOptions} [options] @param {string} [locale] */
 export function formatCalendarDate(value, options, locale = currentLocale) {
-  if (options === undefined && locale === currentLocale) {
-    const cached = defaultCalendarCache.get(value);
-    if (cached !== undefined) return cached;
-    const [year, month, day = 1] = value.split("-").map(Number);
-    const date = new Date(0);
-    date.setFullYear(year, month - 1, day);
-    date.setHours(12, 0, 0, 0);
-    const formatted = Number.isNaN(date.getTime())
-      ? "Invalid Date"
-      : getDateTimeFormat(locale, DEFAULT_CALENDAR_OPTIONS, "cal").format(date);
-    if (defaultCalendarCache.size >= MAX_CALENDAR_CACHE) defaultCalendarCache.clear();
-    defaultCalendarCache.set(value, formatted);
-    return formatted;
-  }
-
   const effectiveOptions = options === undefined ? DEFAULT_CALENDAR_OPTIONS : options;
   const optKey = options === undefined ? "cal" : optionsKey(options);
   const cacheKey = `${locale ?? ""}\0${optKey}\0${value}`;

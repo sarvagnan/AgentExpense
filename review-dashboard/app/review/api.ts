@@ -223,10 +223,4 @@ export function useReview(detailed: boolean, ready = true) {
     counts,
   };
 }
-export const postReview = <T>(path: string, body: unknown) =>
-  request<T>(
-    "review/" + path,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
-    180000,
-  );
 export const requestId = () => crypto.randomUUID().replaceAll("-", "");

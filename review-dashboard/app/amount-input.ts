@@ -1,5 +1,5 @@
 import { dashboard } from "./data";
-import { minorUnits } from "./formatting";
+import { minorUnits } from "../scripts/formatting.mjs";
 
 const ledgerLocale = () => dashboard.meta.ledger.locale || navigator.language;
 const sign = (type: "group" | "decimal", locale?: string) =>

@@ -1,5 +1,6 @@
+import { ErrorText } from "../ui";
 import { useEffect, useState } from "react";
-import { request } from "./api";
+import { json, request } from "./api";
 import { formatTimestamp } from "../date-time";
 
 export type UpdateStatus = {
@@ -40,12 +41,7 @@ function remember(value: UpdateStatus) {
  *  The result is kept for the next Settings view and never changes an open one. */
 export function refreshUpdateStatus() {
   pending ??= request<UpdateStatus>("update", { conditional: true })
-    .then(
-      (value) => {
-        remember(value);
-      },
-      () => undefined,
-    )
+    .then(remember, () => undefined)
     .finally(() => {
       pending = null;
     });
@@ -205,11 +201,7 @@ function UpdateControls({ initial }: { initial: UpdateStatus }) {
     setError("");
     setConfirming(false);
     try {
-      const next = await request<UpdateStatus>("update", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, to }),
-      });
+      const next = await request<UpdateStatus>("update", json("POST", { action, to }));
       remember(next);
       setStatus(next);
     } catch (reason) {
@@ -262,11 +254,7 @@ function UpdateControls({ initial }: { initial: UpdateStatus }) {
           </p>
         </>
       )}
-      {error && (
-        <p className="live-error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorText className="live-error">{error}</ErrorText>
       {confirming ? (
         <div className="update-actions" role="group" aria-label="Restart the server?">
           <p>Restart the server? Anything the agent is working on starts again afterwards.</p>

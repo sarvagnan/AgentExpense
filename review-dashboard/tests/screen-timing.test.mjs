@@ -207,7 +207,7 @@ function ruleGuessHarness(instant) {
     "./add-intake": {},
     "../data": { dashboard: { meta: { ledger: { locale: "en-US" }, accounts: {} } } },
     "../date-time": { localDate: () => "2026-11-02" },
-    "../formatting": { minorUnits: () => 2 },
+    "../../scripts/formatting.mjs": { minorUnits: () => 2 },
     "../ui": { money: () => "" },
     "../rules": {},
     "./builder": { mentionsPoints: () => false },

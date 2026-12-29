@@ -21,7 +21,7 @@ export default function FuelLog({ onClose }: { onClose: () => void }) {
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
-    void loadFuelLog(controller.signal).then(
+    void loadFuelLog().then(
       () => {
         if (!controller.signal.aborted) setError("");
       },
@@ -30,15 +30,9 @@ export default function FuelLog({ onClose }: { onClose: () => void }) {
           setError(err instanceof Error ? err.message : "Could not load the fuel log.");
       },
     );
-    return controller;
   }, []);
   useEffect(() => {
-    if (loaded) return;
-    const controller = startLoad();
-    return () => {
-      controller.abort();
-      if (requestRef.current === controller) requestRef.current = null;
-    };
+    if (!loaded) startLoad();
   }, [loaded, startLoad]);
   useEffect(() => () => requestRef.current?.abort(), []);
   const { widths, resizer } = useColumnWidths(

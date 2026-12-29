@@ -1,3 +1,4 @@
+import { ErrorText } from "../ui";
 import { useCommittedError, writeOwnedBy } from "./write-completion";
 import { retryWrite, writeSnapshot, type DirectWrite } from "./direct-writes";
 import { ActionFeedback, useWriteOwner } from "./pending-actions";
@@ -5,7 +6,7 @@ import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-st
 // Assign a statement to an account, or create one, while its rows are settled in Queue.
 import { useEffect, useRef, useState } from "react";
 import { dashboard, reloadData } from "../data";
-import { request } from "./api";
+import { json, request } from "./api";
 import { statementsApi, type StatementSession } from "./statements-api";
 
 export function StatementAccount({
@@ -63,9 +64,7 @@ export function StatementAccount({
           : await request<{ account: string }>(
               "accounts",
               {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name, kind, currency }),
+                ...json("POST", { name, kind, currency }),
                 writeOwner: owner,
                 clearRetained: retainedSnapshot(fields),
               },
@@ -204,11 +203,7 @@ export function StatementAccount({
         </>
       )}
       <div className="action-error-slot">
-        {error && (
-          <p className="live-error" role="alert">
-            {error}
-          </p>
-        )}
+        <ErrorText className="live-error">{error}</ErrorText>
       </div>
       <ActionFeedback
         owner={owner}

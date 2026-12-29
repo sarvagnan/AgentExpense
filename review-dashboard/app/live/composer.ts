@@ -7,6 +7,7 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { fetchAddPatterns } from "./add-patterns";
 import { announce } from "../ui";
 import {
+  json,
   api,
   isRemoved,
   isRemovalPending,
@@ -337,10 +338,6 @@ export function useComposer(active: boolean) {
           usualRetry.current?.id === d.id
         )
           return;
-        if (d.trashed_at) {
-          forgetDiscarded(d.id);
-          return;
-        }
         if (d.state !== "editing") return;
         if (
           fingerprint(current.current) === syncedRef.current &&
@@ -517,6 +514,10 @@ export function useComposer(active: boolean) {
     if (current.current.id === id && ticket === fileRequest.current) setDraftNow(d);
     draftsChanged();
   }
+  function applyFileReply(id: string, ticket: number, updated: Draft) {
+    if (current.current.id === id && ticket === fileRequest.current) setDraftNow(updated);
+    draftsChanged();
+  }
   function applyUploadedDraft(id: string, updated: Draft) {
     if (current.current.id === id)
       setDraftNow((old) => {
@@ -566,12 +567,8 @@ export function useComposer(active: boolean) {
       if (item.controller?.signal.aborted) {
         const ticket = ++fileRequest.current;
         removalEpoch.current++;
-        const cancelled = await api.cancelUpload(d.id, item.key);
-        if (cancelled?.id) {
-          if (current.current.id === d.id && ticket === fileRequest.current) setDraftNow(cancelled);
-          draftsChanged();
-        } else await refreshFiles(d.id);
-      } else if (uploaded?.id) {
+        applyFileReply(d.id, ticket, await api.cancelUpload(d.id, item.key));
+      } else {
         const racedWithRemoval =
           removalEpoch.current !== epoch &&
           (!uploaded.updated_at ||
@@ -579,7 +576,7 @@ export function useComposer(active: boolean) {
             uploaded.updated_at <= draftRef.current.updated_at);
         if (racedWithRemoval) await refreshFiles(d.id);
         else applyUploadedDraft(d.id, uploaded);
-      } else await refreshFiles(d.id);
+      }
       changeUploads((xs) => xs.filter((p) => p.key !== item.key));
     } catch (e) {
       if (!item.controller?.signal.aborted)
@@ -618,11 +615,7 @@ export function useComposer(active: boolean) {
       const d = await ensureDraft();
       const ticket = ++fileRequest.current;
       removalEpoch.current++;
-      const updated = await api.cancelUpload(d.id, item.key);
-      if (updated?.id) {
-        if (current.current.id === d.id && ticket === fileRequest.current) setDraftNow(updated);
-        draftsChanged();
-      } else await refreshFiles(d.id);
+      applyFileReply(d.id, ticket, await api.cancelUpload(d.id, item.key));
       changeUploads((xs) => xs.filter((p) => p.key !== item.key));
     } catch (e) {
       changeUploads((xs) =>
@@ -653,7 +646,7 @@ export function useComposer(active: boolean) {
     if (!id) return Promise.resolve();
     const prev = removeQueues.current.get(id) ?? Promise.resolve();
     const mutation = prev.then(async () => {
-      if (current.current.id !== id) return { skipped: true as const };
+      if (current.current.id !== id) return;
       const ticket = ++fileRequest.current;
       removalEpoch.current++;
       const updated = await api.remove(id, file.id);
@@ -662,11 +655,7 @@ export function useComposer(active: boolean) {
         delete fileChoices[file.id];
         update({ ...current.current, fileChoices }, true);
       }
-      if (updated?.id) {
-        if (current.current.id === id && ticket === fileRequest.current) setDraftNow(updated);
-        draftsChanged();
-      }
-      return { skipped: false as const, updated };
+      applyFileReply(id, ticket, updated);
     });
     const cleanup = mutation
       .then(
@@ -677,11 +666,7 @@ export function useComposer(active: boolean) {
         if (removeQueues.current.get(id) === cleanup) removeQueues.current.delete(id);
       });
     removeQueues.current.set(id, cleanup);
-    return mutation.then(async (result) => {
-      if (!result.skipped && !result.updated?.id && current.current.id === id) {
-        await refreshFiles(id);
-      }
-    });
+    return mutation;
   }
   // The usual-payment card on show: a fixed card offers Add as usual first; a varying card needs a choice before anything is sent.
   const [directPath, setDirectPath] = useState<string | null>(null);
@@ -764,18 +749,7 @@ export function useComposer(active: boolean) {
     const { bill_only, ...payload } = body;
     const path = `drafts/${id}/${bill_only ? "bill" : "usual"}`;
     setDirectPath(path);
-    const result = await request<Draft>(
-      path,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      },
-      120000,
-    );
-    if (result.refusal)
-      throw new ApiError(409, "A confirmed balance would change.", { detail: result.refusal });
-    return result;
+    return request<Draft>(path, json("POST", payload), 120000);
   }
   async function save(usual?: UsualRequest) {
     if (savingRef.current || uploads.current.some((p) => p.busy)) return;
@@ -826,15 +800,11 @@ export function useComposer(active: boolean) {
         } else if (d.files.length) {
           type Continued = { blocked: boolean; statements: StatementSession[]; drafts: Draft[] };
           const path = `drafts/${d.id}/continue`,
-            options = {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                choices: submitted.fileChoices || {},
-                passwords,
-                ...clientTime(),
-              }),
-            };
+            options = json("POST", {
+              choices: submitted.fileChoices || {},
+              passwords,
+              ...clientTime(),
+            });
           // Only a new statement account waits for earlier ledger work; show that wait.
           const result = Object.values(submitted.fileChoices || {}).some((c) => c?.new_account)
             ? await requestWithStage<Continued>(path, options, 120000, setSavingStage)

@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
 import {
+  ErrorText,
   Dialog,
   Icon,
   money,
@@ -619,11 +620,7 @@ export function RuleEditor({
             onChange={touched(setSources)}
           />
           <div className="action-error-slot">
-            {op.error && (
-              <p role="alert" className="live-error">
-                {op.error}
-              </p>
-            )}
+            <ErrorText className="live-error">{op.error}</ErrorText>
           </div>
           {review && op.error === "Suggestion is out of date" && (
             <div className="weekly-activity">

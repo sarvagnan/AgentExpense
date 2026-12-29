@@ -1,3 +1,4 @@
+import { ErrorText } from "../ui";
 import { useEffect, useState } from "react";
 import { request } from "./api";
 import { formatTimestamp } from "../date-time";
@@ -100,11 +101,7 @@ export function FullCheck() {
           </>
         )}
       </div>
-      {error && (
-        <p className="live-error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorText className="live-error">{error}</ErrorText>
       <button type="button" className="button" disabled={running} onClick={() => void start()}>
         Run full checks
       </button>

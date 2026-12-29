@@ -1,5 +1,5 @@
 import type { Rule } from "../live/rules-api";
-import { request, type AgentPause, type Proposal } from "../live/api";
+import { json, request, type AgentPause, type Proposal } from "../live/api";
 
 export type Evidence = { id?: string; path: string; href?: string };
 export type ReviewEvent = {
@@ -152,8 +152,4 @@ export const suggestionPath = ({ review_issue_id, review_suggestion_id }: Review
 export const issueHref = (id: string) =>
   `${import.meta.env.BASE_URL}queue/?review_issue_id=${encodeURIComponent(id)}`;
 export const reviewPost = <T>(path: string, body: object) =>
-  request<T>(
-    path,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
-    180000,
-  );
+  request<T>(path, json("POST", body), 180000);

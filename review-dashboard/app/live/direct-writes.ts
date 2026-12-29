@@ -204,32 +204,22 @@ function start(job: Job) {
         );
         return result;
       } catch (error) {
-        job.outcomeUnknown = !(
-          error &&
-          typeof error === "object" &&
-          "status" in error &&
-          typeof error.status === "number" &&
-          error.status >= 400 &&
-          error.status < 500
-        );
-        if (
-          error &&
-          typeof error === "object" &&
-          "resultUnavailable" in error &&
-          error.resultUnavailable
-        ) {
+        const { status, resultUnavailable, applyCancelled, retryable, refusal } = Object(error) as {
+          status?: unknown;
+          resultUnavailable?: unknown;
+          applyCancelled?: unknown;
+          retryable?: unknown;
+          refusal?: unknown;
+        };
+        job.outcomeUnknown = !(typeof status === "number" && status >= 400 && status < 500);
+        if (resultUnavailable) {
           job.state = "interrupted";
           job.retryable = false;
           job.reason = error instanceof Error ? error.message : String(error);
           publish();
           throw error;
         }
-        if (
-          error &&
-          typeof error === "object" &&
-          "applyCancelled" in error &&
-          error.applyCancelled
-        ) {
+        if (applyCancelled) {
           job.state = "cancelled";
           job.retryable = false;
           job.reason = "Apply cancelled. Your checklist is kept.";
@@ -237,12 +227,7 @@ function start(job: Job) {
           throw error;
         }
         job.state = "failed";
-        job.retryable = !(
-          error &&
-          typeof error === "object" &&
-          (("retryable" in error && error.retryable === false) ||
-            ("refusal" in error && !!error.refusal))
-        );
+        job.retryable = retryable !== false && !refusal;
         job.reason = error instanceof Error ? error.message : String(error);
         publish();
         window.dispatchEvent(
@@ -343,11 +328,7 @@ export function enqueueWrite<T>(
       ].includes(path)
     )
       return true;
-    if (path === "accounts/currency")
-      try {
-        return JSON.parse(item.body).account === JSON.parse(body).account;
-      } catch {}
-    return false;
+    return path === "accounts/currency" && resource(item.body) === resource(body);
   };
   jobs = [
     ...jobs
@@ -366,6 +347,13 @@ export function dismissWrite(id: string) {
   jobs = jobs.filter((item) => item.id !== id || active(item.state));
   publish();
 }
+const readable = (body: string) => {
+  try {
+    return !body || !!JSON.parse(body);
+  } catch {
+    return false;
+  }
+};
 /** Reload never silently submits a new financial action. The exact original
  * request is retained for an explicit retry; version checks still apply. */
 export function recoverWrites(
@@ -389,6 +377,7 @@ export function recoverWrites(
         Date.now() - item.createdAt > 86400000 ||
         typeof item.path !== "string" ||
         typeof item.body !== "string" ||
+        !readable(item.body) ||
         !writeDescription(item.path, item.method, item.body) ||
         jobs.some((job) => job.id === item.id)
       )
@@ -433,10 +422,7 @@ if (typeof window !== "undefined")
 
 /** Statement Apply retains page order until completion; other workers release at acceptance. */
 const cancelledApplies = new Set<string>();
-export function markApplyCancellation(source: string, active = true) {
-  if (active) cancelledApplies.add(source);
-  else cancelledApplies.delete(source);
-}
+export const markApplyCancellation = (source: string) => cancelledApplies.add(source);
 type WorkerResult = {
   state?: string;
   save_attempt?: string;

@@ -7,12 +7,7 @@ export function editSaveReason(draft: Draft, items: DirectWrite[] = writeSnapsho
   if (draft.correction_save)
     return "Save is in progress. Check its result before discarding this item.";
   for (const item of items) {
-    let matches = item.path === `entries/${draft.correction?.entry_id}/corrections/${draft.id}`;
-    if (!matches && /^entries\/[^/]+\/corrections\//.test(item.path))
-      try {
-        matches = JSON.parse(item.body).draft_id === draft.id;
-      } catch {}
-    if (!matches) continue;
+    if (item.path !== `entries/${draft.correction?.entry_id}/corrections/${draft.id}`) continue;
     if (["queued", "saving", "waiting"].includes(item.state))
       return "Save is in progress. Wait for its result before discarding this item.";
     if (["failed", "interrupted"].includes(item.state) && item.outcomeUnknown !== false)

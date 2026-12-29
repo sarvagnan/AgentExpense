@@ -1,7 +1,7 @@
 import { AccountDialog } from "./settings-dialog";
 import { isCurrency } from "../scripts/formatting.mjs";
 import { moduleSettings } from "../scripts/ledger-modules.mjs";
-import { money as formatMoney, moneyCode } from "./formatting";
+import { money as formatMoney, moneyCode } from "../scripts/formatting.mjs";
 import { commodityAmount as money } from "../scripts/formatting.mjs";
 import { fromMinor, groupSign, groupView, toMinor, type GroupRow } from "./account-groups";
 import { displayAccountLabel } from "./account-labels";
@@ -24,25 +24,8 @@ import { dashboard as data, subscribeData, type DashboardData } from "./data";
 const getDashboard = () => data;
 const useDashboard = () => useSyncExternalStore(subscribeData, getDashboard, getDashboard);
 
-const dayTimeCache = new Map<string, number>();
-function dayTime(day: string): number {
-  let ms = dayTimeCache.get(day);
-  if (ms === undefined) {
-    if (day.length >= 10 && day.charCodeAt(4) === 45 && day.charCodeAt(7) === 45) {
-      ms = Date.UTC(
-        Number(day.slice(0, 4)),
-        Number(day.slice(5, 7)) - 1,
-        Number(day.slice(8, 10)),
-        12,
-      );
-    } else {
-      ms = new Date(`${day}T12:00:00Z`).getTime();
-    }
-    if (dayTimeCache.size > 4096) dayTimeCache.clear();
-    dayTimeCache.set(day, ms);
-  }
-  return ms;
-}
+const dayTime = (day: string) =>
+  Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10)), 12);
 const descriptionCollator = new Intl.Collator();
 const isValidPeriod = (value: string) => value in PERIODS;
 const isShownTransfers = (value: string) => value === "shown";
@@ -60,6 +43,7 @@ import {
 } from "./account-balances";
 import { TransactionDetails, entryMenu, navigate } from "./dashboard";
 import {
+  plainClick,
   EntryLink,
   Icon,
   PageHeader,
@@ -855,6 +839,10 @@ type Holding = {
   value: number;
   cost: number;
 };
+const sameCostCurrency = (holding: Holding) =>
+  Object.keys(holding.costs).every((code) => code === holding.currency);
+const accountAddress = ({ account, currency }: { account: string; currency: string }) =>
+  currency === data.meta.ledger.defaultCurrency ? account : `${account}|${currency}`;
 
 function buildValueSeries(
   items: Holding[],
@@ -1282,50 +1270,24 @@ function DetailedAccounts() {
     [snapshot, openGroup, start, asOf],
   );
   const { transfers, groupRows } = useMemo(() => {
-    if (!grouped)
-      return {
-        transfers: 0,
-        groupRows: [] as typeof grouped extends null
-          ? never
-          : NonNullable<typeof grouped>["activity"],
-      };
-    let internalCount = 0;
-    for (const row of grouped.activity) if (row.internal) internalCount++;
-    const filtered = showTransfers
-      ? grouped.activity
-      : grouped.activity.filter((row) => !row.internal);
-    return { transfers: internalCount, groupRows: filtered };
+    const groupActivity = grouped?.activity ?? [];
+    const external = groupActivity.filter((row) => !row.internal);
+    return {
+      transfers: groupActivity.length - external.length,
+      groupRows: showTransfers ? groupActivity : external,
+    };
   }, [grouped, showTransfers]);
   const card = selected?.group === "Credit cards";
   // A card's ledger balance is negative while money is owed; show what's owed as a positive amount.
   const shown = (balance: number) => (card ? -balance : balance);
-  const { low, high, flat, coords } = useMemo(() => {
-    if (!selected || holding) return { low: 0, high: 0, flat: true, coords: "" };
+  const balancePoints = useMemo(() => {
+    if (!selected || holding) return [];
     const sign = card ? -1 : 1;
-    const pts: { date: string; balance: number }[] = [{ date: start, balance: sign * opening }];
-    for (const row of visible) pts.push({ date: row.date, balance: sign * row.balance });
-    pts.push({ date: asOf, balance: sign * selected.balance });
-    let min = Infinity;
-    let max = -Infinity;
-    for (const pt of pts) {
-      if (pt.balance < min) min = pt.balance;
-      if (pt.balance > max) max = pt.balance;
-    }
-    const isFlat = max === min;
-    const startTime = dayTime(start);
-    const span = Math.max(1, dayTime(asOf) - startTime);
-    const ySpan = max - min;
-    const out: string[] = [];
-    for (let index = 0; index < pts.length; index++) {
-      const pt = pts[index];
-      const px = 8 + ((dayTime(pt.date) - startTime) / span) * 984;
-      if (index) {
-        const prevBal = pts[index - 1].balance;
-        out.push(`${px},${isFlat ? 82 : 150 - ((prevBal - min) / ySpan) * 136}`);
-      }
-      out.push(`${px},${isFlat ? 82 : 150 - ((pt.balance - min) / ySpan) * 136}`);
-    }
-    return { low: min, high: max, flat: isFlat, coords: out.join(" ") };
+    return [
+      { date: start, total: sign * opening },
+      ...visible.map((row) => ({ date: row.date, total: sign * row.balance })),
+      { date: asOf, total: sign * selected.balance },
+    ];
   }, [selected, holding, card, start, opening, visible, asOf]);
   type ActivityKey = "date" | "description" | "in" | "out" | "balance";
   const [sort, setSort] = useQueryState("sort", "date-desc", isValidActivitySort);
@@ -1393,6 +1355,17 @@ function DetailedAccounts() {
     </th>
   );
   const menu = useContextMenu();
+  const openEntryMenu = (
+    event: Parameters<typeof menu.open>[0],
+    entry: Transaction,
+    anchor: HTMLElement | null,
+  ) =>
+    menu.open(
+      event,
+      entryMenu(entry, () => setSelectedId(entry.id), "journal", entry.date.slice(0, 7)),
+      anchor,
+    );
+
   const datePicker = useRef<HTMLInputElement>(null);
   const selectionHeading = useRef<HTMLHeadingElement>(null);
   const focusDrill = useRef(false);
@@ -1408,10 +1381,7 @@ function DetailedAccounts() {
   const shiftDay = (days: number) => {
     const date = new Date(`${asOf}T12:00:00Z`);
     date.setUTCDate(date.getUTCDate() + days);
-    const next = date.toISOString().slice(0, 10);
-    if (next >= earliest && next <= latest) {
-      changeDate(next);
-    }
+    changeDate(date.toISOString().slice(0, 10));
   };
   const entryRows: { entry: { id: string; description: string } }[] = openGroup ? groupRows : rows;
   const detailEntries = useMemo(
@@ -1428,12 +1398,7 @@ function DetailedAccounts() {
 
   const chooseAccount = useCallback(
     (account: { account: string; currency: string }, mode: "push" | "replace" = "push") => {
-      setAccountParam(
-        account.currency === data.meta.ledger.defaultCurrency
-          ? account.account
-          : `${account.account}|${account.currency}`,
-        mode,
-      );
+      setAccountParam(accountAddress(account), mode);
       setSelectedId("", "replace");
     },
     [setAccountParam, setSelectedId],
@@ -1554,7 +1519,7 @@ function DetailedAccounts() {
       (account: BalanceAccount) => account.balance,
     );
     const gains = sumCurrencies(
-      holdings.filter((item) => Object.keys(item.costs).every((code) => code === item.currency)),
+      holdings.filter((item) => sameCostCurrency(item)),
       (item: Holding) => item.value - item.cost,
     );
     const invTotals = combinedCurrencyMaps(priced ? fVal : fCost, contrib);
@@ -1635,14 +1600,9 @@ function DetailedAccounts() {
     focusDrill.current = true;
     chooseAccount(account);
   };
-  const accountHref = (account: (typeof accounts)[number]) => {
+  const accountHref = (account: { account: string; currency: string }) => {
     const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
-    params.set(
-      "account",
-      account.currency === data.meta.ledger.defaultCurrency
-        ? account.account
-        : `${account.account}|${account.currency}`,
-    );
+    params.set("account", accountAddress(account));
     params.delete("entry");
     return `?${params}`;
   };
@@ -1685,9 +1645,7 @@ function DetailedAccounts() {
     if (!portfolio || !priced || !holdings.length) return [];
     return currencyOrder(holdings.map((item) => item.currency)).map((currency) => {
       const currencyHoldings = holdings.filter((item) => item.currency === currency);
-      const showCost = currencyHoldings.every((item) =>
-        Object.keys(item.costs).every((code) => code === currency),
-      );
+      const showCost = currencyHoldings.every((item) => sameCostCurrency(item));
       return {
         currency,
         items: buildValueSeries(currencyHoldings, start, earliest, asOf),
@@ -1873,9 +1831,7 @@ function DetailedAccounts() {
                   : openGroup
                     ? openGroup
                     : selected
-                      ? selected.currency === data.meta.ledger.defaultCurrency
-                        ? selected.account
-                        : `${selected.account}|${selected.currency}`
+                      ? accountAddress(selected)
                       : ""
               }
               onChange={(event) => {
@@ -1904,14 +1860,7 @@ function DetailedAccounts() {
                   {accounts
                     .filter((account) => account.group === group)
                     .map((account) => (
-                      <option
-                        key={account.key}
-                        value={
-                          account.currency === data.meta.ledger.defaultCurrency
-                            ? account.account
-                            : `${account.account}|${account.currency}`
-                        }
-                      >
+                      <option key={account.key} value={accountAddress(account)}>
                         {short(account.account)}
                         {account.currency !== data.meta.ledger.defaultCurrency &&
                         !isFund(account.currency)
@@ -2004,9 +1953,7 @@ function DetailedAccounts() {
                       <div>
                         <dt>Unrealised gain</dt>
                         <dd>
-                          {holdings.every((item) =>
-                            Object.keys(item.costs).every((code) => code === item.currency),
-                          )
+                          {holdings.every((item) => sameCostCurrency(item))
                             ? moneyTotal(gainTotals)
                             : "Different cost currencies"}
                           <span className="row-sub">{"Per currency"} over cost</span>
@@ -2088,11 +2035,7 @@ function DetailedAccounts() {
                                     event.target instanceof Element &&
                                     event.target.closest("a[href]")
                                   ) &&
-                                  event.button === 0 &&
-                                  !event.metaKey &&
-                                  !event.ctrlKey &&
-                                  !event.altKey &&
-                                  !event.shiftKey &&
+                                  plainClick(event) &&
                                   !hasSelectedText(event)
                                 )
                                   drillInto(account);
@@ -2121,14 +2064,7 @@ function DetailedAccounts() {
                                   onAuxClick={(event) => event.stopPropagation()}
                                   onClick={(event) => {
                                     event.stopPropagation();
-                                    if (
-                                      event.button !== 0 ||
-                                      event.metaKey ||
-                                      event.ctrlKey ||
-                                      event.shiftKey ||
-                                      event.altKey
-                                    )
-                                      return;
+                                    if (!plainClick(event)) return;
                                     event.preventDefault();
                                     if (!hasSelectedText(event)) drillInto(account);
                                   }}
@@ -2164,15 +2100,11 @@ function DetailedAccounts() {
                                 <td className="num" data-label="Gain">
                                   {fund ? (
                                     <>
-                                      {Object.keys(fund.costs).every(
-                                        (code) => code === fund.currency,
-                                      )
+                                      {sameCostCurrency(fund)
                                         ? gain(fund.value - fund.cost, fund.currency)
                                         : "Different cost currency"}
                                       <span className="row-sub">
-                                        {Object.keys(fund.costs).every(
-                                          (code) => code === fund.currency,
-                                        )
+                                        {sameCostCurrency(fund)
                                           ? percent(fund.value - fund.cost, fund.cost)
                                           : ""}
                                       </span>
@@ -2317,25 +2249,12 @@ function DetailedAccounts() {
                                 <th scope="row" data-label="Account">
                                   <a
                                     className="row-open"
-                                    href={accountHref({
-                                      account: row.account,
-                                      currency: row.currency,
-                                    } as (typeof accounts)[number])}
+                                    href={accountHref(row)}
                                     onClick={(event) => {
-                                      if (
-                                        event.button !== 0 ||
-                                        event.metaKey ||
-                                        event.ctrlKey ||
-                                        event.shiftKey ||
-                                        event.altKey
-                                      )
-                                        return;
+                                      if (!plainClick(event)) return;
                                       event.preventDefault();
                                       focusDrill.current = true;
-                                      chooseAccount({
-                                        account: row.account,
-                                        currency: row.currency,
-                                      });
+                                      chooseAccount(row);
                                     }}
                                   >
                                     <span className="row-title">{short(row.account)}</span>
@@ -2423,16 +2342,7 @@ function DetailedAccounts() {
                                       entryNav.focusRow(row.entry.id);
                                     }}
                                     onContextMenu={(event) =>
-                                      menu.open(
-                                        event,
-                                        entryMenu(
-                                          row.entry as Transaction,
-                                          () => setSelectedId(row.entry.id),
-                                          "journal",
-                                          row.entry.date.slice(0, 7),
-                                        ),
-                                        event.currentTarget,
-                                      )
+                                      openEntryMenu(event, row.entry, event.currentTarget)
                                     }
                                   >
                                     <td className="date">
@@ -2458,14 +2368,9 @@ function DetailedAccounts() {
                                         }}
                                         onKeyDown={(event) => {
                                           if (menu.keyOpens(event))
-                                            menu.open(
+                                            openEntryMenu(
                                               event,
-                                              entryMenu(
-                                                row.entry as Transaction,
-                                                () => setSelectedId(row.entry.id),
-                                                "journal",
-                                                row.entry.date.slice(0, 7),
-                                              ),
+                                              row.entry,
                                               event.currentTarget.closest("tr"),
                                             );
                                         }}
@@ -2574,11 +2479,11 @@ function DetailedAccounts() {
                         <div>
                           <dt>Unrealised gain</dt>
                           <dd>
-                            {Object.keys(holding.costs).every((code) => code === holding.currency)
+                            {sameCostCurrency(holding)
                               ? gain(holding.value - holding.cost, holding.currency)
                               : "Different cost currency"}
                             <span className="row-sub">
-                              {Object.keys(holding.costs).every((code) => code === holding.currency)
+                              {sameCostCurrency(holding)
                                 ? percent(holding.value - holding.cost, holding.cost)
                                 : ""}{" "}
                               over cost
@@ -2604,15 +2509,13 @@ function DetailedAccounts() {
                         <ValueChart
                           key={`${accountParam}-${start}-${asOf}-${holdingSeries.length}`}
                           points={holdingSeries}
-                          showCost={Object.keys(holding.costs).every(
-                            (code) => code === holding.currency,
-                          )}
+                          showCost={sameCostCurrency(holding)}
                           currency={holding.currency}
                           label={describe(
                             short(selected.account),
                             holdingSeries,
                             holding.currency,
-                            Object.keys(holding.costs).every((code) => code === holding.currency),
+                            sameCostCurrency(holding),
                           )}
                           caption="Units held at the latest available NAV on each date"
                         />
@@ -2633,41 +2536,18 @@ function DetailedAccounts() {
                         </h3>
                         {periodSelect}
                       </div>
-                      <div className={`account-chart-plot${flat ? " account-chart-flat" : ""}`}>
-                        <div className="account-chart-scale">
-                          <span>{money(high, selected.currency)}</span>
-                          {!flat && <span>{money(low, selected.currency)}</span>}
-                        </div>
-                        <svg
-                          viewBox="0 0 1000 160"
-                          preserveAspectRatio="none"
-                          role="img"
-                          aria-label={`${short(selected.account)} from ${dayLabel(start)} to ${dayLabel(asOf)}: opening ${money(opening, selected.currency)}, closing ${money(selected.balance, selected.currency)}${card ? "; a card balance is negative while money is owed" : ""}.`}
-                        >
-                          <path
-                            d={flat ? "M0 82H1000" : "M0 14H1000 M0 82H1000 M0 150H1000"}
-                            className="chart-grid"
-                            vectorEffect="non-scaling-stroke"
-                          />
-                          <polyline
-                            points={coords}
-                            fill="none"
-                            style={{ stroke: "var(--series-focus)" }}
-                            strokeWidth="2"
-                            vectorEffect="non-scaling-stroke"
-                          />
-                        </svg>
-                      </div>
-                      {flat && <p className="chart-flat-note">No change in this period</p>}
-                      <div className="account-chart-dates">
-                        <span>{dayLabel(start)}</span>
-                        <span>
-                          {card
+                      <StepChart
+                        points={balancePoints}
+                        currency={selected.currency}
+                        start={start}
+                        end={asOf}
+                        label={`${short(selected.account)} from ${dayLabel(start)} to ${dayLabel(asOf)}: opening ${money(opening, selected.currency)}, closing ${money(selected.balance, selected.currency)}${card ? "; a card balance is negative while money is owed" : ""}.`}
+                        caption={
+                          card
                             ? "Amount owed: charges raise it, payments lower it"
-                            : "Running ledger balance"}
-                        </span>
-                        <span>{dayLabel(asOf)}</span>
-                      </div>
+                            : "Running ledger balance"
+                        }
+                      />
                     </div>
                   )}
                 </section>
@@ -2682,32 +2562,18 @@ function DetailedAccounts() {
                         className={`data-table activity-table${holding ? " fund-activity-table" : ""}`}
                         role="table"
                       >
-                        {holding ? (
-                          <colgroup>
-                            <col
-                              style={{
-                                width: showActivityYear ? Math.max(108, widths.date) : widths.date,
-                              }}
-                            />
-                            <col />
-                            <col style={{ width: widths.in }} />
-                            <col style={{ width: widths.price }} />
-                            <col style={{ width: widths.out }} />
-                            <col style={{ width: widths.balance }} />
-                          </colgroup>
-                        ) : (
-                          <colgroup>
-                            <col
-                              style={{
-                                width: showActivityYear ? Math.max(108, widths.date) : widths.date,
-                              }}
-                            />
-                            <col />
-                            <col style={{ width: widths.in }} />
-                            <col style={{ width: widths.out }} />
-                            <col style={{ width: widths.balance }} />
-                          </colgroup>
-                        )}
+                        <colgroup>
+                          <col
+                            style={{
+                              width: showActivityYear ? Math.max(108, widths.date) : widths.date,
+                            }}
+                          />
+                          <col />
+                          <col style={{ width: widths.in }} />
+                          {holding && <col style={{ width: widths.price }} />}
+                          <col style={{ width: widths.out }} />
+                          <col style={{ width: widths.balance }} />
+                        </colgroup>
                         <thead>
                           <tr>
                             {heading("date", "Date")}
@@ -2750,16 +2616,7 @@ function DetailedAccounts() {
                                   entryNav.focusRow(row.entry.id);
                                 }}
                                 onContextMenu={(event) =>
-                                  menu.open(
-                                    event,
-                                    entryMenu(
-                                      row.entry as Transaction,
-                                      () => setSelectedId(row.entry.id),
-                                      "journal",
-                                      row.entry.date.slice(0, 7),
-                                    ),
-                                    event.currentTarget,
-                                  )
+                                  openEntryMenu(event, row.entry, event.currentTarget)
                                 }
                               >
                                 <td className="date">
@@ -2781,14 +2638,9 @@ function DetailedAccounts() {
                                     }}
                                     onKeyDown={(event) => {
                                       if (menu.keyOpens(event))
-                                        menu.open(
+                                        openEntryMenu(
                                           event,
-                                          entryMenu(
-                                            row.entry as Transaction,
-                                            () => setSelectedId(row.entry.id),
-                                            "journal",
-                                            row.entry.date.slice(0, 7),
-                                          ),
+                                          row.entry,
                                           event.currentTarget.closest("tr"),
                                         );
                                     }}

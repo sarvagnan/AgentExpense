@@ -9,10 +9,11 @@ test("month options start at the newest while arrows move to adjacent months", (
   } = hookHarness("../app/ui.tsx", {
     "react/jsx-runtime": jsx,
     "react-dom": {},
-    "./date-time": {},
+    "./date-time": { formatCalendarDate: (value) => value },
     "./account-metadata": {},
     "../scripts/account-metadata.mjs": {},
-    "./formatting": {},
+    "../scripts/formatting.mjs": {},
+    "../scripts/currency.mjs": {},
   });
   const months = ["2026-09", "2026-10", "2026-11"];
   const chosen = [];
@@ -20,7 +21,6 @@ test("month options start at the newest while arrows move to adjacent months", (
     MonthStepper({
       months,
       value,
-      format: (month) => month,
       onChange: (month) => chosen.push(month),
     }).props.children;
   const [previous, label, next] = render("2026-10");

@@ -962,9 +962,6 @@ export default function StatementDetail({
       setBusy(false, target);
     }
   }
-  async function discard(s: StatementSession) {
-    await apiS.discard(s.id);
-  }
   const items = selected?.plan?.items || [],
     needs = items.filter((i) => i.needs_user),
     auto = items.filter((i) => !i.needs_user),
@@ -1019,6 +1016,18 @@ export default function StatementDetail({
   );
   // While the second ledger check (hledger) has an open problem with this account, Apply (which also confirms a balance) waits.
   const waitReason = ledgerCheckBlock(live?.ledgerCheck, selected?.statement?.account);
+  const mappingChoice = selected?.learning && (
+    <MappingChoice
+      key={selected.id}
+      session={selected}
+      busy={busy}
+      onSaved={saved}
+      onBusy={setBusy}
+      onError={(message) => {
+        if (active.current && selectedId.current === selected.id) setError(message);
+      }}
+    />
+  );
   const reviewButton = (
     <button
       className="button primary"
@@ -1042,7 +1051,6 @@ export default function StatementDetail({
   return (
     <section className="statements-page" aria-label="Statement details">
       <div className="action-error-slot">
-        {" "}
         {error && (
           <p className="live-error" role="alert">
             {error}{" "}
@@ -1097,9 +1105,8 @@ export default function StatementDetail({
             <ActionFeedback
               scope={["statement", "retention"]}
               match={(item) =>
-                !!selected &&
-                (item.path === `statements/${selected.id}/apply` ||
-                  item.path === `statements/${selected.id}`)
+                item.path === `statements/${selected.id}/apply` ||
+                item.path === `statements/${selected.id}`
               }
             />
             <div className="statement-actions">
@@ -1107,7 +1114,7 @@ export default function StatementDetail({
                 <button
                   className="button destructive"
                   disabled={busy}
-                  onClick={() => void act(() => discard(selected))}
+                  onClick={() => void act(() => apiS.discard(selected.id))}
                 >
                   {selected.state === "reading" ? "Cancel reading" : "Discard"}
                 </button>
@@ -1306,18 +1313,7 @@ export default function StatementDetail({
               <strong>
                 <Icon name="check" /> Read by the agent · source values and totals checked
               </strong>
-              {selected.learning && selected.state === "found" && (
-                <MappingChoice
-                  key={selected.id}
-                  session={selected}
-                  busy={busy}
-                  onSaved={saved}
-                  onBusy={setBusy}
-                  onError={(message) => {
-                    if (active.current && selectedId.current === selected.id) setError(message);
-                  }}
-                />
-              )}
+              {selected.state === "found" && mappingChoice}
             </div>
           )}
           {selected.state === "found" && (
@@ -1380,18 +1376,7 @@ export default function StatementDetail({
                   )}
                 </strong>
                 <p>All declared checks hold. {settledSentence(auto.length, needs.length)}</p>
-                {selected.agent_verified && selected.learning && selected.state === "review" && (
-                  <MappingChoice
-                    key={selected.id}
-                    session={selected}
-                    busy={busy}
-                    onSaved={saved}
-                    onBusy={setBusy}
-                    onError={(message) => {
-                      if (active.current && selectedId.current === selected.id) setError(message);
-                    }}
-                  />
-                )}
+                {selected.agent_verified && selected.state === "review" && mappingChoice}
               </div>
               <div className="statement-checklist">
                 <section className="panel">
@@ -1668,7 +1653,7 @@ export default function StatementDetail({
             </p>
             <ActionFeedback
               scope="statement"
-              path={selected ? `statements/${selected.id}/apply` : null}
+              path={`statements/${selected.id}/apply`}
               onRetry={(item) =>
                 void act(async () => {
                   const result = await retryWrite(item.id);

@@ -1,20 +1,12 @@
 import { ActionFeedback } from "./pending-actions";
 import { useState } from "react";
 import { cadenceLabel } from "../../scripts/recurring-ui.mjs";
-import { dayLabel } from "../ui";
+import { ErrorText, dayLabel } from "../ui";
 import { RuleEditor } from "../rule-editor";
 import { type Draft } from "./api";
 import { type Rule, useRuleOperation, useRules } from "./rules-api";
 /** Uses the completed draft receipt, independently of Add's layout. */
-export function RuleSaved({
-  draft,
-  online,
-  compact = false,
-}: {
-  draft: Draft;
-  online: boolean | null;
-  compact?: boolean;
-}) {
+export function RuleSaved({ draft, online }: { draft: Draft; online: boolean | null }) {
   const { data, ready, refresh } = useRules(draft.result?.audit_id ? online : null),
     [editing, setEditing] = useState<Rule | null>(null),
     [keptPaused, setKeptPaused] = useState<string[]>([]),
@@ -39,16 +31,11 @@ export function RuleSaved({
       const rule = data.rules.find((rule) => rule.id === item.id && rule.lifecycle === "paused");
       return rule && !keptPaused.includes(rule.id) ? [rule] : [];
     }) || [];
-  if (compact && !r.usual_payment && !r.made_rules?.length && !r.resume_rules?.length && !r.rule)
-    return null;
+  if (!r.usual_payment && !r.made_rules?.length && !r.resume_rules?.length && !r.rule) return null;
   return (
-    <article
-      className={`rule-saved ${compact ? "rule-saved-inline" : "panel"}`}
-      aria-label="Added payment"
-    >
+    <article className="rule-saved rule-saved-inline" aria-label="Added payment">
       <header>
-        {!compact && <h2>Added · {r.description}</h2>}
-        {compact && <strong>Usual payment saved</strong>}
+        <strong>Usual payment saved</strong>
       </header>
       {r.next_due && <p>Next due {dayLabel((dueRule && dueRule.date) || r.next_due)}</p>}
       {r.usual_payment?.estimated && (
@@ -115,27 +102,11 @@ export function RuleSaved({
       {online === true && [...made, ...resumes].some((rule) => !rule.version) && (
         <p className="live-hint">Waiting for the current rule.</p>
       )}
-      {!compact && draft.receipt_reading && (
-        <p className="live-hint">
-          {draft.receipt_reading.state === "question"
-            ? "The receipt has details to check."
-            : "The payment is saved. Receipt reading continues."}{" "}
-          <a href={`${import.meta.env.BASE_URL}add/?draft=${draft.id}`}>Open receipt details</a>
-        </p>
-      )}
-      {compact && (
-        <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>
-          {more ? "Less" : "More"}
-        </button>
-      )}
-      {(!compact || more) && (
-        <p className="live-hint">The weekly review will look at this payment.</p>
-      )}
-      {op.error && (
-        <p className="live-error" role="alert">
-          {op.error}
-        </p>
-      )}
+      <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>
+        {more ? "Less" : "More"}
+      </button>
+      {more && <p className="live-hint">The weekly review will look at this payment.</p>}
+      <ErrorText className="live-error">{op.error}</ErrorText>
       {(!!r.made_rules?.length || !!r.resume_rules?.length) && (
         <ActionFeedback
           scope="rules"

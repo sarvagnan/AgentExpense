@@ -233,29 +233,15 @@ export function errorMessage(status: number, body: unknown) {
     typeof body === "object" && body !== null && "detail" in body
       ? (body as { detail: unknown }).detail
       : null;
-  if (
-    typeof detail === "object" &&
-    detail !== null &&
-    "kind" in detail &&
-    detail.kind === "confirmed_balance"
-  )
-    return "Not saved: a confirmed balance would change.";
-  if (
-    typeof detail === "object" &&
-    detail !== null &&
-    "kind" in detail &&
-    detail.kind === "amount_check"
-  )
+  const { kind, message } = Object(detail) as { kind?: unknown; message?: unknown };
+  if (kind === "confirmed_balance") return "Not saved: a confirmed balance would change.";
+  if (kind === "amount_check")
     return "The recent payment range changed. Check the amount and explicitly add it anyway.";
   if (
-    typeof detail === "object" &&
-    detail !== null &&
-    "kind" in detail &&
-    (detail.kind === "receipt_edit_required" || detail.kind === "receipt_passwords_needed") &&
-    "message" in detail &&
-    typeof detail.message === "string"
+    (kind === "receipt_edit_required" || kind === "receipt_passwords_needed") &&
+    typeof message === "string"
   )
-    return detail.message;
+    return message;
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) return "Please check the entered values and try again.";
   return `The server could not complete this action (HTTP ${status}). Try again.`;
@@ -363,16 +349,10 @@ export async function request<T>(
 ): Promise<T> {
   if (departing) throw new DOMException("Request cancelled", "AbortError");
   const method = (options.method || "GET").toUpperCase();
-  if (options.conditional && method === "GET") {
-    const init: RequestOptions = { ...options };
-    delete init.conditional;
-    delete init.writeOwner;
-    delete init.writeHref;
-    delete init.clearRetained;
-    return readConditional<T>(path, init, timeout);
-  }
+  if (options.conditional && method === "GET")
+    return readConditional<T>(path, options.signal ?? undefined, timeout);
   return enqueueWrite(path, options, (retry = false, accepted, waiting, id) => {
-    if (id && /^(drafts|statements)\/[^/]+(\/restore)?$/.test(path)) {
+    if (id && /^(drafts|statements)\/[^/]+$/.test(path)) {
       const headers = new Headers(options.headers);
       headers.set("X-Retention-Operation", id.replaceAll("-", ""));
       options = { ...options, headers };
@@ -545,16 +525,13 @@ function completeWrite(path: string, options: RequestInit, result: unknown) {
   if (value?.refused) return;
   const method = (options.method || "GET").toUpperCase();
   if (["GET", "HEAD"].includes(method)) return;
-  const queue = path.match(/^(drafts|statements)\/([^/]+)(\/restore)?$/);
+  const queue = path.match(/^(drafts|statements)\/([^/]+)$/);
   if (queue && method === "DELETE") {
     if (value?.trashed === false) {
       forgetRemoved(queue[2]);
     } else {
       rememberRemoved({ id: queue[2] });
     }
-  }
-  if (queue && queue[3] && method === "POST") {
-    forgetRemoved(queue[2]);
   }
   if (path.startsWith("retention/operations/")) {
     const body = JSON.parse(String(options.body || "{}")) as {
@@ -570,10 +547,7 @@ function completeWrite(path: string, options: RequestInit, result: unknown) {
         new CustomEvent("trash-items-removed", { detail: body.items || [body.item_id] }),
       );
   }
-  if (
-    (queue && (method === "DELETE" || (method === "POST" && queue[3]))) ||
-    path.startsWith("retention/operations/")
-  )
+  if ((queue && method === "DELETE") || path.startsWith("retention/operations/"))
     window.dispatchEvent(new Event("drafts-changed"));
 }
 async function readJson<T>(response: Response): Promise<T> {
@@ -587,23 +561,9 @@ async function readJson<T>(response: Response): Promise<T> {
 export type SnapshotRead<T> = { etag: string | null; value: T; fresh?: false };
 const conditionalCache = new Map<string, SnapshotRead<unknown>>();
 const conditionalOrder = new Map<string, { issued: number; shown: number }>();
-function withIfNoneMatch(
-  headers: HeadersInit | undefined,
-  etag: string | null | undefined,
-): HeadersInit | undefined {
-  if (!etag) return headers;
-  if (!headers) return { "If-None-Match": etag };
-  if (typeof Headers !== "undefined" && headers instanceof Headers) {
-    const next = new Headers(headers);
-    if (!next.has("If-None-Match")) next.set("If-None-Match", etag);
-    return next;
-  }
-  if (Array.isArray(headers)) return [...headers, ["If-None-Match", etag]];
-  return { "If-None-Match": etag, ...headers };
-}
 async function readConditional<T>(
   path: string,
-  options: RequestInit,
+  signal: AbortSignal | undefined,
   timeout: number,
   shouldCache: (value: T) => boolean = () => true,
 ): Promise<T> {
@@ -615,21 +575,8 @@ async function readConditional<T>(
   }
   const ticket = ++order.issued;
   const previous = conditionalCache.get(path) as SnapshotRead<T> | undefined;
-  const next = await transport<SnapshotRead<T>>(
-    path,
-    { ...options, headers: withIfNoneMatch(options.headers, previous?.etag) },
-    timeout,
-    async (response) => {
-      if (response.status === 304 && previous) return previous;
-      const value = await readJson<T & { fresh?: boolean }>(response);
-      return {
-        etag: response.headers.get("etag"),
-        value,
-        ...(value?.fresh === false ? { fresh: false } : {}),
-      };
-    },
-  );
-  if (!options.signal?.aborted && ticket >= order.shown && next.fresh !== false) {
+  const next = await readSnapshot(path, previous, signal, timeout);
+  if (!signal?.aborted && ticket >= order.shown && next.fresh !== false) {
     if (shouldCache(next.value) && next.etag) conditionalCache.set(path, next);
     else conditionalCache.delete(path);
     order.shown = ticket;
@@ -691,8 +638,7 @@ async function transport<T>(
   if (
     item &&
     (isRemoved(item) || isRemovalPending(item)) &&
-    !["GET", "HEAD", "DELETE"].includes(method) &&
-    !path.endsWith("/restore")
+    !["GET", "HEAD", "DELETE"].includes(method)
   )
     throw new DOMException("Item moved to Trash", "AbortError");
   const read = ["GET", "HEAD"].includes((options.method || "GET").toUpperCase());
@@ -755,14 +701,15 @@ async function transport<T>(
 /** A removal is visibly pending until its own committed response. List reads
  * may finish in any order; keep the last visible item in that slot meanwhile. */
 const visibleItems = new Map<string, { id: string; trashed_at?: string | null }>();
-export const isRemovalPending = (id: string) =>
-  writeSnapshot().some(
+const pendingRemovals = () =>
+  writeSnapshot().filter(
     (item) =>
       item.method === "DELETE" &&
       /^(drafts|statements)\/[^/]+$/.test(item.path) &&
-      item.path.split("/")[1] === id &&
       ["queued", "saving", "waiting"].includes(item.state),
   );
+export const isRemovalPending = (id: string) =>
+  pendingRemovals().some((item) => item.path.split("/")[1] === id);
 export const pendingRemovalItem = <T>(id: string) =>
   isRemovalPending(id) ? (visibleItems.get(id) as T | undefined) : undefined;
 export function keepPendingItems<T extends { id: string; trashed_at?: string | null }>(
@@ -770,14 +717,8 @@ export function keepPendingItems<T extends { id: string; trashed_at?: string | n
   items: T[],
   previous?: T[],
 ): T[] {
-  const pending = writeSnapshot()
-    .filter(
-      (item) =>
-        item.method === "DELETE" &&
-        item.path.startsWith(kind + "/") &&
-        item.path.split("/").length === 2 &&
-        ["queued", "saving", "waiting"].includes(item.state),
-    )
+  const pending = pendingRemovals()
+    .filter((item) => item.path.startsWith(kind + "/"))
     .map((item) => item.path.split("/")[1]);
   // Queue summaries are scoped to the rows still visible in the caller. Never
   // put them in the shared detail cache or retain them after they leave Queue.
@@ -816,7 +757,7 @@ export function rememberRemoved<T extends RemovedItem>(item: T) {
     revision: ++removalRevision,
   });
 }
-const json = (method: string, body?: unknown): RequestInit => ({
+export const json = (method: string, body?: unknown): RequestInit => ({
   method,
   ...(body === undefined
     ? {}
@@ -852,7 +793,7 @@ export const api = {
   health: (signal?: AbortSignal) =>
     readConditional<{ ok: boolean; data?: import("../data").DataStatus }>(
       "health",
-      { signal, keepalive: true },
+      signal,
       5000,
       (value) => value.ok === true,
     ),

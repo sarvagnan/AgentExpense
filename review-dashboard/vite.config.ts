@@ -29,7 +29,7 @@ const TYPES: Record<string, string> = {
 };
 
 /**
- * Serves ledger evidence during development at the same paths the build links in dist/:
+ * Serves ledger evidence during development at the same paths as the Python server:
  * /bills/… from ledger/Bills, and /statements/<workbook> for the bank workbooks at the ledger root.
  * Paths are resolved and checked so nothing outside those places can be read.
  */

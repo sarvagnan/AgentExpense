@@ -49,6 +49,11 @@ const hooks = {
     if (!slots[i] || changed(slots[i].deps, deps)) slots[i] = { value: fn, deps };
     return slots[i].value;
   },
+  useMemo(factory, deps) {
+    const i = index++;
+    if (!slots[i] || changed(slots[i].deps, deps)) slots[i] = { value: factory(), deps };
+    return slots[i].value;
+  },
   useEffect(fn, deps) {
     const i = index++;
     if (!slots[i] || changed(slots[i].deps, deps)) {
