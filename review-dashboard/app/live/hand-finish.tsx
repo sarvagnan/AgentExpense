@@ -1,3 +1,4 @@
+import { useWriteCompletion } from "./write-completion";
 import { discardEdit, editRecoveryNames } from "./edit-recovery";
 import { subscribeWrites, writeSnapshot, dismissWrite, retryWrite } from "./direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-state";
@@ -600,19 +601,16 @@ export default function HandFinish({
       if (active.current) setBusy(false);
     }
   }
-  useEffect(() => {
-    const complete = (event: Event) => {
-      const detail = (event as CustomEvent<{ path: string; result: CorrectionResult }>).detail;
-      if (detail?.path !== writePath || saved.current) return;
+  useWriteCompletion<CorrectionResult>(
+    (write) => write.path === writePath && !saved.current,
+    ({ result }) => {
       saved.current = true;
       uncertainCorrection.current = null;
       clearClaim();
       setError("");
-      if (correction) onCorrected?.(detail.result);
-    };
-    window.addEventListener("direct-write-saved", complete);
-    return () => window.removeEventListener("direct-write-saved", complete);
-  }, [writePath, correction, clearClaim, onCorrected]);
+      if (correction) onCorrected?.(result);
+    },
+  );
   async function back() {
     clearRetained(editRecoveryNames(draft.id));
     if (submitting.current || pendingSave() || saved.current) {

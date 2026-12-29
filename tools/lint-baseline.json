@@ -507,7 +507,6 @@
     "review-dashboard/server/retention_service.py:missing-union-attribute:c3cb15ff69992fcf91989de0": 1,
     "review-dashboard/server/retention_service.py:missing-union-attribute:f054bf3c5253603f00cbc5ac": 1,
     "review-dashboard/server/review.py:not-iterable:dfedb16a122b6f03f5cd981e": 1,
-    "review-dashboard/server/review.py:not-subscriptable:49c9740cbf540803d5eec3f6": 1,
     "review-dashboard/server/review_lookup.py:invalid-argument-type:01141b26b31c62aab56307ec": 1,
     "review-dashboard/server/review_lookup.py:invalid-argument-type:e5510cf8d18bc054d63bfe1c": 1,
     "review-dashboard/server/save_timing.py:invalid-argument-type:bc6ab95393a765200d828c3f": 1,

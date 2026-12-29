@@ -6,7 +6,6 @@ from decimal import Decimal, ROUND_HALF_UP
 from proposal_consent import proposal_hash as digest
 import json
 import re
-from typing import Any
 
 from transactions import BalanceRefusal, Transaction
 from currency_settings import SettingsRecords
@@ -521,6 +520,24 @@ def addition_effects(
     )
 
 
+def wire_posting(posting, rounded=None):
+    cost = posting["cost"]
+    if cost:
+        value = abs(
+            Decimal(cost["amount"])
+            * (Decimal(posting["amount"]) if cost["per"] == "unit" else 1)
+        )
+        if rounded is not None:
+            value = rounded(value, cost["commodity"])
+        cost = dict(amount=format(value, "f"), commodity=cost["commodity"])
+    return dict(
+        account=posting["account"],
+        amount=posting["amount"],
+        commodity=posting["commodity"],
+        cost=cost,
+    )
+
+
 def wire_proposal(rule, day, filenames, root, body, *, accounts):
     """Full balanced rule postings -> the existing agent-neutral checked wire shape."""
     postings = deepcopy(rule["postings"])
@@ -546,7 +563,7 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts):
                 "Choose an account in the planned payment currency, or edit the rule conversion"
             )
         postings[payer_index]["account"] = selected
-    minor = None
+    rounded = None
     if body.get("amount") is not None:
         value = body["amount"]
         if (
@@ -618,26 +635,8 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts):
         notes.append(
             "Currency estimate: planned conversion; statement reconciliation will correct it."
         )
-    wire: list[dict[str, Any]] = []
-    for p in postings:
-        cost = p["cost"]
-        if cost:
-            value = abs(
-                Decimal(cost["amount"])
-                * (Decimal(p["amount"]) if cost["per"] == "unit" else 1)
-            )
-            if minor is not None:
-                value = rounded(value, cost["commodity"])
-            cost = dict(amount=format(value, "f"), commodity=cost["commodity"])
-        wire.append(
-            dict(
-                account=p["account"],
-                amount=p["amount"],
-                commodity=p["commodity"],
-                cost=cost,
-            )
-        )
-    if minor is not None:
+    wire = [wire_posting(p, rounded) for p in postings]
+    if rounded is not None:
         # Use the largest original share in each settlement currency, with ties
         # going to the earliest posting. Preserve signs even on tiny payments.
         weights = [

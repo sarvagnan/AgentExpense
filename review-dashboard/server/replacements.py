@@ -1,5 +1,6 @@
 """Checked entry replacements shared by corrections and duplicate merges."""
 
+from bisect import bisect_right
 from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
@@ -111,13 +112,12 @@ def replace_entry(
     path = root / "data/expenses" / f"{after['date'][:4]}.json"
     rows = documents[path] = list(documents.get(path, []))
     # Preserve same-day order for statement assertions.
-    index = next(
-        (i for i, e in enumerate(rows) if e["date"] > after["date"]), len(rows)
-    )
     if before["date"] == after["date"]:
         index = sum(
             e["id"] not in {before["id"], (remove or {}).get("id")} for e in old_prefix
         )
+    else:
+        index = bisect_right(rows, after["date"], key=lambda e: e["date"])
     rows.insert(index, after)
     enforce_order(before, after, documents, root, locks)
     return after

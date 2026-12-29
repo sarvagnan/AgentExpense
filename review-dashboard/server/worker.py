@@ -32,7 +32,8 @@ from ledger_lock import (
     remaining_wait,
     request_deadline,
 )
-from ledger_writer import LedgerWriter, StoreBusy
+from format3_server import writer
+from ledger_writer import StoreBusy
 from proposal_consent import proposal_hash
 import route_timing
 import save_timing
@@ -894,19 +895,12 @@ class Worker:
         if statements := getattr(self, "statements", None):
             self.flush_store_audits(statements, statements.worker_sessions())
 
-    def writer(self):
-        from format3_server import after_commit
-
-        return LedgerWriter(
-            self.settings.ledger, post_commit=(after_commit(self.settings),)
-        )
-
     def flush_store_audits(self, store, items):
         for draft in items:
             if not draft.get("audit_pending"):
                 continue
             try:
-                with self.writer().session() as held:
+                with writer(self.settings).session() as held:
                     while True:
                         with store.mutex:
                             current = store.get(draft["id"], include_discarded=True)
@@ -952,8 +946,8 @@ class Worker:
 
             return propose(self, draft)
         transaction = Transaction(self.settings, self.drafts, draft)
-        writer = self.writer()
-        with writer.session() as session:
+        ledger_writer = writer(self.settings)
+        with ledger_writer.session() as session:
             recovered = session.saved(draft["id"], draft["id"])
             if recovered:
                 recovered = session.committed(recovered)
@@ -1166,7 +1160,7 @@ class Worker:
                 )
                 return
             try:
-                with writer.session() as held:
+                with ledger_writer.session() as held:
                     prepared = transaction.prepared_add(
                         answer,
                         person=not from_agent,

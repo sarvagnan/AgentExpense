@@ -15,7 +15,8 @@ from drafts import Drafts
 from format3_store import pinned_export, revision
 from outcomes import draft_event
 from review import apply, digest, import_preview, link_pair, snapshot
-from review_decisions import keep, review_writer
+from format3_server import writer
+from review_decisions import keep
 from review_followup import owner_message, pending, reply_id, turn
 from store import dump, entries, read_json
 from weekly_review_service import WeeklyReview
@@ -1005,7 +1006,7 @@ class ReviewWrite(WriteCase):
                 prior_turns=[],
             )
         ]
-        with review_writer(settings).session() as session:
+        with writer(settings).session() as session:
             return audit.review(
                 session,
                 verdicts,

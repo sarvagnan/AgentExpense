@@ -14,6 +14,7 @@ import secrets
 from urllib.parse import quote, urlencode
 
 from corrections import wire_entry
+from format3_server import writer
 from jsonschema import Draft202012Validator
 from ledger_writer import revision as committed_revision
 from replacements import entry_hash, safe_evidence
@@ -1563,8 +1564,7 @@ def keep(
                 raise ValueError(STALE)
         return note
 
-    writer = review_writer(settings)
-    with writer.session() as session:
+    with writer(settings).session() as session:
         rows = session.audit_lines()
         # Only a confirmation note reads the ledger's documents.
         note = checked_note(
@@ -1607,7 +1607,7 @@ def attribute(settings, commit, actor):
     from review_write import save_format3
 
     key = digest(["attribute", commit])[:32]
-    with review_writer(settings).session() as session:
+    with writer(settings).session() as session:
         for row in session.store.receipts(key):
             if row["request_hash"] == key:
                 done = dict(audit_id=row["audit"]["id"], actor=row["audit"]["actor"])
@@ -1642,10 +1642,3 @@ def attribute(settings, commit, actor):
             actor=actor,
         )
         return dict(audit_id=result["audit_ids"][0], actor=actor)
-
-
-def review_writer(settings):
-    from format3_server import after_commit
-    from ledger_writer import LedgerWriter
-
-    return LedgerWriter(settings.ledger, post_commit=(after_commit(settings),))

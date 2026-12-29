@@ -16,7 +16,7 @@ from replacements import (
     correction_rules,
 )
 from confirmed_balances import correction_locks
-from rules_service import policy, digest, rule_changes
+from rules_service import policy, digest, rule_changes, wire_posting
 from ledger_writer import LedgerWriter
 from store import entries, is_expense_year
 from audit import event
@@ -61,7 +61,6 @@ def correction_message(before, after, operation):
 def wire_entry(settings, entry):
     """The hand form (Edit entry) for a stored entry: the form model's fields, every extension included."""
     from answers import form_extensions
-    from decimal import Decimal
 
     a = {
         key: deepcopy(entry[key])
@@ -78,28 +77,7 @@ def wire_entry(settings, entry):
     if extensions is not None:
         a["extensions"] = extensions
     a["notes"] = deepcopy(entry["notes"])
-    a["postings"] = []
-    for p in entry["postings"]:
-        cost = p["cost"]
-        if cost:
-            cost = dict(
-                amount=format(
-                    abs(
-                        Decimal(cost["amount"])
-                        * (Decimal(p["amount"]) if cost["per"] == "unit" else 1)
-                    ),
-                    "f",
-                ),
-                commodity=cost["commodity"],
-            )
-        a["postings"].append(
-            dict(
-                account=p["account"],
-                amount=p["amount"],
-                commodity=p["commodity"],
-                cost=cost,
-            )
-        )
+    a["postings"] = [wire_posting(p) for p in entry["postings"]]
     return {
         "status": "ready",
         "question": None,

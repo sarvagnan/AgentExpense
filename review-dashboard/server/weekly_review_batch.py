@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import best_match
 
 import audit
+from format3_server import writer
 from format3_store import atomic_write
 from format3_review import unattributed
 from ledger_writer import revision as committed_revision
@@ -49,7 +50,6 @@ from review_decisions import (
     check_suggestion,
     entry_issues,
     issue_target,
-    review_writer,
     rule_form_schema,
     suggestions_current,
     open_issues,
@@ -1557,7 +1557,7 @@ def run_batch(
                 if one_turn:
                     return dict(status="prepared")
         try:
-            with review_writer(settings).session(blocking=False) as fd:
+            with writer(settings).session(blocking=False) as fd:
                 current = fd.revision
                 if current != revision:
                     with TemporaryDirectory(dir=work) as latest:

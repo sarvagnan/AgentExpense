@@ -367,10 +367,10 @@ class WeeklyReview:
         )
 
         # Replayed by (run, finish): a crash before state.json finds the receipt or the marker.
-        from review_decisions import review_writer
+        from format3_server import writer
 
         key = digest([run["run_id"], "finish"])[:32]
-        with review_writer(self.settings).session(blocking=False) as session:
+        with writer(self.settings).session(blocking=False) as session:
             if session.revision != revision and not session.prior(key, key):
                 self.waiting = WAITING
                 return False

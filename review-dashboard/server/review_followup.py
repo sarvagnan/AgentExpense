@@ -12,6 +12,7 @@ import time
 import agent_timeouts
 import audit
 from adapters.base import AdapterError, review_json
+from format3_server import writer
 from format3_store import Compatibility, RevisionMoved
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError, best_match
@@ -26,7 +27,6 @@ from review_decisions import (
     open_issues,
     recent_exchange,
     reply_proposal,
-    review_writer,
     review_feedback,
 )
 from review_references import issue_references
@@ -222,7 +222,7 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
                     drafts.completed(draft, dict(audit_id=result["audit_id"]))
         return result
 
-    with review_writer(settings).session() as session:
+    with writer(settings).session() as session:
         mismatch = "This operation id was used for a different payload"
         if prior := session.prior(operation, request, mismatch=mismatch):
             return settle(dict(session.committed(prior), replayed=True))
@@ -769,9 +769,9 @@ def turn(weekly, state, revision, rows, owner):
     issue = owner["review_issue_id"]
     job = job_for(state, owner)
     if job.get("answer"):
-        writer = review_writer(weekly.settings)
+        ledger_writer = writer(weekly.settings)
         try:
-            with writer.session(blocking=False) as fd:
+            with ledger_writer.session(blocking=False) as fd:
                 latest = fd.audit_lines()
                 if (
                     pending(latest).get(issue) == owner
