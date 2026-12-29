@@ -16,6 +16,8 @@ that fails and keep its output.
 
 - CI and browser test containers now use Python 3.15.3 and uv 0.14.0. Every CI job reads the uv version from one place, so the weekly upgrade moves them together.
 - The first-run import counts a statement that went back to you for review as unsaved.
+- If the Rust core fails while it plans a save, nothing is saved, and the page says that you can try again. The server no longer plans the save in Python instead.
+- `make update` moves between releases with Git only, also in a clone that Jujutsu shares with Git.
 
 ### Removed
 
