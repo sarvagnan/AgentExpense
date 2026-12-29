@@ -3,10 +3,10 @@
 from pathlib import Path
 import json
 import threading
-from unittest.mock import patch
 
 from corrections import apply, wire_entry
 from drafts import Drafts
+from format3_store import revision
 from ledger_writer import LedgerWriter
 from replacements import entry_hash
 from rules_service import (
@@ -17,10 +17,10 @@ from rules_service import (
 )
 from statements import Statements
 from store import dump, empty_entry, load, posting
-from support import operate, rule
+from support import meta, operate, rule
 from transactions import Transaction
 from worker import Worker
-from write_case import CLIENT, NOW, OPERATION, WriteCase
+from write_case import CLIENT, NOW, OPERATION, WriteCase, audit_rows, files
 
 PERSONA_SENSITIVE = True
 RULE = "b3" * 8
@@ -41,23 +41,13 @@ class RuleWrites(WriteCase):
         account_file = self.ledger / "data/accounts.json"
         docs[account_file]["accounts"].update(
             {
-                CASH: dict(
-                    kind="cash",
-                    currency=self.currency,
-                    label=None,
-                    aliases=[],
-                    statement=None,
-                ),
+                CASH: meta(kind="cash", currency=self.currency),
                 EXPENSE: dict(category=None),
             }
         )
         dump(account_file, docs[account_file])
         (self.ledger / SOURCE).parent.mkdir(parents=True, exist_ok=True)
         (self.ledger / SOURCE).write_text("Fictional energy bill\n")
-
-    def write(self, run, **kwargs):
-        with patch("drafts.now", return_value=NOW.isoformat()):
-            return super().write(run, **kwargs)
 
     def postings(self, amount):
         return [
@@ -124,40 +114,19 @@ class RuleWrites(WriteCase):
         )
         return self.add(settings, drafts, draft)
 
-    def test_owner_operations_and_replay(self):
+    def test_removing_an_owner_rule_records_the_payments_it_matches(self):
         self.seed(exists=False, actual=[self.entry(OLD, "2026-10-30", "10.00")])
 
         def run(settings):
             form = rule(None, DUE, "Willow Energy", self.postings("10.00"))
             made = self.op(settings, "made", rule=form)
             identity = made["changes"][0]["id"]
-            actions = [
-                (
-                    "edited",
-                    {"rule": {"amount": "varies", "notes": ["Meter readings drift."]}},
-                ),
-                ("kept", {}),
-                ("paused", {}),
-                ("resumed", {}),
-                ("ended", {}),
-                ("restored", {}),
-                ("removed", {}),
-            ]
-            for i, (action, fields) in enumerate(actions, 1):
-                result = self.op(
-                    settings, action, operation=f"{i:032x}", rule_id=identity, **fields
-                )
-            replay = self.op(
-                settings, "removed", operation=f"{len(actions):032x}", rule_id=identity
-            )
-            self.assertTrue(replay["replayed"])
-            return result
+            return self.op(settings, "removed", operation="1" * 32, rule_id=identity)
 
         observed = self.write(run)
         self.assertEqual(
             observed["result"]["changes"][0]["after"]["removal"]["entry-ids"], [OLD]
         )
-        self.assertEqual(len(observed["messages"]), 8)
 
     def test_bulk_detection_suggestion_dismissal_and_catch_up(self):
         old = self.entry(OLD, "2026-09-25", "10.00")
@@ -231,7 +200,6 @@ class RuleWrites(WriteCase):
                     ),
                     refusals={message: code},
                 )
-                self.assertEqual(observed["refusal"], (code, message, None))
                 self.assertEqual(observed["messages"], [])
         result = self.write(
             lambda settings: self.op(settings, "catch-up", rule_id=RULE)
@@ -359,11 +327,17 @@ class RuleWrites(WriteCase):
                 rule_id=RULE,
                 rule={"notes": ["Changed while the draft waited."]},
             )
-            return self.add(settings, drafts, draft)
+            root = settings.ledger
+            before = (revision(root), files(root), audit_rows(root))
+            try:
+                return self.add(settings, drafts, draft)
+            finally:
+                self.assertEqual(
+                    (revision(root), files(root), audit_rows(root)), before
+                )
 
         message = "The rule changed; choose Add as usual again"
-        result = self.write(stale, refusals={message: "stale_rule"})
-        self.assertEqual(result["refusal"], ("stale_rule", message, None))
+        self.write(stale, refusals={message: "stale_rule"})
         result = self.write(
             lambda s: self.run_usual(s, account="Expenses:Willow Energy"),
             refusals=True,
@@ -387,14 +361,11 @@ class RuleWrites(WriteCase):
         bank = "Assets:Bank:Willow Current"
         path = self.ledger / "data/accounts.json"
         accounts = self.load()[path]
-        accounts["accounts"][bank] = dict(
+        accounts["accounts"][bank] = meta(
             kind="bank",
             currency=self.currency,
-            label=None,
-            aliases=[],
             statement=dict(
                 reader="generic-csv",
-                identifier=None,
                 options=dict(
                     currency=self.currency,
                     date_format="%Y-%m-%d",
@@ -519,7 +490,13 @@ class RuleWrites(WriteCase):
         original = self.files()
         for name, call in (
             ("rule", lambda settings: self.op(settings, "paused", rule_id=RULE)),
-            ("bill", self.save_bill_upload),
+            ("queued bill", self.save_bill_upload),
+            (
+                "direct bill",
+                lambda settings: self.op(
+                    settings, "bill-saved", rule_id=RULE, bill=self.bill()
+                ),
+            ),
             ("payment", lambda settings: self.run_usual(settings, amount="12.00")),
         ):
 

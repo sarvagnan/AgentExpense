@@ -9,15 +9,35 @@ from unittest.mock import Mock, patch
 
 from support import Fixture, entry, png, posting
 import audit
-from adapters.base import Result
+from adapters.base import AdapterError, Result
 from corrections import wire_entry
 import test_review
 import test_weekly_review_decisions as decisions
+from lookups import LookupStore
+from review_lookup import ReviewLookup, issue_grant
+from store import dump
+import drafts as drafts_module
+from review_followup import (
+    InvalidReply,
+    checked_reply,
+    job_for,
+    pending,
+    reply_id,
+    turn,
+)
+from test_agent import pdf_bytes
+from replacements import entry_hash
+from review_decisions import open_issues
+from settings import parse_profile, profile_ids
+from adapters.failures import SCHEMA_ERROR, event_failure
+from weekly_review_report import display_report
 
 
 class WeeklyReviewFollowupTests(Fixture):
     Decisions = decisions.WeeklyReviewDecisionTests
     interest_and_check, moved = Decisions.interest_and_check, Decisions.moved
+    purchase = Decisions.purchase
+    queue_review, review_card = Decisions.queue_review, Decisions.review_card
     add, clock, reviewer, run_batch, review_suggestions = (
         Decisions.add,
         Decisions.clock,
@@ -26,11 +46,18 @@ class WeeklyReviewFollowupTests(Fixture):
         Decisions.review_suggestions,
     )
 
-    def test_precedent_returns_owner_answers_and_readonly_period_checks(self):
-        from lookups import LookupStore
-        from review_lookup import ReviewLookup, issue_grant
-        from store import dump
+    def question(self, entry_id=None):
+        line = self.add(entry_id=entry_id)
+        return self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
 
+    def answer_owner(self, client, issue, text, action="answer"):
+        response = client.post(
+            f"/api/review/issues/{issue}/{action}/{token_hex(16)}", json={"text": text}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["audit_id"]
+
+    def test_precedent_returns_owner_answers_and_readonly_period_checks(self):
         first, second, earlier = ("1" * 16, "2" * 16, "3" * 16)
         postings = [posting("Expenses:Food", "10.00"), posting("Assets:Cash", "-10.00")]
         sessions = [
@@ -43,8 +70,7 @@ class WeeklyReviewFollowupTests(Fixture):
         ]
         path = self.ledger / "data/expenses/2026.json"
         dump(path, sessions)
-        line = self.add(entry_id=first)
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question(first)
         with self.client(worker=False, timeout=15) as client:
             # Enter in the Answer box keeps the line break.
             body = dict(text="The earlier booking\r\ncovered one session.")
@@ -216,24 +242,10 @@ class WeeklyReviewFollowupTests(Fixture):
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
 
-            def send(text):
-                response = client.post(
-                    f"/api/review/issues/{issue}/answer/{token_hex(16)}",
-                    json={"text": text},
-                )
-                self.assertEqual(response.status_code, 200, response.text)
-                return response.json()["audit_id"]
-
-            def finding():
-                items = client.get("/api/drafts?include_review=true").json()["review"][
-                    "items"
-                ]
-                return next(item for item in items if item["id"] == issue)
-
             def finish():
                 for _ in range(5):
                     weekly.tick()
-                    item = finding()
+                    item = self.review_card(client, issue)
                     if item.get("followup") != "waiting":
                         return item
                 self.fail("The reviewer did not finish its turn")
@@ -246,10 +258,10 @@ class WeeklyReviewFollowupTests(Fixture):
                 )
             )
             with patch("adapters.get_adapter", return_value=replies):
-                discarded = send("An older answer")
+                discarded = self.answer_owner(client, issue, "An older answer")
                 weekly.tick()
                 weekly.tick()
-                newest = send("A newer answer")
+                newest = self.answer_owner(client, issue, "A newer answer")
                 finish()
                 rows = audit.records(self.view)
                 self.assertFalse(
@@ -261,14 +273,14 @@ class WeeklyReviewFollowupTests(Fixture):
                 )
                 self.assertTrue(any(r.get("reply_to") == newest for r in rows))
                 for _ in range(8):
-                    send("A further detail")
+                    self.answer_owner(client, issue, "A further detail")
                     finish()
-                self.assertEqual(finding()["followup"], "capped")
-                send("Please explain one more detail")
+                self.assertEqual(self.review_card(client, issue)["followup"], "capped")
+                self.answer_owner(client, issue, "Please explain one more detail")
                 calls = replies.run.call_count
                 weekly.tick()
                 self.assertEqual(replies.run.call_count, calls)
-                self.assertEqual(finding()["followup"], "capped")
+                self.assertEqual(self.review_card(client, issue)["followup"], "capped")
                 next_week = date.fromisoformat(weekly.today()) + timedelta(days=7)
                 weekly.today = next_week.isoformat
                 weekly.next_check = 0
@@ -291,8 +303,7 @@ class WeeklyReviewFollowupTests(Fixture):
 
     def test_review_attachment_rollback_retains_temporary_upload(self):
 
-        line = self.add()
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question()
         with self.client(worker=False) as client:
             draft = self.create(client, text="")
             url = f"/api/review/issues/{issue}/answer/{token_hex(16)}"
@@ -314,10 +325,7 @@ class WeeklyReviewFollowupTests(Fixture):
             )
 
     def test_review_answer_replay_completes_draft_left_open_by_a_hard_stop(self):
-        import drafts as drafts_module
-
-        line = self.add()
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question()
         with self.client(worker=False) as client:
             draft = self.create(client, text="")
             url = f"/api/review/issues/{issue}/answer/{token_hex(16)}"
@@ -345,10 +353,7 @@ class WeeklyReviewFollowupTests(Fixture):
             )
 
     def test_owner_requests_survive_a_blocked_weekly_followup(self):
-        from review_followup import job_for, reply_id, turn
-
-        line = self.add()
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question()
         entered, release, published = Event(), Event(), Event()
 
         def reply(task):
@@ -413,8 +418,6 @@ class WeeklyReviewFollowupTests(Fixture):
         self.assertEqual([r["id"] for r in replies], [operation])
 
     def test_reply_describes_only_scoped_attachment_names(self):
-        from review_followup import InvalidReply, checked_reply
-
         def check(text):
             return checked_reply(
                 dict(text=text, suggestion=None),
@@ -453,9 +456,6 @@ class WeeklyReviewFollowupTests(Fixture):
                 check(invalid)
 
     def test_retry_with_evidence_names_preserves_the_checked_order_edit(self):
-        from store import dump
-        from test_agent import pdf_bytes
-
         item = entry(
             token_hex(8),
             "2026-10-21",
@@ -477,8 +477,7 @@ class WeeklyReviewFollowupTests(Fixture):
             item["evidence"].append("Bills/" + name)
         dump(self.ledger / "data/expenses/2026.json", [item])
         self.checkpoint("Fictional subscription and evidence")
-        line = self.add(entry_id=item["id"])
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question(item["id"])
         with self.client(worker=False, timeout=30) as client:
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
@@ -503,18 +502,13 @@ class WeeklyReviewFollowupTests(Fixture):
                 )
             )
 
-            def finding():
-                return client.get("/api/drafts?include_review=true").json()["review"][
-                    "items"
-                ][0]
-
             with patch("adapters.get_adapter", return_value=adapter):
                 with self.assertLogs(level="WARNING") as logs:
                     for _ in range(4):
                         weekly.tick()
-                        if finding().get("followup") == "failed":
+                        if self.review_card(client, issue).get("followup") == "failed":
                             break
-                failed = finding()
+                failed = self.review_card(client, issue)
                 self.assertEqual(failed["followup"], "failed")
                 hint = "Avoid dotted names"
                 self.assertIn(hint, adapter.run.call_args.args[0].prompt)
@@ -544,9 +538,9 @@ class WeeklyReviewFollowupTests(Fixture):
                 ]
                 for _ in range(5):
                     weekly.tick()
-                    if finding().get("followup") != "waiting":
+                    if self.review_card(client, issue).get("followup") != "waiting":
                         break
-                self.assertNotIn("followup", finding())
+                self.assertNotIn("followup", self.review_card(client, issue))
                 self.assertEqual(adapter.run.call_count, 4)
                 self.assertIn(
                     "outside the source", adapter.run.call_args.args[0].prompt
@@ -571,17 +565,8 @@ class WeeklyReviewFollowupTests(Fixture):
             )
 
     def test_twice_refused_edit_explains_limit_without_promising_apply(self):
-        from store import dump
-
-        item = entry(
-            token_hex(8),
-            "2026-11-01",
-            "Willow club",
-            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
-        )
-        dump(self.ledger / "data/expenses/2026.json", [item])
-        line = self.add(entry_id=item["id"])
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        item = self.purchase()
+        issue = self.question(item["id"])
         bad = dict(
             kind="entry",
             target=token_hex(8),
@@ -603,11 +588,7 @@ class WeeklyReviewFollowupTests(Fixture):
         ):
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
-            response = client.post(
-                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
-                json={"text": "Please fix the number."},
-            )
-            self.assertEqual(response.status_code, 200, response.text)
+            self.answer_owner(client, issue, "Please fix the number.")
             for _ in range(5):
                 weekly.tick()
                 replies = [
@@ -662,8 +643,7 @@ class WeeklyReviewFollowupTests(Fixture):
 
     def test_an_answer_can_bring_changes_to_several_records(self):
         interest, check, _ = self.interest_and_check()
-        line = self.add(entry_id=interest["id"])
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question(interest["id"])
         suggestion = self.moved(interest, check)
         for change in suggestion["changes"]:
             change["answer"]["billing-period"] = None
@@ -684,21 +664,13 @@ class WeeklyReviewFollowupTests(Fixture):
         ):
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
-            response = client.post(
-                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
-                json={"text": "The statement says 30 September."},
-            )
-            self.assertEqual(response.status_code, 200, response.text)
-
-            def finding():
-                queue = client.get("/api/drafts?include_review=true").json()
-                return next(i for i in queue["review"]["items"] if i["id"] == issue)
+            self.answer_owner(client, issue, "The statement says 30 September.")
 
             for _ in range(5):
                 weekly.tick()
-                if finding().get("followup") != "waiting":
+                if self.review_card(client, issue).get("followup") != "waiting":
                     break
-            card = finding()["suggestion"]
+            card = self.review_card(client, issue)["suggestion"]
             self.assertEqual((card["kind"], card["count"]), ("changes", 2))
             shown = client.post(
                 "/api/changes/preview", json=dict(issue=issue, suggestion=card["id"])
@@ -710,18 +682,7 @@ class WeeklyReviewFollowupTests(Fixture):
             )
 
     def test_refresh_unrelated_edit_never_forges_an_answer(self):
-        from review_followup import pending, turn
-        from replacements import entry_hash
-
-        from store import dump
-
-        item = entry(
-            token_hex(8),
-            "2026-11-01",
-            "Willow club",
-            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
-        )
-        dump(self.ledger / "data/expenses/2026.json", [item])
+        item = self.purchase()
         first = wire_entry(self.reader, item)
         first["entry"]["description"] = "Willow pottery workshop"
         line = self.add(entry_id=item["id"])
@@ -767,22 +728,10 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertNotIn(issue, pending(saved_rows))
 
     def test_verified_outcome_needs_owner_answer_and_complete_lookup(self):
-        from review_decisions import open_issues
-        from review_followup import turn
-
-        from store import dump
-
-        item = entry(
-            token_hex(8),
-            "2026-10-14",
-            "Willow club",
-            [posting("Expenses:Food", "12.50"), posting("Assets:Cash", "-12.50")],
-        )
+        item = self.purchase()
         financial = "data/expenses/2026.json"
-        dump(self.ledger / financial, [item])
         saved = (self.ledger / financial).read_bytes()
-        line = self.add(entry_id=item["id"])
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question(item["id"])
         with self.client(worker=False, timeout=15) as client:
             weekly = client.app.state.worker.weekly
             weekly.ready = True
@@ -848,8 +797,6 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertNotIn(issue, open_issues(rows))
             self.assertEqual(rows[-1]["actor"], "reviewer")
             self.assertEqual(rows[-1]["suggestion"]["outcome"], "confirmed")
-            from weekly_review_report import display_report
-
             report = display_report(
                 dict(decisions=[issue], fine=[], patterns=[]),
                 rows,
@@ -871,12 +818,7 @@ class WeeklyReviewFollowupTests(Fixture):
             )
 
     def test_fallback_replies_once_to_same_saved_answer(self):
-        from adapters.base import AdapterError
-        from settings import parse_profile, profile_ids
-        import json
-
-        line = self.add()
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question()
         profiles = tuple(
             tuple(parse_profile(dict(model=m)).items())
             for m in (self.settings.model, "reserve")
@@ -890,11 +832,7 @@ class WeeklyReviewFollowupTests(Fixture):
             )
             weekly = client.app.state.worker.weekly
             weekly.ready = True
-            user = client.post(
-                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
-                json=dict(text="Check this payment please."),
-            )
-            self.assertEqual(user.status_code, 200, user.text)
+            user_id = self.answer_owner(client, issue, "Check this payment please.")
             calls = []
 
             def invoke(profile, task):
@@ -926,17 +864,13 @@ class WeeklyReviewFollowupTests(Fixture):
                 if row["kind"] == "review-message"
             ]
             self.assertEqual([row["actor"] for row in messages], ["user", "reviewer"])
-            self.assertEqual(messages[-1]["reply_to"], user.json()["audit_id"])
+            self.assertEqual(messages[-1]["reply_to"], user_id)
             self.assertEqual(
                 weekly.state()["reply_profiles"][messages[-1]["id"]]["model"], "reserve"
             )
 
     def test_saved_answer_survives_web_switch_before_and_after_preparation(self):
-        from settings import parse_profile
-        from adapters.base import AdapterError
-
-        line = self.add()
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question()
         profiles = tuple(
             tuple(parse_profile(dict(model=m)).items())
             for m in (self.settings.model, "replacement")
@@ -944,11 +878,7 @@ class WeeklyReviewFollowupTests(Fixture):
         with self.client(worker=False, available_profiles=profiles) as client:
             weekly = client.app.state.worker.weekly
             weekly.ready = True
-            user = client.post(
-                f"/api/review/issues/{issue}/answer/{token_hex(16)}",
-                json=dict(text="Please check the payment."),
-            )
-            self.assertEqual(user.status_code, 200, user.text)
+            user_id = self.answer_owner(client, issue, "Please check the payment.")
 
             def switch(index):
                 path = "/api/settings/owner"
@@ -1005,14 +935,10 @@ class WeeklyReviewFollowupTests(Fixture):
                 r for r in audit.records(self.view) if r["kind"] == "review-message"
             ]
             self.assertEqual([r["actor"] for r in rows], ["user", "reviewer"])
-            self.assertEqual(rows[-1]["reply_to"], user.json()["audit_id"])
+            self.assertEqual(rows[-1]["reply_to"], user_id)
 
     def test_provider_refusal_leaves_reply_available_for_retry(self):
-        from adapters.failures import SCHEMA_ERROR, event_failure
-        from review_followup import turn
-
-        line = self.add()
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question()
         with self.client(worker=False, timeout=15) as client:
             weekly = client.app.state.worker.weekly
             weekly.ready = True
@@ -1036,27 +962,20 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual(adapter.run.call_count, 1)
             job = weekly.state()["followups"][issue]
             self.assertEqual(job["error"], SCHEMA_ERROR)
-            queue = client.get("/api/drafts?include_review=true").json()["review"]
-            self.assertEqual(
-                next(i for i in queue["items"] if i["id"] == issue)["followup"],
-                "failed",
-            )
+            queue = self.queue_review(client)
+            card = next(item for item in queue["items"] if item["id"] == issue)
+            self.assertEqual(card["followup"], "failed")
             self.assertEqual(queue["needs_you"], len(queue["items"]) - 1)
             self.assertNotIn("invalid", job)
             self.assertIsNone(weekly.pause.status())
 
     def test_review_followup_retry_keeps_reply_identity(self):
-        line = self.add()
-        issue = self.review_suggestions((line, {"kind": "question-only"}))[line]["id"]
+        issue = self.question()
         with self.client(worker=False, timeout=15) as client:
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
             owner_text = "Which date did you compare?"
-            response = client.post(
-                f"/api/review/issues/{issue}/explain/{token_hex(16)}",
-                json={"text": owner_text},
-            )
-            self.assertEqual(response.status_code, 200, response.text)
+            self.answer_owner(client, issue, owner_text, action="explain")
             self.assertEqual(audit.records(self.view)[-1]["text"], owner_text)
             weekly.folder.rename(weekly.folder.with_name("old-review-drafts"))
             private = "Fictional reply content that must stay out of feedback"
@@ -1072,18 +991,15 @@ class WeeklyReviewFollowupTests(Fixture):
                 )
             )
 
-            def finding():
-                view = client.get("/api/drafts?include_review=true").json()["review"]
-                return next(item for item in view["items"] if item["id"] == issue)
-
-            reply_id = finding()["reply_id"]
+            reply_id = self.review_card(client, issue)["reply_id"]
             with patch("adapters.get_adapter", return_value=adapter):
                 with self.assertLogs(level="WARNING") as logs:
                     for _ in range(4):
                         weekly.tick()
-                self.assertEqual(finding()["followup"], "failed")
+                self.assertEqual(self.review_card(client, issue)["followup"], "failed")
                 self.assertEqual(
-                    finding()["reason"], "The reviewer's reply couldn't be used"
+                    self.review_card(client, issue)["reason"],
+                    "The reviewer's reply couldn't be used",
                 )
                 self.assertEqual(adapter.run.call_count, 2)
                 first, second = [
@@ -1124,7 +1040,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 )
                 weekly.tick()
                 weekly.tick()
-                self.assertNotIn("followup", finding())
+                self.assertNotIn("followup", self.review_card(client, issue))
                 self.assertEqual(audit.records(self.view)[-1]["id"], reply_id)
                 self.assertEqual(
                     audit.records(self.view)[-1]["text"],

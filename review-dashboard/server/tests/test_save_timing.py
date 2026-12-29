@@ -1,4 +1,4 @@
-"""Save validation, working-copy commits, and startup recovery on disposable ledgers."""
+"""Prepared hand additions recheck validation inputs under the ledger lock."""
 
 from support import Fixture
 

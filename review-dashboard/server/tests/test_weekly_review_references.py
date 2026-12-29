@@ -15,7 +15,9 @@ from review_decisions import (
 from review_followup import checked_reply
 from review_references import issue_references, owner_references
 from weekly_review_batch import SCHEMA, validate
-from weekly_review_report import carry_answers
+from review_lookup import encode, review_wire_schema
+from weekly_review_report import CARRY_SCHEMA, carry_answers
+from jsonschema import Draft202012Validator
 
 
 class ReviewReferenceTests(TestCase):
@@ -55,6 +57,7 @@ class ReviewReferenceTests(TestCase):
         ]
         self.review = SimpleNamespace(
             ledger=Path("/fictional"),
+            grant=SimpleNamespace(evidence={}),
             audit_rows=rows,
             lines={row["id"]: row for row in rows[:3]},
             entries_by_id={
@@ -81,10 +84,13 @@ class ReviewReferenceTests(TestCase):
         )
         self.batch = dict(lines=[self.line], rules={})
 
+    def validate(self, answer, batch, **options):
+        receipts = Path("/tmp/nonexistent-review-reference-receipts")
+        return validate(answer, batch, self.review, {}, receipts, set(), **options)
+
     def test_history_and_statement_member_only_references_are_scoped(self):
         refs = issue_references(self.issue, self.review)
         self.assertEqual(refs, {self.reference, self.covered_reference.casefold()})
-        self.assertNotIn(self.outside, refs)
         self.review.audit_rows.append(
             dict(
                 id="9" * 32,
@@ -111,16 +117,7 @@ class ReviewReferenceTests(TestCase):
         self.assertNotIn("3" * 19, refs)
 
     def test_real_ids_win_over_case_insensitive_reference_collisions(self):
-        for key in (
-            "operation_id",
-            "review_issue_id",
-            "review_suggestion_id",
-            "request_id",
-            "run_id",
-            "entry_ids",
-            "commit",
-            "draft_id",
-        ):
+        for key in ("operation_id", "entry_ids", "commit"):
             with self.subTest(key=key):
                 review = deepcopy(self.review)
                 length = 16 if key == "entry_ids" else 40 if key == "commit" else 32
@@ -143,7 +140,6 @@ class ReviewReferenceTests(TestCase):
         self.assertNotIn(self.outside, owner_references(self.batch, self.review))
 
     def test_finding_cannot_borrow_another_expenses_reference(self):
-        self.review.grant = SimpleNamespace(evidence={})
         batch = dict(lines=[self.line, self.unrelated], rules={})
         issue = dict(
             line=self.line,
@@ -156,17 +152,12 @@ class ReviewReferenceTests(TestCase):
         )
         other = dict(line=self.unrelated, verdict="ok", note="Checked the receipt")
         answer = dict(lines=[issue, other], rules=[])
-        receipts = Path("/tmp/nonexistent-review-reference-receipts")
         with self.assertRaisesRegex(OwnerProseError, "decide"):
-            validate(answer, batch, self.review, {}, receipts, set())
+            self.validate(answer, batch)
         issue["decide"] = f"Was payment {self.reference} made twice?"
-        self.assertTrue(validate(answer, batch, self.review, {}, receipts, set()))
+        self.assertTrue(self.validate(answer, batch))
 
     def test_unusable_choices_keep_required_finding_fields(self):
-        from review_lookup import encode
-
-        self.review.grant = SimpleNamespace(evidence={})
-        receipts = Path("/tmp/nonexistent-review-reference-receipts")
         issue = dict(
             line=self.line,
             verdict="issue",
@@ -178,14 +169,7 @@ class ReviewReferenceTests(TestCase):
         )
 
         def checked(row):
-            return validate(
-                dict(lines=[row], rules=[]),
-                self.batch,
-                self.review,
-                {},
-                receipts,
-                set(),
-            )["lines"][0]
+            return self.validate(dict(lines=[row], rules=[]), self.batch)["lines"][0]
 
         baseline = checked(issue)
         for choices in (
@@ -240,7 +224,7 @@ class ReviewReferenceTests(TestCase):
             ),
         ):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
-                validate(reply, self.batch, self.review, {}, receipts, set())
+                self.validate(reply, self.batch)
 
     def test_carry_accepts_posting_date_but_still_rejects_internal_ids(self):
         question = "Should I use the posting date on the statement?"
@@ -257,7 +241,6 @@ class ReviewReferenceTests(TestCase):
         feedback = "decide must use owner language without field paths (character 5)"
         question = f"Does references.order-id match {self.outside} or {self.reference}?"
         expected = f"Does the order number match [ID omitted] or {self.reference}?"
-        self.review.grant = SimpleNamespace(evidence={})
         issue = dict(
             line=self.line,
             verdict="issue",
@@ -268,13 +251,10 @@ class ReviewReferenceTests(TestCase):
             suggestion=dict(kind="entry", target=self.identity, answer={}),
             evidence=[],
         )
-        receipts = Path("/tmp/nonexistent-review-reference-receipts")
         answer = dict(lines=[issue], rules=[])
         with self.assertRaises(OwnerProseError):
-            validate(answer, self.batch, self.review, {}, receipts, set())
-        result = validate(
-            answer, self.batch, self.review, {}, receipts, set(), feedback=feedback
-        )["lines"][0]
+            self.validate(answer, self.batch)
+        result = self.validate(answer, self.batch, feedback=feedback)["lines"][0]
         self.assertEqual(result["decide"], expected)
         self.assertNotIn("choices", result)
         self.assertEqual(result["suggestion"], dict(kind="question-only"))
@@ -307,9 +287,6 @@ class ReviewReferenceTests(TestCase):
                 )
 
     def test_carry_question_limit_has_safe_guidance(self):
-        from review_lookup import review_wire_schema
-        from weekly_review_report import CARRY_SCHEMA
-
         wire = review_wire_schema(CARRY_SCHEMA)
         self.assertIn("at most 3", wire["description"])
         question = wire["items"]["properties"]["question"]
@@ -385,19 +362,13 @@ class ReviewReferenceTests(TestCase):
         self.assertNotIn(order.lower(), issue_references(self.issue, self.review))
 
     def test_note_retry_redacts_only_unknown_ids_and_keeps_all_other_checks(self):
-        self.review.grant = SimpleNamespace(evidence={})
-        receipts = Path("/tmp/nonexistent-review-reference-receipts")
         note = f"Order {self.reference} matches {self.identity} and {self.line}."
         answer = dict(lines=[dict(line=self.line, verdict="ok", note=note)], rules=[])
 
         def check(feedback="", **kwargs):
-            return validate(
+            return self.validate(
                 answer,
                 self.batch,
-                self.review,
-                {},
-                receipts,
-                set(),
                 feedback=feedback,
                 **kwargs,
             )
@@ -422,8 +393,6 @@ class ReviewReferenceTests(TestCase):
     def test_notes_and_rule_only_reasons_validate_ids_without_owner_language_rules(
         self,
     ):
-        self.review.grant = SimpleNamespace(evidence={})
-        receipts = Path("/tmp/nonexistent-review-reference-receipts")
         for length in (16, 19, 32, 8, 23, 40, 64):
             token = ("A1B2C3D4" * 8)[:length]
             for field in ("note", "reason"):
@@ -458,14 +427,10 @@ class ReviewReferenceTests(TestCase):
                 with self.subTest(field=field, word=word):
                     if word == self.identity:
                         with self.assertRaises(OwnerProseError):
-                            validate(answer, batch, self.review, {}, receipts, set())
+                            self.validate(answer, batch)
                     else:
-                        self.assertTrue(
-                            validate(answer, batch, self.review, {}, receipts, set())
-                        )
+                        self.assertTrue(self.validate(answer, batch))
         # The schema's length limits remain independent of scoped ID permissions.
-        from jsonschema import Draft202012Validator
-
         self.assertFalse(
             Draft202012Validator(SCHEMA).is_valid(
                 dict(

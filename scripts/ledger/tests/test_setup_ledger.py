@@ -1,7 +1,6 @@
 """Setup: new ledgers, accounts and opening balances, all in fictional ledgers."""
 
 from datetime import date
-from importlib.util import find_spec
 import os
 import shutil
 from pathlib import Path
@@ -9,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import skipUnless
 
 sys.path[:0] = [
     str(Path(__file__).resolve().parents[1]),
@@ -57,7 +55,6 @@ class SetupFixture(unittest.TestCase):
         return read_json(self.root / "data/expenses/2026.json")
 
 
-@skipUnless(find_spec("agentexpense_core"), "A new ledger needs the native store")
 class NewLedgerTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(

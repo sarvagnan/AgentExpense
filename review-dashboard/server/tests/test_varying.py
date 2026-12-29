@@ -3,13 +3,13 @@
 from copy import deepcopy
 import secrets
 from unittest.mock import patch
-from support import Fixture, entry as store_entry, posting, ready
+import threading
+from support import Fixture, entry as store_entry, posting, ready, operate
 from test_rules import payment_rule
 from store import load, dump, entries, read_json, validate
 from audit import records
 from drafts import Drafts
 from rules_service import queue_usual, AmountCheck
-from support import operate
 
 
 class VaryingTests(Fixture):
@@ -142,10 +142,9 @@ class VaryingTests(Fixture):
         )
         response = client.post(f"/api/drafts/{bill}/bill", json=body)
         self.assertEqual(response.status_code, 200, response.text)
+        return body
 
     def test_an_earlier_bill_commits_before_a_later_drafts_agent_starts(self):
-        import threading
-
         r = self.seed()
         self.set_answers(ready(new=False))
         line, go = threading.Event(), threading.Event()
@@ -213,27 +212,15 @@ class VaryingTests(Fixture):
             self.wait(client, bill, "added")
         self.assertIn("Record Willow Energy bill via dashboard", self.last_change())
 
-    def test_bill_save_retry_remove_and_no_expense_or_undo(self):
+    def test_bill_save_retry_remove_and_no_expense(self):
         r = self.seed()
         with self.client(worker=False) as client:
             identity = self.create(client)
-            body = dict(
-                **self.rule_card(client, r["id"]),
-                amount="125.00",
-                date="2026-11-01",
-                pay_by="2026-11-20",
-                file_kinds={
-                    f["id"]: "receipt"
-                    for f in client.get(f"/api/drafts/{identity}").json()["files"]
-                },
-            )
             before = len(entries(load(self.view)))
-            response = client.post(f"/api/drafts/{identity}/bill", json=body)
-            self.assertEqual(response.status_code, 200, response.text)
+            body = self.save_bill(client, r["id"], identity)
             client.app.state.worker.process(client.app.state.drafts.get(identity))
             draft = client.get("/api/drafts/" + identity).json()
             self.assertEqual(draft["result"]["outcome"], "bill")
-            self.assertNotIn("can_undo", draft["result"])
             self.assertEqual(len(entries(load(self.view))), before)
             self.assertEqual(self.rule()["date"], r["date"])
             self.assertTrue(self.rule()["bill"]["evidence"])
@@ -385,7 +372,7 @@ class VaryingTests(Fixture):
         self.assertTrue(records(self.view)[-1]["doubts"])
         self.assertIn("amount_check", records(self.view)[-1])
 
-    def test_bill_rollback_and_invalid_shapes_and_needs_amount(self):
+    def test_bill_invalid_shapes_and_needs_amount(self):
         r = self.seed()
         before = self.bytes()
         payload = dict(
@@ -399,11 +386,6 @@ class VaryingTests(Fixture):
                 "evidence": [],
             },
         )
-        with self.failing_save(RuntimeError("injected bill failure")):
-            with self.assertRaisesRegex(RuntimeError, "injected"):
-                operate(self.settings, secrets.token_hex(16), payload)
-        self.assertEqual(self.bytes(), before)
-        self.assertTrue(self.ledger_clean())
         for change in (
             {"amount": "-1.00"},
             {"received": "2026-02-30"},

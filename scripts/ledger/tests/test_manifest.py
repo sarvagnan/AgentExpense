@@ -8,19 +8,19 @@ from pathlib import Path
 import sys
 
 from test_ledger import Fixture, entry, rule, write
-from account_metadata import complete
+from account_metadata import complete, infer_kind, is_balance_sheet
 from build_dashboard_data import build_data
 from store import canonical_text, dump, load, read_json
-from ledger_manifest import CURRENT_FORMAT, read_manifest
+from ledger_manifest import CURRENT_FORMAT, ordered_manifest, read_manifest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "fixtures"))
 from built_dashboard import dashboard_data
+from check_store import check
+from generate_ledger import render
 
 
 class ManifestTests(Fixture):
     def test_manifest_format_canonicalizes_top_level_and_module_order(self):
-        from check_store import check
-
         path = self.root / "ledger.json"
         manifest = {
             **read_json(path),
@@ -55,8 +55,6 @@ class ManifestTests(Fixture):
         self.assertEqual(
             list(result["modules"]), ["investments", "history", "weeklyReview"]
         )
-        from ledger_manifest import ordered_manifest
-
         self.assertEqual(
             path.read_text(), canonical_text(ordered_manifest(manifest), flat=False)
         )
@@ -64,9 +62,6 @@ class ManifestTests(Fixture):
             check(self.root)
 
     def test_nonstandard_roots_require_balance_sheet_metadata(self):
-        from account_metadata import infer_kind, is_balance_sheet
-        from check_store import check
-
         path = self.root / "data/accounts.json"
         accounts = read_json(path)
         names = [
@@ -215,10 +210,7 @@ class ManifestTests(Fixture):
             load(self.root)
 
     def with_fuel(self):
-        """List the fuel extension on this fixture.
-
-        Self-contained: server tests run this suite in staged copies without fixtures/.
-        """
+        """List the fuel extension on this fixture."""
         dump(
             self.root / "ledger.json",
             {
@@ -256,8 +248,6 @@ class ManifestTests(Fixture):
                 self.assertNotIn("private words", str(caught.exception))
 
     def test_expense_display_category_validation(self):
-        from check_store import check
-
         path = self.root / "data/accounts.json"
         original = read_json(path)
         original["accounts"]["Expenses"] = dict(category="Everyday")
@@ -291,8 +281,6 @@ class ManifestTests(Fixture):
     def test_display_categories_flow_through_dashboard_forecast_and_patterns_without_financial_changes(
         self,
     ):
-        from generate_ledger import render
-
         path = self.root / "data/accounts.json"
         declarations = read_json(path)
         names = [

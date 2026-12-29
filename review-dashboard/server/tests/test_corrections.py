@@ -1045,8 +1045,11 @@ class CorrectionTests(Fixture):
         body = self.body(after)
         body["proposal"]["entry"]["postings"][0]["amount"] = "99.00"
         body["proposal"]["entry"]["postings"][1]["amount"] = "-99.00"
+        before, changes = self.bytes(), self.changes()
         with self.assertRaisesRegex(ValueError, "filed statement"):
             self.save(after, body)
+        self.assertEqual(self.bytes(), before)
+        self.assertEqual(self.changes(), changes)
 
     def test_unit_cost_hidden_fields_and_account_metadata_survive(self):
         e = self.seed()
@@ -1345,6 +1348,9 @@ class ReceiptTests(Fixture):
             e, merchant_order_ids=["receipt-invoice", "owner-order", "receipt-invoice"]
         )
         self.assertEqual(d["receipt_reading"]["state"], "done")
+        self.assertEqual(
+            d["receipt_reading"]["result"]["changed"], ["notes", "references"]
+        )
         after = entries(self.load())[0]
         self.assertEqual(after["postings"], e["postings"])
         self.assertEqual(
@@ -1667,8 +1673,11 @@ class ReceiptTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [e])
         self.checkpoint("Split fixture")
         drafts, d, worker = self.receipt(e, amount="120.00")
+        before, changes = self.bytes(), self.changes()
         with self.assertRaisesRegex(ValueError, "split payment"):
             choose(self.settings, drafts, d, "use")
+        self.assertEqual(self.bytes(), before)
+        self.assertEqual(self.changes(), changes)
         choose(self.settings, drafts, d, "keep")
         self.assertEqual(entries(self.load())[0]["postings"], e["postings"])
 

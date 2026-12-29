@@ -8,14 +8,25 @@ from secrets import token_hex
 from threading import Event, Thread
 import time
 from unittest.mock import Mock, patch
+import inspect
 
 from support import Fixture, entry, posting, ready
 import test_weekly_review_batch as batch_tests
 import audit
-from adapters.base import AdapterError, Result
+from adapters.base import AdapterError, LookupTools, Result, Task
 from drafts import Drafts
 from ledger_lock import ledger_lock
 from store import dump, read_json
+from adapters.cli import CLI
+from agent_gate import AgentGate, fingerprint
+from ledger_manifest import activated
+from settings import parse_profile, profile_ids
+from weekly_review_batch import save
+from weekly_review_service import due_slot
+from adapters import get_adapter
+from agent import run as run_add
+import format3_store
+from agent_pause import AgentPause
 
 
 class WeeklyReviewTests(Fixture):
@@ -32,6 +43,17 @@ class WeeklyReviewTests(Fixture):
         worker.daily_refresh.tick = Mock()
         return worker
 
+    def finish_review(self, weekly, limit):
+        active = None
+        for _ in range(limit):
+            weekly.next_check = 0
+            weekly.tick()
+            active = self.state(weekly)
+            if active is None:
+                return
+            self.assertNotIn("error", active)
+        self.fail(f"Review still active after {limit} steps: {active}")
+
     def wait_for(self, condition):
         deadline = time.monotonic() + 25
         while not condition():
@@ -43,10 +65,6 @@ class WeeklyReviewTests(Fixture):
             time.sleep(0.02)
 
     def test_the_agent_checks_pass_on_this_ledger_format(self):
-        from adapters.cli import CLI
-        from agent_gate import AgentGate, fingerprint
-        from ledger_manifest import activated
-
         offline = dict(
             version=Mock(return_value="fixture"),
             offline_check=Mock(),
@@ -77,9 +95,6 @@ class WeeklyReviewTests(Fixture):
                         for tool in fingerprint(reviewer, "fixture")["review_inventory"]
                     }
                     self.assertIn("review_pending", names)
-            from adapters import get_adapter
-            from adapters.base import LookupTools, Task
-
             lookups = LookupTools.for_settings(self.settings, probe=True)
             self.assertIn("search_old_ledger", {t["name"] for t in lookups.definitions})
             # The weekly review's answer limit never applies to a long statement in Add.
@@ -161,7 +176,6 @@ class WeeklyReviewTests(Fixture):
             for index in range(93)
         ]
         self.checkpoint("Fictional 31-batch recovery sources")
-        self.activate_format3()
         reviewed, summaries, report_pages = [], [], []
 
         def invoke(task):
@@ -245,14 +259,7 @@ class WeeklyReviewTests(Fixture):
             self.assertEqual(
                 weekly.action("retry", token_hex(16), run_id), {"run_id": run_id}
             )
-            for _ in range(100):
-                weekly.next_check = 0
-                weekly.tick()
-                active = self.state(weekly)
-                if active is None:
-                    break
-                self.assertNotIn("error", active)
-            self.assertIsNone(self.state(weekly))
+            self.finish_review(weekly, 100)
         self.assertFalse(set(reviewed[before_restart:]) & set(lines[:6]))
         self.assertEqual(set(reviewed[before_restart:]), set(lines[6:]))
         self.assertEqual(len(summaries), 1)
@@ -267,8 +274,6 @@ class WeeklyReviewTests(Fixture):
         self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
 
     def test_quota_fallback_rechecks_only_unfinished_pdf_and_pins_reviewer(self):
-        from settings import parse_profile, profile_ids
-
         profiles = tuple(
             tuple(parse_profile(dict(model=m)).items())
             for m in (self.settings.model, "reserve")
@@ -322,12 +327,7 @@ class WeeklyReviewTests(Fixture):
                     weekly = self.worker().weekly
                     weekly.pause.clock = lambda: now
                     break
-            for _ in range(35):
-                weekly.next_check = 0
-                weekly.tick()
-                if not self.state(weekly):
-                    break
-            self.assertIsNone(self.state(weekly))
+            self.finish_review(weekly, 35)
         self.assertEqual(calls, [self.settings.model] * 2 + ["reserve"] * 4)
         rows = audit.records(self.view)
         self.assertEqual(
@@ -338,8 +338,6 @@ class WeeklyReviewTests(Fixture):
         self.assertEqual(sum(r["kind"] == "weekly-review-summary" for r in rows), 1)
 
     def test_old_failed_statement_retries_with_prior_batches_and_resumable_slices(self):
-        from weekly_review_batch import save
-
         self.settings = replace(self.settings, timeout=15)
         ordinary = self.add()
         self.large_statement()
@@ -403,14 +401,7 @@ class WeeklyReviewTests(Fixture):
             weekly = worker.weekly
             weekly.action("retry", token_hex(16), run_id)
             adapter.run.side_effect = inspect
-            for _ in range(20):
-                weekly.next_check = 0
-                weekly.tick()
-                active = self.state(weekly)
-                if active is None:
-                    break
-                self.assertNotIn("error", active)
-            self.assertIsNone(self.state(weekly))
+            self.finish_review(weekly, 20)
         completed = {
             (f["evidence"], f["page"])
             for part in saved["passes"]
@@ -473,8 +464,6 @@ class WeeklyReviewTests(Fixture):
         self.assertEqual(self.head(), before)
 
     def test_weekly_slot_clock_handles_missed_weeks(self):
-        from weekly_review_service import due_slot
-
         modules = dict(
             weeklyReview=True,
             weeklyReviewDay="Wednesday",
@@ -677,9 +666,6 @@ class WeeklyReviewTests(Fixture):
                 worker.close()
 
     def test_weekly_batch_and_report_yield_to_human_actions_and_queued_add(self):
-        from adapters import get_adapter
-        from agent import run as run_add
-
         corrected = entry(
             "0000000000000001",
             "2026-10-21",
@@ -795,9 +781,6 @@ class WeeklyReviewTests(Fixture):
         )
 
     def test_saves_landing_as_a_step_opens_the_ledger_do_not_stop_the_review(self):
-        import inspect
-        import format3_store
-
         self.add()
         self.checkpoint("Fictional review beside saves")
         opened, moved = format3_store.pinned_export, set()
@@ -819,13 +802,7 @@ class WeeklyReviewTests(Fixture):
             weekly = client.app.state.worker.weekly
             weekly.gate = Mock()
             self.start_review(weekly)
-            for _ in range(40):
-                weekly.next_check = 0
-                weekly.tick()
-                if not (run := self.state(weekly)):
-                    break
-                self.assertNotIn("error", run)
-            self.assertIsNone(self.state(weekly))
+            self.finish_review(weekly, 40)
             self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
         for place in ("_published", "freeze_run", "run_batch", "issue_grant"):
             self.assertTrue(any(place in names for names in moved), place)
@@ -884,9 +861,6 @@ class WeeklyReviewTests(Fixture):
         adapter.run.assert_called_once()
 
     def test_expired_pause_rechecks_once_and_keeps_the_new_probe_reset(self):
-        from agent_gate import AgentGate
-        from agent_pause import AgentPause
-
         current = self.clock
         worker = self.worker()
         weekly = worker.weekly
@@ -1029,8 +1003,6 @@ class WeeklyReviewTests(Fixture):
         worker.weekly.gate.require_ready.assert_not_called()
 
     def test_web_switch_keeps_the_run_and_resumes_after_a_quota_stop(self):
-        from settings import parse_profile, profile_ids
-
         profiles = tuple(
             tuple(parse_profile(dict(model=m)).items())
             for m in (self.settings.model, "replacement")
@@ -1069,12 +1041,7 @@ class WeeklyReviewTests(Fixture):
             (self.ledger / "drafts/agent-selection.json").write_text(
                 json.dumps(dict(add=ids[0], review=ids[1], reviewFallbacks=[ids[0]]))
             )
-            for _ in range(20):
-                weekly.next_check = 0
-                weekly.tick()
-                if not self.state(weekly):
-                    break
-            self.assertIsNone(self.state(weekly))
+            self.finish_review(weekly, 20)
         self.assertEqual(calls, [self.settings.model] * 2 + ["replacement"] * 2)
         records = audit.records(self.view)
         self.assertEqual(

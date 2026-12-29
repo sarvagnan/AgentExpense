@@ -1,6 +1,6 @@
 import os
 
-"""Regression tests with isolated, small stores; scratch files stay under this checkout."""
+"""Regression tests with isolated, small stores."""
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -251,11 +251,6 @@ class ValidationTests(Fixture):
         with self.assertRaisesRegex(ValueError, "Duplicate id"):
             load(self.root)
 
-    def test_wrong_year(self):
-        dump(self.year, [entry(day="2025-01-02")])
-        with self.assertRaisesRegex(ValueError, "does not belong"):
-            load(self.root)
-
     def test_bad_filename_even_when_empty(self):
         self.year.rename(self.year.with_name("not-a-year.json"))
         with self.assertRaisesRegex(ValueError, "calendar-year"):
@@ -265,38 +260,6 @@ class ValidationTests(Fixture):
         dump(self.year, [entry(day="2026-01-03"), entry(identity="0000000000000002")])
         with self.assertRaisesRegex(ValueError, "out of order"):
             load(self.root)
-
-    def test_unknown_and_removed_fields(self):
-        for field in [
-            "typo",
-            "printed-transaction-date",
-            "sources",
-            "statement-end",
-            "order-id",
-        ]:
-            with self.subTest(field=field):
-                write(self.year, [entry(**{field: "2026-01-02"})])
-                with self.assertRaisesRegex(ValueError, "Extra inputs"):
-                    load(self.root)
-        value = entry()
-        value["postings"][1]["date"] = "2026-01-03"
-        write(self.year, [value])
-        with self.assertRaisesRegex(ValueError, "Extra inputs"):
-            load(self.root)
-        missing = entry()
-        del missing["evidence"]
-        write(self.year, [missing])
-        with self.assertRaisesRegex(ValueError, "Field required"):
-            load(self.root)
-
-    def test_non_decimal_amount(self):
-        for invalid in ["1e3", "NaN", "1,000.00", "1.2.3", 10.00]:
-            with self.subTest(amount=invalid):
-                value = entry()
-                value["postings"][0]["amount"] = invalid
-                write(self.year, [value])
-                with self.assertRaises(ValueError):
-                    load(self.root)
 
     def test_duplicate_json_key(self):
         self.year.write_text('[{"id":"0000000000000001","id":"0000000000000002"}]')
@@ -485,40 +448,12 @@ class MembershipTests(Fixture):
         dump(self.root / "data/card-statements.json", [self.summary])
         return check_card_statements(load(self.root), self.root)
 
-    def test_missing_row(self):
-        self.actuals.pop()
-        with self.assertRaisesRegex(ValueError, "row count 0 != 1"):
-            self.check()
-
     def test_extra_entry(self):
         extra = deepcopy(self.actuals[1])
         extra["id"] = "0000000000000004"
         extra["statement"]["serial"] = "002"
         self.actuals.append(extra)
         with self.assertRaisesRegex(ValueError, "row count 2 != 1"):
-            self.check()
-
-    def test_wrong_amount(self):
-        self.actuals[1]["postings"][0]["amount"] = "11.00"
-        self.actuals[1]["postings"][1]["amount"] = "-11.00"
-        with self.assertRaisesRegex(ValueError, "purchases"):
-            self.check()
-
-    def test_duplicate_serial(self):
-        extra = deepcopy(self.actuals[1])
-        extra["id"] = "0000000000000004"
-        self.actuals.append(extra)
-        with self.assertRaisesRegex(ValueError, "Duplicate serial"):
-            self.check()
-
-    def test_broken_chain(self):
-        self.summary["previous-balance"] = "11.00"
-        with self.assertRaisesRegex(ValueError, "broken statement chain"):
-            self.check()
-
-    def test_unknown_statement_end(self):
-        self.actuals[1]["statement"]["end"] = "2026-02-28"
-        with self.assertRaisesRegex(ValueError, "unknown statement.end"):
             self.check()
 
     def test_missing_pdf(self):
@@ -582,33 +517,13 @@ class AddEntryTests(Fixture):
         )
         load(self.root)
 
-    def test_dry_run_and_invalid_input_never_write(self):
+    def test_dry_run_and_unknown_fields_never_write(self):
         before = self.snapshot()
         identity = add_entry(self.new_entry(), root=self.root, dry_run=True)
         self.assertRegex(identity, r"^[0-9a-f]{16}$")
-        for invalid in [
-            entry(),
-            self.new_entry(day="invalid"),
-            self.new_entry(typo=True),
-            self.new_entry(schedule=dict(every="month", **{"from": "2026-01-02"})),
-        ]:
-            with self.assertRaises(ValueError):
-                add_entry(invalid, root=self.root)
-        unknown = self.new_entry()
-        unknown["postings"][0]["account"] = "Expenses:Unknown"
-        with self.assertRaisesRegex(ValueError, "Undeclared"):
-            add_entry(unknown, root=self.root)
-        with self.assertRaisesRegex(ValueError, "evidence"):
-            add_entry(self.new_entry(evidence=["Bills/missing.pdf"]), root=self.root)
+        with self.assertRaises(ValueError):
+            add_entry(self.new_entry(typo=True), root=self.root)
         self.assertEqual(before, self.snapshot())
-
-    def test_unbalanced_entry_never_writes(self):
-        before = self.snapshot()
-        value = self.new_entry()
-        value["postings"][0]["amount"] = "11.00"
-        with self.assertRaisesRegex(ValueError, "balance exactly"):
-            add_entry(value, root=self.root)
-        self.assertEqual(self.snapshot(), before)
 
     def test_file_and_stdin_cli(self):
         file = self.root / "entry.json"

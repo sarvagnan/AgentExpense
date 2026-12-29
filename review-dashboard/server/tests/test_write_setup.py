@@ -8,7 +8,6 @@ import json
 import os
 import subprocess
 import sys
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from support import Fixture, entry, hand_edit, posting
@@ -277,7 +276,6 @@ class SettingsWrites(SetupCase):
         self.seed_account("card", "Cedar Card", "EUR")
         error = "An account called Cedar Card already exists. Choose it, or use another name."
         observed = self.write(save_first_account, refusals={error: "duplicate_account"})
-        self.assertEqual(observed["refusal"], ("duplicate_account", error, None))
         self.assert_unchanged(observed)
 
     def test_opening_reuses_an_account_and_replays_once(self):
@@ -316,43 +314,6 @@ class SettingsWrites(SetupCase):
         )
         self.assertEqual([row["action"] for row in line["entries"]], ["added"] * 2)
 
-    def test_bad_opening_input_does_not_save_its_new_account(self):
-        def run(settings):
-            rows = [
-                dict(
-                    kind="bank", label="Cedar Checking", currency="EUR", balance="3.141"
-                )
-            ]
-            return save_opening(settings, DAY, rows, today=date.fromisoformat(DAY))
-
-        error = "EUR amounts have at most 2 decimal places: '3.141'."
-        observed = self.write(run, refusals={error: "ValueError"})
-        self.assert_unchanged(observed)
-
-    def test_schedule_replays_and_refuses_an_invalid_day_or_a_changed_request(self):
-        def run(settings):
-            with self.assertRaisesRegex(
-                ValueError, "Invalid ledger.json.modules.weeklyReviewDay"
-            ):
-                update_weekly_review(
-                    settings, True, "Fictional day", OPERATION, lambda: DAY
-                )
-            first = save_schedule(settings)
-            self.assertEqual(first, save_schedule(settings))
-            with self.assertRaisesRegex(ValueError, "This setup request changed"):
-                update_weekly_review(settings, False, "Tuesday", OPERATION, lambda: DAY)
-            return first
-
-        observed = self.write(run)
-        modules = self.document(observed, "ledger.json")["modules"]
-        self.assertEqual(modules["weeklyReviewEnabledOn"], DAY)
-        self.assert_settings_change(
-            observed,
-            "Change weekly review schedule",
-            ["ledger.json"],
-            int(OPERATION, 16),
-        )
-
     def test_duplicate_dashboard_account(self):
         self.seed_account("bank", "Cedar Checking", "EUR")
         error = "An account with this name already exists"
@@ -360,7 +321,6 @@ class SettingsWrites(SetupCase):
             lambda settings: create_account(settings, "bank", "Cedar Checking", "EUR"),
             refusals={error: "duplicate_account"},
         )
-        self.assertEqual(observed["refusal"], ("duplicate_account", error, None))
         self.assert_unchanged(observed)
 
     def test_account_currency_refuses_a_live_transaction(self):
@@ -369,7 +329,6 @@ class SettingsWrites(SetupCase):
         observed = self.write(
             save_account_currency, refusals={error: "transaction_currency"}
         )
-        self.assertEqual(observed["refusal"], ("transaction_currency", error, None))
         self.assert_unchanged(observed)
 
     def test_the_currency_command_refuses_an_open_hand_edit(self):
@@ -428,44 +387,22 @@ class SettingsWrites(SetupCase):
         self.assertEqual(observed["result"], dict(changed=False))
         self.assert_unchanged(observed)
 
-    def test_the_price_job_saves_one_change_or_nothing_after_a_failure(self):
+    def test_a_failed_price_save_changes_nothing(self):
         self.declare_fund()
-        for fail in (False, True):
-            with self.subTest(fail=fail):
 
-                def run(settings, fail=fail):
-                    downloaded = (
-                        "test-source",
-                        {},
-                        {("2026-10-02", "CEDAR", "EUR"): "8"},
-                    )
-                    failure = self.failing_save(RuntimeError("injected save failure"))
-                    with (
-                        patch.object(
-                            price_job, "price_source", return_value="test-source"
-                        ),
-                        patch.object(price_job, "download", return_value=downloaded),
-                        redirect_stdout(io.StringIO()),
-                    ):
-                        if fail:
-                            with failure:
-                                price_job.update(settings.ledger)
-                        return dict(changed=price_job.update(settings.ledger))
+        def run(settings):
+            downloaded = ("test-source", {}, {("2026-10-02", "CEDAR", "EUR"): "8"})
+            with (
+                patch.object(price_job, "price_source", return_value="test-source"),
+                patch.object(price_job, "download", return_value=downloaded),
+                redirect_stdout(io.StringIO()),
+                self.failing_save(RuntimeError("injected save failure")),
+            ):
+                price_job.update(settings.ledger)
 
-                observed = self.write(run, refusals=True if fail else None)
-                if fail:
-                    self.assertEqual(observed["refusal"][1], "injected save failure")
-                    self.assert_unchanged(observed)
-                    continue
-                self.assertEqual(observed["result"], dict(changed=True))
-                self.assertEqual(
-                    observed["messages"], ["Add fund prices through 2026-10-02"]
-                )
-                self.assertIn(
-                    b'P 2026-10-02 "CEDAR" 8 EUR\n',
-                    observed["files"][price_job.PRICE_PATH],
-                )
-                self.assertEqual(observed["audit"], {})
+        observed = self.write(run, refusals=True)
+        self.assertEqual(observed["refusal"][1], "injected save failure")
+        self.assert_unchanged(observed)
 
 
 class PersonaSetup(SetupCase):
@@ -474,6 +411,36 @@ class PersonaSetup(SetupCase):
     def setUp(self):
         super().setUp()
         self.use_persona()
+
+    def test_schedule_replays_and_refuses_an_invalid_day_or_a_changed_request(self):
+        def run(settings):
+            with self.assertRaisesRegex(
+                ValueError, "Invalid ledger.json.modules.weeklyReviewDay"
+            ):
+                update_weekly_review(
+                    settings, True, "Fictional day", OPERATION, lambda: DAY
+                )
+            first = save_schedule(settings)
+            self.assertEqual(first, save_schedule(settings))
+            with self.assertRaisesRegex(ValueError, "This setup request changed"):
+                update_weekly_review(settings, False, "Tuesday", OPERATION, lambda: DAY)
+            return first
+
+        observed = self.write(run)
+        modules = self.document(observed, "ledger.json")["modules"]
+        self.assertEqual(modules["weeklyReviewEnabledOn"], DAY)
+        self.assertEqual(
+            observed["result"], dict(enabled=True, day="Tuesday", commit_id=0)
+        )
+        self.assertEqual(
+            (modules["weeklyReview"], modules["weeklyReviewDay"]), (True, "Tuesday")
+        )
+        self.assert_settings_change(
+            observed,
+            "Change weekly review schedule",
+            ["ledger.json"],
+            int(OPERATION, 16),
+        )
 
     def test_input_refusals_leave_the_ledger_untouched(self):
         def run(settings):
@@ -564,17 +531,6 @@ class PersonaSetup(SetupCase):
         self.assertIn("unexpected", observed["refusal"][1])
         self.assertIn("Nothing was committed", observed["refusal"][1])
         self.assert_unchanged(observed)
-
-    def test_weekly_schedule(self):
-        observed = self.write(save_schedule)
-        self.assertEqual(
-            observed["result"], dict(enabled=True, day="Tuesday", commit_id=0)
-        )
-        modules = self.document(observed, "ledger.json")["modules"]
-        self.assertEqual(
-            (modules["weeklyReview"], modules["weeklyReviewDay"]), (True, "Tuesday")
-        )
-        self.assertEqual(len(observed["messages"]), 1)
 
     def test_default_currency(self):
         currency = "GBP" if self.currency == "EUR" else "EUR"
@@ -681,58 +637,6 @@ class PersonaSetup(SetupCase):
             ["data/accounts.json"],
         )
 
-    def test_extension_listing_reaches_every_entry_with_its_actor(self):
-        definition = {
-            "name": "project",
-            "description": "Fictional project costs.",
-            "fields": {
-                "reference": {
-                    "type": "text",
-                    "filled-by": "person",
-                    "description": "Project reference.",
-                    "journal-tag": "project-reference",
-                }
-            },
-        }
-
-        def run(settings):
-            with redirect_stdout(io.StringIO()):
-                hand_commit.main(["edit", "--root", str(settings.ledger)])
-                tree = hand_commit.find(settings.ledger)
-                (tree / "extensions").mkdir(exist_ok=True)
-                (tree / "extensions/project.json").write_text(json.dumps(definition))
-                manifest = read_json(tree / "ledger.json")
-                manifest["extensions"]["project"] = {"ask": False}
-                dump(tree / "ledger.json", manifest)
-                result = extension_update.update(
-                    settings.ledger, "project", actor="agent"
-                )
-            return dict(listed=result["listed"], changed=result["changed"])
-
-        observed = self.write(run)
-        rows = [
-            row
-            for path in observed["files"]
-            if path.startswith("data/expenses/")
-            for row in self.document(observed, path)
-        ]
-        self.assertTrue(all(row["extensions"]["project"] is None for row in rows))
-        self.assertTrue(observed["result"]["listed"])
-        self.assertGreaterEqual(observed["result"]["changed"], len(rows))
-        (message,) = observed["messages"]
-        self.assertEqual(
-            message.splitlines(),
-            [
-                "Update extension project via make extension-update",
-                "",
-                "Listed: yes",
-                "Fields added: none",
-                "Fields removed: none",
-                f"Entries changed: {observed['result']['changed']}",
-                "Added-by: agent (extension update)",
-            ],
-        )
-
     def test_a_hand_change_without_entries_or_files_needs_no_actor_or_audit(self):
         self.declare_fund()
 
@@ -747,45 +651,6 @@ class PersonaSetup(SetupCase):
         observed = self.write(
             lambda settings: hand_edit(settings.ledger, change, "Hand change", "")
         )
-        self.assertIsNone(observed["refusal"])
         self.assertEqual(observed["messages"], ["Hand change"])
         self.assertEqual(self.document(observed, "ledger.json")["name"], "Cedar Ledger")
-        self.assertEqual(self.lines(observed), [])
-
-    def test_a_price_saved_during_the_download_wins(self):
-        self.declare_fund()
-
-        def run(settings):
-            def other_writer(tree):
-                path = tree / price_job.PRICE_PATH
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("a") as file:
-                    file.write("P 2026-10-01 CEDAR 7 EUR\n")
-
-            def fetch(*_):
-                hand_edit(settings.ledger, other_writer, "Another price", "")
-                return "P 2026-10-01 CEDAR 5 EUR\nP 2026-10-02 CEDAR 8.0 EUR\n"
-
-            source = SimpleNamespace(commodities=("CEDAR",), fetch=fetch)
-            with (
-                patch.object(price_job, "price_source", return_value="test-source"),
-                patch.object(price_job, "load_source", return_value=source),
-            ):
-                return dict(
-                    changed=price_job.update(
-                        settings.ledger, date(2026, 10, 1), date(2026, 10, 2)
-                    )
-                )
-
-        observed = self.write(run)
-        self.assertEqual(observed["result"], dict(changed=True))
-        prices = observed["files"][price_job.PRICE_PATH].decode().splitlines()
-        self.assertEqual(
-            [line for line in prices if "CEDAR" in line],
-            ['P 2026-10-01 "CEDAR" 7 EUR', 'P 2026-10-02 "CEDAR" 8.0 EUR'],
-        )
-        self.assertEqual(
-            observed["messages"],
-            ["Another price", "Add fund prices through 2026-10-02"],
-        )
         self.assertEqual(self.lines(observed), [])

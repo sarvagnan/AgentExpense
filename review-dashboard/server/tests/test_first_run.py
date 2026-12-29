@@ -580,9 +580,14 @@ class FirstRun(Fixture):
                 202,
             )
             self.work(client)
-            self.assertEqual(
-                client.get(f"/api/statements/{identity}").json()["state"], "applied"
-            )
+            applied = client.get(f"/api/statements/{identity}").json()
+            self.assertEqual(applied["state"], "applied")
+            self.assertEqual(applied["result"]["added"], 2)
+        (audit,) = [row for row in records(self.view) if row["kind"] == "statement"]
+        self.assertEqual(
+            [decision.get("by") for decision in audit["decisions"]],
+            ["first run", "first run"],
+        )
         self.assertTrue(self.ledger_clean())
 
     def test_replanning_never_asks_the_agent(self):

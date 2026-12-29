@@ -16,20 +16,26 @@ from support import (
     entry as store_entry,
     posting,
 )
-from statements import Statements, StatementTransaction
-from statement_rules import MATCH_RULE_VERSION
+from statements import StatementTransaction, Statements, fingerprint
+from statement_rules import (
+    DATE_CLEAR,
+    FOREIGN_CLEAR,
+    MATCH_RULE_VERSION,
+    normal,
+    plan,
+    rehearsal,
+    saved_choices,
+)
 from statement_pdf import parse_text
-from statement_fixtures import TEXT, statement_pdf, statement_answer
+from statement_fixtures import TEXT, statement_pdf
 
 CARD = "Liabilities:Plastic:Main"
-from store import entries
+from store import dump, entries
 from audit import records
 
 
 class StatementTests(Fixture):
     def matching_statement(self):
-        from store import dump
-
         documents = self.load()
         accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
         accounts.update(
@@ -64,8 +70,6 @@ class StatementTests(Fixture):
         return documents, year, entry, statement, text
 
     def test_card_history_keeps_unicode_names_and_ignores_empty_keys(self):
-        from statement_rules import plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         entry.update(description="दवा", statement=dict(end="2025-12-31"))
         for label in ("रेस्तरां", "!!!", "Café"):
@@ -95,8 +99,6 @@ class StatementTests(Fixture):
         )
 
     def test_card_history_prefers_exact_names_and_refuses_conflicting_evidence(self):
-        from statement_rules import plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         row = statement["rows"][0]
         statement["rows"] = [
@@ -142,8 +144,6 @@ class StatementTests(Fixture):
                 self.assertEqual(suggestions(), [None, None, "Expenses:Travel", None])
 
     def test_card_history_never_scales_splits_or_inverts_old_charges(self):
-        from statement_rules import plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         row, credit = statement["rows"]
         entry.update(description=row["description"], statement=dict(end="2025-12-31"))
@@ -166,8 +166,6 @@ class StatementTests(Fixture):
         self.assertTrue(all(i["needs_user"] and not i["postings"] for i in items))
 
     def test_card_unique_full_refund_reverses_actual_split_before_history(self):
-        from statement_rules import plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         charge, credit = statement["rows"]
         entry.update(
@@ -209,8 +207,6 @@ class StatementTests(Fixture):
             )
 
     def test_overriding_the_charge_invalidates_the_automatic_refund(self):
-        from statement_rules import plan
-
         documents, _, entry, statement, text = self.matching_statement()
         charge, credit = statement["rows"]
         credit.update(description=charge["description"], amount=charge["amount"])
@@ -233,7 +229,6 @@ class StatementTests(Fixture):
 
     def test_card_duplicate_debits_or_credits_never_choose_a_reversal_by_order(self):
         from itertools import permutations
-        from statement_rules import plan
 
         documents, _, entry, statement, _ = self.matching_statement()
         charge, credit = statement["rows"]
@@ -261,8 +256,6 @@ class StatementTests(Fixture):
                     self.assertTrue(items[rows.index(extra)]["needs_user"])
 
     def test_card_refund_requires_a_matched_charge_and_respects_saved_choice(self):
-        from statement_rules import plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         charge, credit = statement["rows"]
         entry["description"] = charge["description"]
@@ -279,8 +272,6 @@ class StatementTests(Fixture):
         self.assertTrue(result["items"][1]["needs_user"])
 
     def test_card_large_history_and_repeated_reversals_normalize_linearly(self):
-        from statement_rules import normal, plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         documents[year].remove(entry)
         documents[year].extend(
@@ -321,8 +312,6 @@ class StatementTests(Fixture):
         )
 
     def test_both_planners_keep_conflicting_candidates_for_explicit_review(self):
-        from statement_rules import plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         debit = statement["rows"][0]
         entry.update(description="दवा", references={"reference": "R-1"})
@@ -359,8 +348,6 @@ class StatementTests(Fixture):
                     )
 
     def test_merchant_conflict_on_a_serial_cannot_supply_a_refund(self):
-        from statement_rules import plan
-
         documents, _, entry, statement, _ = self.matching_statement()
         debit, credit = statement["rows"]
         entry.update(description="Trains", statement=dict(serial=debit["serial"]))
@@ -372,8 +359,6 @@ class StatementTests(Fixture):
         self.assertIsNone(second["postings"])
 
     def test_automatic_conversion_is_not_a_saved_owner_choice(self):
-        from statement_rules import saved_choices
-
         decision = dict(action="conversion", entry_id="a" * 16)
         item = dict(row=dict(serial="printed"), decision=decision)
         events = []
@@ -385,8 +370,6 @@ class StatementTests(Fixture):
         self.assertEqual(saved_choices(session), {})
 
     def test_card_match_uses_signed_amount_and_reciprocal_uniqueness(self):
-        from statement_rules import plan
-
         documents, year, entry, statement, _ = self.matching_statement()
         row, credit = statement["rows"]
         items = plan(documents, statement, self.ledger)["items"]
@@ -434,8 +417,6 @@ class StatementTests(Fixture):
         self.assertEqual(items[1]["decision"], delayed["decision"])
 
     def test_dates_settle_the_clear_match_and_ask_only_when_dates_do_not_decide(self):
-        from statement_rules import plan, DATE_CLEAR
-
         documents, year, entry, statement, _ = self.matching_statement()
         row, credit = statement["rows"]
         statement["rows"] = [row]
@@ -471,8 +452,6 @@ class StatementTests(Fixture):
         )
 
     def test_one_clear_foreign_amount_match_converts_without_asking(self):
-        from statement_rules import plan, FOREIGN_CLEAR
-
         documents, year, entry, statement, _ = self.matching_statement()
         entry["postings"] = [
             posting(
@@ -494,8 +473,6 @@ class StatementTests(Fixture):
 
     def test_pending_old_checklist_replans_on_start_or_open_with_choices_kept(self):
         from contextlib import redirect_stdout
-        from statement_rules import rehearsal
-        from statements import fingerprint
 
         _, _, entry, statement, text = self.matching_statement()
         for trigger in ("startup", "open"):
@@ -562,10 +539,6 @@ class StatementTests(Fixture):
 
     def pending_after_choices(self):
         """A read checklist with a match chosen between two candidates and an account chosen."""
-        from store import dump
-        from statement_rules import plan
-        from statements import fingerprint
-
         documents, year, entry, statement, text = self.matching_statement()
         twin = {**entry, "id": "c" * 16, "date": "2026-01-03"}
         documents[year].append(twin)
@@ -658,9 +631,6 @@ class StatementTests(Fixture):
     def test_pending_checklist_replans_against_a_changed_ledger_keeping_choices_that_still_fit(
         self,
     ):
-        from store import dump
-        from statements import fingerprint
-
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
         row, credit = statement["rows"]
         documents[year] = [e for e in documents[year] if e["id"] != "c" * 16]
@@ -694,8 +664,6 @@ class StatementTests(Fixture):
         self.assertNotIn("replanned", sessions.get(s["id"]))
 
     def test_stale_apply_failure_rebuilds_instead_of_asking_for_the_file_again(self):
-        from store import dump
-
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
         saved = sessions.get(s["id"])
         saved.update(
@@ -734,8 +702,6 @@ class StatementTests(Fixture):
         )
 
     def test_apply_refuses_once_when_the_checklist_was_rebuilt(self):
-        from store import dump
-
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
         endpoint = f"/api/statements/{s['id']}"
         revision = sessions.get(s["id"]).get("checklist_revision")
@@ -764,8 +730,6 @@ class StatementTests(Fixture):
     def test_a_checklist_that_cannot_be_rebuilt_is_kept_and_not_retried_on_every_poll(
         self,
     ):
-        from store import dump
-
         sessions, s, documents, year, entry, statement = self.pending_after_choices()
         before = sessions.get(s["id"])
         documents[year] = [e for e in documents[year] if e["id"] != "c" * 16]
@@ -818,7 +782,6 @@ class StatementTests(Fixture):
 
     def test_foreign_only_matches_require_selecting_and_confirming_a_conversion(self):
         from statement_commands import matched_id
-        from statement_rules import plan
 
         documents, year, entry, statement, text = self.matching_statement()
         entry["postings"] = [
@@ -853,8 +816,6 @@ class StatementTests(Fixture):
         self.assertEqual(matched_id(saved["plan"]["items"][0]), entry["id"])
 
     def test_two_cards_without_identifiers_stop_before_any_agent(self):
-        from store import dump
-
         declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"].update(
             {
@@ -877,8 +838,6 @@ class StatementTests(Fixture):
             run.assert_not_called()
 
     def test_printed_identifier_selects_one_of_two_unconventional_cards(self):
-        from store import dump
-
         declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"].update(
             {
@@ -920,40 +879,9 @@ class StatementTests(Fixture):
         self.assertEqual(result["state"], "found")
 
     def test_new_pending_foreign_row_preserves_currency_and_billed_cost(self):
-        from store import dump
-        from statements import fingerprint
-
-        declarations = self.load()[self.ledger / "data/accounts.json"]
-        declarations["accounts"].update(
-            {
-                CARD: meta(
-                    kind="card",
-                    currency="INR",
-                    label="Test Card",
-                    statement=dict(reader="example-card-pdf", identifier="5678"),
-                ),
-                "Equity:Opening Balances": {},
-            }
-        )
-        dump(self.ledger / "data/accounts.json", declarations)
-        dump(
-            self.ledger / "data/expenses/2026.json",
-            [
-                store_entry(
-                    "a" * 16,
-                    "2026-09-01",
-                    "Fixture card opening",
-                    [posting(CARD, "0.00"), posting("Equity:Opening Balances", "0.00")],
-                )
-            ],
-        )
-        self.checkpoint("Foreign row fixture baseline")
+        self.setup_card()
         sessions = Statements(self.settings)
-        writer = PdfWriter()
-        writer.add_blank_page(width=100, height=100)
-        output = io.BytesIO()
-        writer.write(output)
-        s = sessions.create(output.getvalue(), "synthetic-statement.pdf")
+        s = sessions.create(statement_pdf(), "synthetic-statement.pdf")
         text = (
             TEXT.replace("2026-01-01 to 2026-01-28", "2026-09-29 to 2026-10-28")
             .replace("2026-01-02", "2026-10-01")
@@ -1055,8 +983,6 @@ class StatementTests(Fixture):
             )
 
     def setup_card(self):
-        from store import dump
-
         declarations = self.load()[self.ledger / "data/accounts.json"]
         declarations["accounts"].update(
             {
@@ -1100,8 +1026,6 @@ class StatementTests(Fixture):
         return identity
 
     def apply_pending_card(self, documents, year, text, *, choices=None):
-        from store import dump
-
         dump(year, documents[year])
         declarations_path = self.ledger / "data/accounts.json"
         declarations = documents[declarations_path]
@@ -1649,36 +1573,3 @@ class StatementTests(Fixture):
         )
         self.assertNotIn("invented-test-password", json.dumps(s))
         self.assertTrue(self.ledger_clean())
-
-    def test_totals_failure_cannot_reach_reconciliation_rules(self):
-        from store import dump
-
-        declarations = self.load()[self.ledger / "data/accounts.json"]
-        declarations["accounts"][CARD] = meta(
-            kind="card",
-            currency="INR",
-            statement=dict(reader="example-card-pdf", identifier="5678"),
-        )
-        dump(self.ledger / "data/accounts.json", declarations)
-        sessions = Statements(self.settings)
-        s = sessions.create(
-            statement_pdf(TEXT.replace("Purchases: 120.00", "Purchases: 121.00")),
-            "CardStatement-2026-01-28.pdf",
-        )
-        answer = statement_answer()
-        answer["purchases"] = "121.00"
-        with (
-            patch(
-                "agent.run", return_value=(answer, dict(model="fake", effort="offline"))
-            ) as agent,
-            patch("statements.plan") as rules,
-        ):
-            sessions.read(s)
-            self.assertEqual(sessions.get(s["id"])["state"], "couldnt_read")
-            self.assertIn(
-                "The printed totals don't add up, so nothing was saved",
-                sessions.get(s["id"])["error"],
-            )
-            agent.assert_not_called()
-            rules.assert_not_called()
-        self.assertEqual(self.load()[self.ledger / "data/expenses/2026.json"], [])

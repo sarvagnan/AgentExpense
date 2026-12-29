@@ -234,14 +234,16 @@ class SqliteExtensionTests(SqliteCase):
         manifest = read_json(tree / "ledger.json")
         dump(tree / "ledger.json", manifest | {"extensions": {"work": {"ask": ask}}})
 
-    def update(self):
+    def update(self, *, actor="user"):
         with redirect_stdout(io.StringIO()):
-            return update(self.root, "work", actor="user")
+            return update(self.root, "work", actor=actor)
 
     def test_the_message_says_what_the_update_changed(self):
         self.build()
         self.list_work(ask=True)
-        self.assertEqual(self.update()["changed"], 1)
+        result = self.update(actor="agent")
+        self.assertTrue(result["listed"])
+        self.assertEqual(result["changed"], 1)
         self.assertEqual(
             self.messages()[-1],
             "Update extension work via make extension-update\n\n"
@@ -249,7 +251,7 @@ class SqliteExtensionTests(SqliteCase):
             "Fields added: none\n"
             "Fields removed: none\n"
             "Entries changed: 1\n"
-            "Added-by: user (extension update)",
+            "Added-by: agent (extension update)",
         )
 
     def test_a_listing_is_saved_when_no_entry_changes(self):

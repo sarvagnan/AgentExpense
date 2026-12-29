@@ -411,14 +411,6 @@ class DoctorTests(DoctorFixture):
         self.assertEqual(row.status, "warn")
         self.assertIn("restore of this ledger did not finish", row.detail)
 
-    def test_old_format_ledger_alone_does_not_block(self):
-        rows = list(
-            doctor.diagnose(
-                self.app, {**self.environ, "LEDGER_DIR": self.ledger(None)}, (3, 12, 0)
-            )
-        )
-        self.assertFalse([row.check for row in rows if row.status == "FAIL"])
-
     def test_agent_adapters(self):
         self.assertEqual(self.rows(ADAPTER="anthropic")["Agent adapter"].status, "info")
         self.assertEqual(

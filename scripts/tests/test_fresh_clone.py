@@ -10,7 +10,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 APPLICATION = Path(__file__).resolve().parents[2]
 NOTICE = "No ledger selected: tests use the fictional fixture fixtures/ledgers/asha (set LEDGER_DIR to choose another)."
@@ -86,7 +88,31 @@ class FreshCloneTests(unittest.TestCase):
             text=True,
             timeout=900,
         )
-        return run.returncode, run.stdout
+        if run.returncode:
+            failures = [
+                line
+                for line in run.stdout.splitlines()
+                if line.startswith(("FAIL:", "ERROR:"))
+            ]
+            failures.append(run.stdout[-6000:])
+            self.fail(f"make exited with {run.returncode}\n" + "\n".join(failures))
+        return run.stdout
+
+    def test_failure_names_are_preserved_when_the_output_is_long(self):
+        headings = "FAIL: test_first\nERROR: test_second"
+        stdout = f"{headings}\n{'x' * 6500}\nEnd of run"
+        with (
+            patch(
+                "subprocess.run",
+                return_value=SimpleNamespace(returncode=2, stdout=stdout),
+            ),
+            self.assertRaises(AssertionError) as caught,
+        ):
+            self.make("test-scanner")
+        message = str(caught.exception)
+        for expected in (*headings.splitlines(), "End of run"):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, message)
 
     def test_export_has_no_ledger_or_generated_data(self):
         self.assertFalse((self.clone / "ledger").exists())
@@ -97,16 +123,14 @@ class FreshCloneTests(unittest.TestCase):
         self.assertTrue((self.clone / "VERSION").is_file())
 
     def test_persona_sensitive_server_tests_use_the_default_fixture(self):
-        code, output = self.make("test-server", "SERVER_TESTS=persona")
-        self.assertEqual(code, 0, output[-6000:])
+        output = self.make("test-server", "SERVER_TESTS=persona")
         self.assertEqual(output.count(NOTICE), 1, output[-6000:])
         self.assertRegex(output, r"Ran [1-9]\d* tests")
 
     def test_scanner_cleanup_probe_uses_the_default_fixture(self):
-        code, output = self.make(
+        output = self.make(
             "test-scanner", "SCANNER_TESTS=test_server_worker_suite_removes_owned_root"
         )
-        self.assertEqual(code, 0, output[-6000:])
         self.assertIn(NOTICE, output)
         # The slow browser-box modules report themselves as skipped under any -k selection.
         self.assertRegex(
@@ -114,8 +138,7 @@ class FreshCloneTests(unittest.TestCase):
         )
 
     def test_doctor_reports_no_ledger_as_information(self):
-        code, output = self.make("doctor")
-        self.assertEqual(code, 0, output)
+        output = self.make("doctor")
         self.assertRegex(
             output,
             r"(?m)^Ledger +info +no ledger selected \(tests use fixtures/ledgers/asha\)$",

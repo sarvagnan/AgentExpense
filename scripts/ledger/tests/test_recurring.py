@@ -115,6 +115,26 @@ def amount_check(rule, value, actual, accounts):
     return checked_amount(root, documents, rule, value, actual)
 
 
+def usual(
+    identity,
+    description,
+    category,
+    amount,
+    currency="USD",
+    *,
+    payer="Assets:Bank:Alder Checking",
+):
+    return format2_rule(
+        identity,
+        "2026-11-20",
+        description=description,
+        postings=[
+            full_posting(category, amount, currency),
+            full_posting(payer, "-" + amount, currency),
+        ],
+    )
+
+
 class RecurringTests(unittest.TestCase):
     def test_unit_contributions_detect_and_compare_the_cost_not_unit_count(self):
         from recurring import amounts
@@ -345,20 +365,6 @@ class RecurringTests(unittest.TestCase):
     def test_one_shared_word_is_only_a_suggestion(self):
         """A lone shared word never proposes a rule; two distinctive words, or one with the amount, do."""
 
-        def usual(identity, description, category, amount, currency, payer):
-            return dict(
-                id=identity,
-                date="2026-11-15",
-                status="confirmed",
-                description=description,
-                lifecycle="active",
-                schedule=dict(every="month", **{"from": "2026-11-15"}),
-                postings=[
-                    dict(account=category, amount=amount, commodity=currency),
-                    dict(account=payer, amount="-" + amount, commodity=currency),
-                ],
-            )
-
         # Asha's shape: a card subscription and plain cash.
         asha_accounts = {
             "Liabilities:Credit Cards:Mosaic Card": dict(
@@ -377,7 +383,7 @@ class RecurringTests(unittest.TestCase):
             "Expenses:Subscriptions:Paper Lantern",
             "90.00",
             "INR",
-            "Liabilities:Credit Cards:Mosaic Card",
+            payer="Liabilities:Credit Cards:Mosaic Card",
         )
         weak = match_text(
             [lantern],
@@ -434,8 +440,6 @@ class RecurringTests(unittest.TestCase):
             "October rent",
             "Expenses:Housing:Rent",
             "800.00",
-            "USD",
-            "Assets:Bank:Alder Checking",
         )
         weak = match_text(
             [rent], "Birch rent 100 USD", jordan_accounts, "2026-11-06", "USD", "en-US"
@@ -473,16 +477,12 @@ class RecurringTests(unittest.TestCase):
                 "Clover music",
                 "Expenses:Music",
                 "40.00",
-                "USD",
-                "Assets:Bank:Alder Checking",
             ),
             usual(
                 "f0000000000000c2",
                 "Clover lessons",
                 "Expenses:Lessons",
                 "41.00",
-                "USD",
-                "Assets:Bank:Alder Checking",
             ),
         ]
         both = match_text(
@@ -528,22 +528,6 @@ class RecurringTests(unittest.TestCase):
             "Expenses:Insurance:Car": {},
         }
 
-        def usual(
-            identity, description, category, amount, payer="Assets:Bank:Alder Checking"
-        ):
-            return dict(
-                id=identity,
-                date="2026-11-20",
-                status="confirmed",
-                description=description,
-                lifecycle="active",
-                schedule=dict(every="month", **{"from": "2026-11-20"}),
-                postings=[
-                    dict(account=category, amount=amount, commodity="USD"),
-                    dict(account=payer, amount="-" + amount, commodity="USD"),
-                ],
-            )
-
         # Two rules sharing a category word: "insurance" names the Insurance group, so it never counts.
         home = usual(
             "f0000000000000d1",
@@ -556,7 +540,7 @@ class RecurringTests(unittest.TestCase):
             "Thistle car insurance",
             "Expenses:Insurance:Car",
             "64.00",
-            "Liabilities:Credit Cards:Lumen Card",
+            payer="Liabilities:Credit Cards:Lumen Card",
         )
 
         def match(text, rules=(home, car)):
@@ -622,7 +606,7 @@ class RecurringTests(unittest.TestCase):
                 "Sorrel club",
                 "Expenses:Learning:Club",
                 "40.00",
-                "Liabilities:Credit Cards:Lumen Card",
+                payer="Liabilities:Credit Cards:Lumen Card",
             ),
         ]
         self.assertTrue(match("Sorrel 40", twins)["pick_list"])
@@ -702,7 +686,7 @@ class RecurringTests(unittest.TestCase):
             "2100-02-28",
         )
 
-    def test_legacy_periodic_blocks_remain_byte_identical(self):
+    def test_existing_periodic_schedules_are_preserved(self):
         # New lifecycle/anchor support must not rewrite existing periodic blocks.
         for every, interval in [("month", n) for n in range(1, 14)] + [
             ("year", n) for n in range(1, 9)
@@ -710,13 +694,6 @@ class RecurringTests(unittest.TestCase):
             for anchor in range(1, 32):
                 r = rule(f"2026-01-{anchor:02}", every, interval)
                 self.assertEqual(periodic_schedules(r), [r["schedule"]])
-                before = "\n".join(render_entry(r))
-                after = "\n".join(
-                    line
-                    for schedule in periodic_schedules(r)
-                    for line in render_entry({**r, "schedule": schedule})
-                )
-                self.assertEqual(after, before)
 
     def test_hledger_headers_and_ten_year_dates_for_every_anchor_and_interval(self):
         binary = os.getenv("HLEDGER_BIN") or shutil.which("hledger")

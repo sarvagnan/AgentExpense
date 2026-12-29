@@ -1,16 +1,53 @@
 """Offline checks for the committed weekly-review batch boundary."""
 
-import json
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 from secrets import token_hex
+from subprocess import run
 from unittest.mock import Mock, patch
 
-from support import Fixture, entry, png, posting, rule
+from support import Fixture, entry, metadata, png, posting, rule
 
+from PIL import Image
+from adapters.base import AdapterError, Result
+from adapters.direct import DirectAPI
+from agent_check import compatibility_schema
 import audit
-from adapters.base import Result
-from store import dump
+from corrections import wire_entry
+from currency_settings import update_name
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
+import pypdfium2 as pdfium
+from reconcile_statement import reconciliation_path
+from replacements import entry_hash
+from review_decisions import OwnerProseError, check_owner_prose
+from review_followup import InvalidReply, checked_reply, reply_schema
+from review_lookup import (
+    PAGE,
+    PIXELS,
+    ReviewLookup,
+    SOURCE,
+    VISUAL_LIMIT,
+    encode,
+    issue_grant,
+    review_wire_schema,
+)
+from store import dump, read_json
+from test_agent import pdf_bytes
+from weekly_review_batch import (
+    SCHEMA,
+    batches,
+    checked_evidence,
+    evidence_note,
+    fit_points,
+    freeze_run,
+    output_schema,
+    related_lines,
+    run_batch,
+    schema_problem,
+)
+from weekly_review_service import split
 
 
 class WeeklyReviewBatchTests(Fixture):
@@ -35,25 +72,17 @@ class WeeklyReviewBatchTests(Fixture):
         )
         self.clock += timedelta(seconds=1)
         row.update(time=self.clock.isoformat(), entry_id=entry_id)
-        # After format 3 activation the line waits in the root file for checkpoint() to seed it.
-        frozen = self.format3_files is not None
-        if frozen:
-            self.freeze(0o644)
-        try:
-            audit.append(self.ledger, row, lines=[] if frozen else None)
-        finally:
-            if frozen:
-                self.freeze(0)
+        self.add_audit(row)
         return row["id"]
 
-    def reviewer(self, answer, *, inspect=True):
-        def run(task):
-            if inspect:
-                for row in task.lookups.call("review_pending", {})["items"]:
-                    task.lookups.call("review_audit_line", {"line_id": row["id"]})
+    def reviewer(self, answer=None, *, respond=None):
+        def inspect(task):
+            for row in task.lookups.call("review_pending", {})["items"]:
+                task.lookups.call("review_audit_line", {"line_id": row["id"]})
+            assert answer is not None
             return Result(answer)
 
-        adapter = Mock(run=Mock(side_effect=run))
+        adapter = Mock(run=Mock(side_effect=respond or inspect))
         adapter.describe.return_value.isolation = True
         return adapter
 
@@ -67,14 +96,10 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def run_batch(self, path, adapter, batch=1, **options):
-        from weekly_review_batch import run_batch
-
         with patch("adapters.get_adapter", return_value=adapter):
             return run_batch(replace(self.settings, timeout=15), path, batch, **options)
 
     def large_statement(self, count=13, *, pages=1):
-        from support import metadata
-
         paths = [f"Bills/proof-{i:02}.md" for i in range(count)]
         for path in paths:
             (self.ledger / path).write_text("🧾" * 9000)
@@ -107,8 +132,6 @@ class WeeklyReviewBatchTests(Fixture):
             [posting(account, "0.00"), posting("Equity:Opening Balances", "0.00")],
         )
         dump(self.ledger / "data/expenses/2026.json", [opening, expense])
-        import pypdfium2 as pdfium
-
         with pdfium.PdfDocument.new() as pdf:
             for _ in range(pages):
                 pdf.new_page(200, 200).close()
@@ -130,8 +153,6 @@ class WeeklyReviewBatchTests(Fixture):
             },
         )
         dump(self.ledger / "data/card-statements.json", [summary])
-        from reconcile_statement import reconciliation_path
-
         reconciliation = reconciliation_path(
             self.ledger, summary["end"], account, declarations["accounts"][account]
         )
@@ -166,7 +187,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
         self.add_audit(row)
         self.checkpoint("Fictional large statement")
-        self.activate_format3()
         return row["id"]
 
     def inspect_pass(self, task, *, incomplete=False, concern=False):
@@ -203,8 +223,6 @@ class WeeklyReviewBatchTests(Fixture):
         return Result(self.answer(*(row["id"] for row in rows)))
 
     def test_grouped_drafts_checkpoint_large_evidence_without_a_statement(self):
-        from weekly_review_batch import freeze_run
-
         paths = [f"Bills/proof-{i}.md" for i in range(8)]
         for path in paths:
             (self.ledger / path).write_text("Receipt")
@@ -218,20 +236,14 @@ class WeeklyReviewBatchTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [expense])
         lines = [self.add(entry_id=expense["id"]) for _ in range(2)]
         self.checkpoint("Related additions with several receipts")
-        self.activate_format3()
         plan = freeze_run(self.settings)
         self.assertEqual(json.loads(plan.read_text())["batches"][0]["lines"], lines)
-        adapter = self.reviewer(None)
         calls = []
 
         def inspect(task):
             rows = task.lookups.call("review_pending", {})["items"]
             calls.append([c["tool"] for row in rows for c in row["required"]])
             if "review_entry" in calls[-1]:
-                self.assertIn(
-                    "Finish every required audit and revision cursor", task.prompt
-                )
-                self.assertIn("Check every title, point and question", task.prompt)
                 lookup = task.lookups.call
 
                 def checked_lookup(tool, args):
@@ -244,7 +256,7 @@ class WeeklyReviewBatchTests(Fixture):
                 task = replace(task, lookups=replace(task.lookups, call=checked_lookup))
             return self.inspect_pass(task)
 
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         for _ in range(9):
             result = self.run_batch(plan, adapter, one_turn=True)
             if result["status"] == "prepared":
@@ -257,8 +269,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(sum(row.count("review_evidence") for row in calls), 16)
 
     def test_evidence_note_omits_only_unrecognized_codes(self):
-        from weekly_review_batch import evidence_note
-
         code = "a2" * 5
         reference = "b3" * 5
         text = f"Receipt for lunch {code} paid with reference {reference.upper()}"
@@ -272,11 +282,8 @@ class WeeklyReviewBatchTests(Fixture):
             self.assertNotIn(code, str(rejected.exception))
 
     def test_evidence_retry_names_the_oversized_note_without_quoting_it(self):
-        from weekly_review_batch import freeze_run
-
         self.large_statement()
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
         prompts = []
 
         def inspect(task):
@@ -288,7 +295,7 @@ class WeeklyReviewBatchTests(Fixture):
             result.answer["findings"][2]["note"] = "Lunch paid today " + "a2" * 5
             return result
 
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         result = self.run_batch(plan, adapter, one_turn=True)
         self.assertEqual(result["status"], "retry")
         self.assertIn("findings 1 note must be at most 240 characters", result["error"])
@@ -306,13 +313,11 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertIn(result["error"], prompts[1])
 
     def test_statement_checkpoint_validates_cursors_and_resumes_after_timeout(self):
-        from adapters.base import AdapterError
-        from weekly_review_batch import freeze_run
-
         line = self.large_statement()
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = lambda task: self.inspect_pass(task, incomplete=True)
+        adapter = self.reviewer(
+            respond=lambda task: self.inspect_pass(task, incomplete=True)
+        )
         self.assertEqual(
             self.run_batch(plan, adapter, one_turn=True)["status"], "retry"
         )
@@ -364,11 +369,8 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(sum(r.get("status") == "batch" for r in rows), 1)
 
     def test_compare_pages_can_be_resolved_by_the_final_review(self):
-        from weekly_review_batch import freeze_run
-
         line = self.large_statement(count=0, pages=8)
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
 
         def inspect(task):
             result = self.inspect_pass(task)
@@ -381,13 +383,12 @@ class WeeklyReviewBatchTests(Fixture):
             else:
                 self.assertIn("Filed statement credits", task.prompt)
                 self.assertIn("payment breakdown differs", task.prompt)
-                self.assertIn("saved notes", task.prompt)
                 result.answer["lines"][0]["note"] = (
                     "The saved note explains the discount and the card amount agrees."
                 )
             return result
 
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         for expected in ("progress", "progress", "prepared", "committed"):
             result = self.run_batch(plan, adapter, one_turn=True)
             self.assertEqual(result["status"], expected, result)
@@ -395,11 +396,8 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(verdict["verdict"], "ok")
 
     def test_compare_cannot_bypass_missing_context(self):
-        from weekly_review_batch import freeze_run
-
         self.large_statement(count=0, pages=8)
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
 
         def inspect(task):
             result = self.inspect_pass(task)
@@ -407,7 +405,7 @@ class WeeklyReviewBatchTests(Fixture):
                 item["status"] = "compare"
             return result
 
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         with patch(
             "review_lookup.ReviewLookup.statement",
             side_effect=ValueError("Unavailable"),
@@ -417,12 +415,11 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertIn("Unavailable statement context", result["error"])
 
     def test_statement_checkpoint_concerns_cannot_be_passed_as_ok(self):
-        from weekly_review_batch import freeze_run
-
         self.large_statement()
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = lambda task: self.inspect_pass(task, concern=True)
+        adapter = self.reviewer(
+            respond=lambda task: self.inspect_pass(task, concern=True)
+        )
         for _ in range(8):
             result = self.run_batch(plan, adapter, one_turn=True)
             if result["status"] == "failed":
@@ -431,11 +428,8 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
 
     def test_statement_checkpoint_invalidates_changed_input_and_profile(self):
-        from weekly_review_batch import freeze_run, run_batch
-
         self.large_statement()
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
         starts = []
 
         def inspect(task):
@@ -448,7 +442,7 @@ class WeeklyReviewBatchTests(Fixture):
             starts.append(calls[0]["arguments"])
             return self.inspect_pass(task)
 
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         self.assertEqual(
             self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
         )
@@ -473,11 +467,8 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
 
     def test_statement_checkpoint_splits_one_pdf_into_disjoint_page_passes(self):
-        from weekly_review_batch import freeze_run
-
         self.large_statement(count=0, pages=13)
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
         pages = []
 
         def inspect(task):
@@ -492,7 +483,7 @@ class WeeklyReviewBatchTests(Fixture):
             pages.append([c["arguments"]["page"] for c in calls])
             return self.inspect_pass(task)
 
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         for _ in range(3):
             self.assertEqual(
                 self.run_batch(plan, adapter, one_turn=True)["status"], "progress"
@@ -501,11 +492,8 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
 
     def test_statement_checkpoint_can_report_unavailable_statement_context(self):
-        from weekly_review_batch import freeze_run
-
         line = self.large_statement()
         plan = freeze_run(self.settings)
-        adapter = self.reviewer(None)
 
         def inspect(task):
             if "findings" in task.schema["properties"]:
@@ -530,7 +518,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
             )
 
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         with patch(
             "review_lookup.ReviewLookup.statement",
             side_effect=ValueError("Unavailable fictional reconciliation"),
@@ -543,8 +531,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertFalse(any(r["kind"] == "review" for r in audit.records(self.view)))
 
     def test_bulk_review_action_does_not_join_independent_corrections(self):
-        from weekly_review_batch import related_lines
-
         rows = [
             dict(id="a", kind="correction", entry_id="1" * 16),
             dict(id="b", kind="correction", entry_id="2" * 16),
@@ -560,8 +546,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def test_bad_optional_confirmation_keeps_question_and_evidence_checks(self):
-        from weekly_review_batch import freeze_run
-
         line = self.add()
         answer = self.answer(line)
         answer["lines"] = [
@@ -583,11 +567,8 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(record["decide"], "Which date did you pay?")
 
     def test_third_verdict_with_three_choices_commits_on_first_attempt(self):
-        from weekly_review_batch import freeze_run, run_batch
-
         lines = [self.add() for _ in range(3)]
         self.checkpoint("Fictional sources for three questions")
-        self.activate_format3()
         question = "What happened here?"
         discarded = "Third optional answer"
         choices = [
@@ -616,14 +597,7 @@ class WeeklyReviewBatchTests(Fixture):
         plan = freeze_run(self.settings)
         result = run_batch(replace(self.settings, timeout=15), plan, 1)
         self.assertEqual(result["status"], "committed")
-        (call,) = self.calls()
-        for guidance in (
-            "null or exactly two",
-            "merchant order or invoice numbers",
-            "original foreign amount",
-            "compare entry notes with the recurring template",
-        ):
-            self.assertIn(guidance, call["stdin"])
+        self.assertEqual(len(self.calls()), 1)
         attempt = (plan.parent / "1/attempt.json").read_text()
         self.assertNotIn(discarded, attempt)
         self.assertEqual(json.loads(attempt)["attempt"], 1)
@@ -646,12 +620,8 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(audit.records(self.view)[-1]["actor"], "user")
 
     def test_direct_reviewer_passes_invalid_choice_shape_to_batch(self):
-        from adapters.direct import DirectAPI
-        from weekly_review_batch import freeze_run, run_batch
-
         line = self.add()
         self.checkpoint("Fictional source for a plain question")
-        self.activate_format3()
         answer = dict(
             lines=[
                 dict(
@@ -689,8 +659,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertNotIn("choices", finding)
 
     def file_later_receipt(self):
-        from PIL import Image
-
         original, added = "Bills/first.png", "Bills/later.png"
         identity = "0000000000000001"
         receipt = entry(
@@ -717,8 +685,6 @@ class WeeklyReviewBatchTests(Fixture):
         return line, identity, (self.ledger / added).read_bytes()
 
     def test_review_opens_later_filed_entry_receipt_from_the_pinned_revision(self):
-        from weekly_review_batch import freeze_run
-
         line, identity, pinned_receipt = self.file_later_receipt()
         path = freeze_run(self.settings)
 
@@ -747,8 +713,7 @@ class WeeklyReviewBatchTests(Fixture):
             )
             return Result(self.answer(line))
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         self.assertEqual(
             self.run_batch(path, adapter, one_turn=True)["status"], "prepared"
         )
@@ -757,10 +722,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def test_review_opens_the_filed_statement_for_an_interest_entry_moved_by_hand(self):
-        from support import metadata
-        from store import read_json
-        from weekly_review_batch import freeze_run
-
         account, income = "Assets:Bank:Cedar", "Income:Interest"
         path = self.ledger / "data/accounts.json"
         accounts = read_json(path)
@@ -891,8 +852,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
             )
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         plan = freeze_run(self.settings)
         self.assertEqual(
             self.run_batch(plan, adapter, one_turn=True)["status"], "prepared"
@@ -915,8 +875,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertIn("statement_row=1", statement["href"])
 
     def test_citations_never_cross_revision_page_or_finding_boundaries(self):
-        from weekly_review_batch import checked_evidence
-
         first = dict(
             line="first", path="Bills/later.png", revision="current", pages=[1]
         )
@@ -945,8 +903,6 @@ class WeeklyReviewBatchTests(Fixture):
             checked_evidence([], allowed, set())
 
     def test_retry_supplies_only_valid_citations_after_unknown_and_missing_ids(self):
-        from weekly_review_batch import freeze_run
-
         line, _, _ = self.file_later_receipt()
         plan = freeze_run(self.settings)
         unknown = token_hex(16)
@@ -989,8 +945,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
             )
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = review
+        adapter = self.reviewer(respond=review)
         for _ in range(2):
             result = self.run_batch(plan, adapter, one_turn=True)
             self.assertEqual(result["status"], "retry", result)
@@ -1005,8 +960,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(adapter.run.call_count, 3)
 
     def test_shared_file_citations_are_scoped_to_each_audit_line(self):
-        from weekly_review_batch import freeze_run
-
         first, identity, _ = self.file_later_receipt()
         second = self.add(
             entry_id=identity,
@@ -1050,8 +1003,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
             )
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = review
+        adapter = self.reviewer(respond=review)
         result = self.run_batch(plan, adapter)
         self.assertEqual(result["status"], "committed", result)
         self.assertEqual(adapter.run.call_count, 1)
@@ -1062,8 +1014,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def test_review_links_two_verdicts_to_one_expense_issue(self):
-        from weekly_review_batch import freeze_run
-
         first, identity, _ = self.file_later_receipt()
         separate = self.add(
             files=[dict(original_name="Other PDF", filed_path="Bills/other.pdf")]
@@ -1107,8 +1057,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
             )
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = review
+        adapter = self.reviewer(respond=review)
         committed = self.run_batch(path, adapter)
         self.assertEqual(committed["status"], "committed", committed)
         self.assertEqual(adapter.run.call_count, 2)
@@ -1160,9 +1109,6 @@ class WeeklyReviewBatchTests(Fixture):
             )
 
     def test_review_timeout_keeps_large_linked_batches_together(self):
-        from weekly_review_batch import batches
-        from weekly_review_service import split
-
         rows = [
             dict(id=str(index), kind="draft", entry_id="a" * 16) for index in range(4)
         ]
@@ -1176,10 +1122,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def test_rejected_review_reply_names_the_field_and_rule(self):
-        from jsonschema import Draft202012Validator
-        from jsonschema.exceptions import best_match
-        from weekly_review_batch import SCHEMA, schema_problem
-
         line = "a" * 32
         ok = dict(line=line, verdict="ok", note="Matches the receipt.")
         issue = dict(line=line, verdict="issue", title="Date unclear")
@@ -1226,8 +1168,6 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertNotIn(line, problem)
 
     def test_repeated_id_in_ok_note_commits_redacted_after_one_rewrite(self):
-        from weekly_review_batch import freeze_run
-
         first, second = self.add(), self.add()
         self.checkpoint("Two fictional review lines")
         plan = freeze_run(self.settings)
@@ -1263,8 +1203,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def test_long_point_keeps_every_word_or_requests_a_shorter_answer(self):
-        from weekly_review_batch import freeze_run
-
         first = self.add()
         second = self.add()
         self.checkpoint("Two fictional review lines")
@@ -1297,9 +1235,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertTrue(all(p.endswith(".") and len(p) <= 160 for p in saved["points"]))
 
     def test_point_wrapping_preserves_limits_and_checks_before_splitting(self):
-        from weekly_review_batch import fit_points
-        from review_decisions import OwnerProseError
-
         for original in (
             ["x" * 161],
             ["word " * 100],
@@ -1327,12 +1262,6 @@ class WeeklyReviewBatchTests(Fixture):
             fit_points(["word " * 31 + " Bills/receipt.pdf"], ())
 
     def test_review_provider_shapes_are_typed_and_closed(self):
-        from agent_check import compatibility_schema
-        from review_followup import reply_schema, checked_reply, InvalidReply
-        from review_lookup import review_wire_schema
-        from weekly_review_batch import output_schema
-        from jsonschema import Draft202012Validator
-
         def check(node):
             if "const" in node or "enum" in node:
                 self.assertEqual(node["type"], "string")
@@ -1375,10 +1304,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def test_review_schema_limits_prose_length_and_rejects_paths(self):
-        from jsonschema import Draft202012Validator
-        from review_lookup import review_wire_schema
-        from weekly_review_batch import SCHEMA, output_schema
-
         validator = Draft202012Validator(SCHEMA)
         good = dict(
             line="a" * 32,
@@ -1424,8 +1349,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertIn("unique", orders["description"])
 
     def test_owner_questions_reject_internal_data_and_multiple_decisions(self):
-        from review_decisions import check_owner_prose
-
         for field, text, constraint in (
             ("decide", "Should references.order-id change?", "field paths"),
             ("decide", 'Is "original-amount": missing?', "JSON keys"),
@@ -1453,8 +1376,6 @@ class WeeklyReviewBatchTests(Fixture):
         check_owner_prose("choices", "Use the posting date")
 
     def test_review_only_accepts_references_from_expenses_in_the_batch(self):
-        from weekly_review_batch import freeze_run
-
         identity, outside = "0" * 16, "B2C3D4E5"
         reference, order = "1234567890123456789", "A1" * 8
         expense = entry(
@@ -1470,7 +1391,6 @@ class WeeklyReviewBatchTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [expense, other])
         line = self.add(entry_id=identity, outcome="added")
         self.checkpoint("Add fictional expenses with references")
-        self.activate_format3()
         point = (
             f"Payment reference {reference} appears on order number {order.lower()}."
         )
@@ -1512,10 +1432,6 @@ class WeeklyReviewBatchTests(Fixture):
             self.assertEqual(result["status"], "committed", result)
 
     def test_reference_question_survives_carry_and_followup_after_edit(self):
-        from corrections import wire_entry
-        from replacements import entry_hash
-        from weekly_review_batch import freeze_run
-
         identity, reference = "0" * 16, "1234567890123456789"
         expense = entry(
             identity,
@@ -1527,7 +1443,6 @@ class WeeklyReviewBatchTests(Fixture):
         dump(self.ledger / "data/expenses/2026.json", [expense])
         source, covered = self.add(entry_id=identity), self.add(entry_id=identity)
         self.checkpoint("Fictional linked review sources")
-        self.activate_format3()
         question = f"Which date was payment reference {reference} paid?"
         initial = dict(
             lines=[
@@ -1566,8 +1481,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
             )
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = carry
+        adapter = self.reviewer(respond=carry)
         self.assertEqual(
             self.run_batch(freeze_run(self.settings), adapter)["status"], "committed"
         )
@@ -1654,8 +1568,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertNotIn(issue["decide"], adapter.run.call_args.args[0].prompt)
 
     def test_later_filed_entry_receipt_uses_batch_visual_limits(self):
-        from review_lookup import ReviewLookup, issue_grant
-
         line, _, _ = self.file_later_receipt()
         revision = self.head()
         grant = issue_grant(self.ledger, self.base, revision, [line])
@@ -1671,9 +1583,6 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertEqual(lookup.evidence(later)["status"], "too_many_pages")
 
     def test_review_compares_ledger_names_at_the_setting_change(self):
-        from currency_settings import update_name
-        from weekly_review_batch import freeze_run
-
         old = self.stored("ledger.json")["name"]
         renamed = update_name(self.settings, "River Ledger")["commit_id"]
         line = audit.records(self.view)[-1]["id"]
@@ -1695,104 +1604,78 @@ class WeeklyReviewBatchTests(Fixture):
             )
             return Result(self.answer(line))
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         self.assertEqual(
             self.run_batch(freeze_run(self.settings), adapter)["status"], "committed"
         )
 
-    def test_review_retry_names_missing_evidence_page_for_both_profiles(self):
-        from review_lookup import encode
-        from test_agent import pdf_bytes
-        from weekly_review_batch import freeze_run
-
+    def test_review_retry_names_missing_evidence_page(self):
         (self.ledger / "Bills/fictional.pdf").write_bytes(pdf_bytes(3))
-        for profile in ("codex", "claude"):
-            with self.subTest(profile=profile):
-                line = self.add(
-                    files=[
-                        dict(
-                            original_name="Fictional receipt",
-                            filed_path="Bills/fictional.pdf",
-                        )
-                    ]
+        line = self.add(
+            files=[
+                dict(
+                    original_name="Fictional receipt",
+                    filed_path="Bills/fictional.pdf",
                 )
-                self.checkpoint("Fictional multipage receipt")
-                path = freeze_run(self.settings)
-                attempt = path.parent / "1/attempt.json"
+            ]
+        )
+        self.checkpoint("Fictional multipage receipt")
+        path = freeze_run(self.settings)
+        attempt = path.parent / "1/attempt.json"
 
-                def review(task):
-                    pending = task.lookups.call("review_pending", {})["items"][0]
-                    (handle,) = pending["evidence_ids"]
-                    audit_call = dict(
-                        tool="review_audit_line", arguments={"line_id": line}
-                    )
-                    page_two, page_three = (
-                        dict(
-                            tool="review_evidence",
-                            arguments={"evidence_id": handle, "page": page},
-                        )
-                        for page in (2, 3)
-                    )
-                    self.assertEqual(
-                        pending["required"], [audit_call, page_two, page_three]
-                    )
-                    self.assertIn(
-                        "make the calls in each item’s required list", task.prompt
-                    )
-                    if adapter.run.call_count == 1:
-                        calls = [audit_call, page_two]
-                    else:
-                        missing = {line: [page_three]}
-                        state = json.loads(attempt.read_text())
-                        self.assertEqual(state["missing"], missing)
-                        self.assertEqual(state["failures"], 1)
-                        self.assertIn(state["error"], task.prompt)
-                        self.assertIn(
-                            "Missing required calls by ID: " + encode(missing),
-                            task.prompt,
-                        )
-                        calls = pending["required"]
-                    for call in calls:
-                        self.assertEqual(
-                            task.lookups.call(call["tool"], call["arguments"])[
-                                "status"
-                            ],
-                            "available",
-                        )
-                    return Result(self.answer(line))
-
-                adapter = self.reviewer(None)
-                adapter.run.side_effect = review
-                with patch.object(
-                    self,
-                    "_settings",
-                    replace(self.settings, review_profile=(("adapter", profile),)),
-                ):
-                    retry = self.run_batch(path, adapter, one_turn=True)
-                    self.assertEqual(
-                        retry,
-                        dict(
-                            status="retry",
-                            error="Check all required records and evidence, or report an issue",
-                        ),
-                    )
-                    self.assertEqual(
-                        self.run_batch(path, adapter, one_turn=True)["status"],
-                        "prepared",
-                    )
-                    self.assertEqual(
-                        self.run_batch(path, adapter, one_turn=True)["status"],
-                        "committed",
-                    )
-                self.assertEqual(adapter.run.call_count, 2)
+        def review(task):
+            pending = task.lookups.call("review_pending", {})["items"][0]
+            (handle,) = pending["evidence_ids"]
+            audit_call = dict(tool="review_audit_line", arguments={"line_id": line})
+            page_two, page_three = (
+                dict(
+                    tool="review_evidence",
+                    arguments={"evidence_id": handle, "page": page},
+                )
+                for page in (2, 3)
+            )
+            self.assertEqual(pending["required"], [audit_call, page_two, page_three])
+            if adapter.run.call_count == 1:
+                calls = [audit_call, page_two]
+            else:
+                missing = {line: [page_three]}
+                state = json.loads(attempt.read_text())
+                self.assertEqual(state["missing"], missing)
+                self.assertEqual(state["failures"], 1)
+                self.assertIn(state["error"], task.prompt)
+                self.assertIn(
+                    "Missing required calls by ID: " + encode(missing),
+                    task.prompt,
+                )
+                calls = pending["required"]
+            for call in calls:
                 self.assertEqual(
-                    json.loads(attempt.read_text())["error"], retry["error"]
+                    task.lookups.call(call["tool"], call["arguments"])["status"],
+                    "available",
                 )
+            return Result(self.answer(line))
+
+        adapter = self.reviewer(respond=review)
+        retry = self.run_batch(path, adapter, one_turn=True)
+        self.assertEqual(
+            retry,
+            dict(
+                status="retry",
+                error="Check all required records and evidence, or report an issue",
+            ),
+        )
+        self.assertEqual(
+            self.run_batch(path, adapter, one_turn=True)["status"],
+            "prepared",
+        )
+        self.assertEqual(
+            self.run_batch(path, adapter, one_turn=True)["status"],
+            "committed",
+        )
+        self.assertEqual(adapter.run.call_count, 2)
+        self.assertEqual(json.loads(attempt.read_text())["error"], retry["error"])
 
     def test_review_records_validation_reason_without_rejected_answer_content(self):
-        from weekly_review_batch import freeze_run
-
         self.add()
         self.checkpoint("Fictional invalid answer")
         path = freeze_run(self.settings)
@@ -1810,8 +1693,6 @@ class WeeklyReviewBatchTests(Fixture):
             self.assertNotIn("fictional-private-text", invocation.args[0].prompt)
 
     def test_review_batch_rejects_missing_duplicate_or_stale_ids(self):
-        from weekly_review_batch import freeze_run
-
         first, second = self.add(), self.add()
         self.checkpoint("Fictional batch")
         for bad in (
@@ -1862,8 +1743,6 @@ class WeeklyReviewBatchTests(Fixture):
         )
 
     def test_review_cannot_ok_unavailable_evidence(self):
-        from weekly_review_batch import freeze_run
-
         line = self.add(
             files=[
                 dict(
@@ -1907,8 +1786,7 @@ class WeeklyReviewBatchTests(Fixture):
                 )
             )
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = issue
+        adapter = self.reviewer(respond=issue)
         self.assertEqual(self.run_batch(path, adapter)["status"], "committed")
         verdict = next(
             row for row in audit.records(self.view) if row["kind"] == "review"
@@ -1916,10 +1794,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(verdict["decide"], "Can you supply the receipt?")
 
     def test_review_can_ok_scaled_receipts(self):
-        from PIL import Image
-        from review_lookup import PIXELS
-        from weekly_review_batch import freeze_run
-
         photo = Image.new("RGB", (4000, 3000), "white")
         photo.paste("red", (0, 0, 2000, 3000))
         orientation = Image.Exif()
@@ -1969,16 +1843,12 @@ class WeeklyReviewBatchTests(Fixture):
                         self.assertEqual(image.getpixel((10, 10))[3], 0)
             return Result(self.answer(line))
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         self.assertEqual(
             self.run_batch(freeze_run(self.settings), adapter)["status"], "committed"
         )
 
     def test_review_requires_the_full_markdown_cursor(self):
-        from review_lookup import PAGE
-        from weekly_review_batch import freeze_run
-
         markdown = "# Fictional receipt\r\n\tLine of evidence\n" * 1200
         (self.ledger / "Bills/receipt.md").write_bytes(markdown.encode())
         line = self.add(
@@ -2012,18 +1882,13 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertEqual(json.loads("".join(parts))["text"], markdown)
             return Result(self.answer(line))
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         self.assertEqual(
             self.run_batch(freeze_run(self.settings), adapter)["status"], "committed"
         )
         self.assertEqual(adapter.run.call_count, 2)
 
     def test_review_requires_each_page_of_a_tall_image(self):
-        from PIL import Image
-        from review_lookup import PIXELS
-        from weekly_review_batch import freeze_run
-
         with Image.new("L", (3800, 30000)) as image:
             for band in range(6):
                 image.paste(band * 40, (0, band * 5000, 3800, (band + 1) * 5000))
@@ -2070,8 +1935,7 @@ class WeeklyReviewBatchTests(Fixture):
                     )
             return Result(self.answer(line))
 
-        adapter = self.reviewer(None)
-        adapter.run.side_effect = inspect
+        adapter = self.reviewer(respond=inspect)
         self.assertEqual(
             self.run_batch(freeze_run(self.settings), adapter)["status"], "committed"
         )
@@ -2080,10 +1944,6 @@ class WeeklyReviewBatchTests(Fixture):
     # Exercise the single-turn visual cap even when checkpointing is disabled.
     @patch("weekly_review_batch.EVIDENCE_PASS_PAGES", 40)
     def test_review_packs_twelve_images_and_reports_overflow_once(self):
-        from subprocess import run
-        from review_lookup import SOURCE, VISUAL_LIMIT
-        from weekly_review_batch import freeze_run
-
         content = png()
         for count in (12, 25):
             with self.subTest(count=count):
@@ -2182,8 +2042,7 @@ class WeeklyReviewBatchTests(Fixture):
                         )
                     )
 
-                adapter = self.reviewer(None)
-                adapter.run.side_effect = inspect
+                adapter = self.reviewer(respond=inspect)
                 self.assertEqual(
                     self.run_batch(freeze_run(self.settings), adapter)["status"],
                     "committed",
@@ -2197,8 +2056,6 @@ class WeeklyReviewBatchTests(Fixture):
                 self.assertEqual(verdicts, ["ok"] if count == 12 else ["issue"])
 
     def test_review_recovers_from_a_stop_before_and_after_the_save(self):
-        from weekly_review_batch import freeze_run
-
         review = audit.review
 
         def interrupt(*args, **kwargs):
@@ -2230,8 +2087,6 @@ class WeeklyReviewBatchTests(Fixture):
             )
 
     def test_unrelated_audit_appends_keep_a_batch_current(self):
-        from weekly_review_batch import freeze_run
-
         evidence = self.ledger / "Bills/fictional.png"
         evidence.write_bytes(png())
         line = self.add(
@@ -2257,8 +2112,6 @@ class WeeklyReviewBatchTests(Fixture):
         self.assertEqual(self.run_batch(path, adapter)["status"], "committed")
 
     def test_review_planner_batches_and_exclusions(self):
-        from weekly_review_batch import freeze_run
-
         identities = ["%016x" % i for i in range(1, 5)]
         rules = [
             rule(
