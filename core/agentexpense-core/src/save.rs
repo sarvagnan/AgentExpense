@@ -13,8 +13,7 @@ use crate::documents::{Accounts, Entry, Forecast, Posting, Statements, Trash};
 use crate::ledger::{ACCOUNTS, DocumentError, FORECAST, LedgerChecks, MANIFEST, STATEMENTS};
 use crate::{Decode, Definitions, FieldError};
 
-pub use membership::MembershipError;
-pub use strict::{HistoryIndex, StrictError};
+pub use strict::HistoryIndex;
 
 pub type RawDocuments = IndexMap<String, Arc<Value>>;
 
@@ -157,7 +156,7 @@ impl Documents {
             .is_some_and(|saved| std::ptr::eq(saved, row) || saved == row)
     }
 
-    pub fn check_membership(&self, previous: Option<&Self>) -> Result<Value, MembershipError> {
+    pub fn check_membership(&self, previous: Option<&Self>) -> Result<(), String> {
         membership::check(self, previous)
     }
 
@@ -169,7 +168,7 @@ impl Documents {
         account_order: &[String],
         prices: Option<&str>,
         forecast: impl FnMut(usize) -> Result<Vec<(String, Vec<Posting>)>, E>,
-    ) -> Result<Result<HistoryIndex, StrictError>, E> {
+    ) -> Result<Result<HistoryIndex, String>, E> {
         strict::check(self, baseline, account_order, prices, forecast)
     }
 

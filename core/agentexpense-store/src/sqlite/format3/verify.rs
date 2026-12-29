@@ -4,7 +4,7 @@ use agentexpense_core::documents::{
     Day, ExtensionDefinition, Manifest, Posting, RecurringSettings, Trash,
 };
 use agentexpense_core::ledger::{ACCOUNTS, FORECAST, MANIFEST, SETTINGS, TRASH};
-use agentexpense_core::save::{Documents, HistoryIndex, MembershipError, RawDocuments};
+use agentexpense_core::save::{Documents, HistoryIndex, RawDocuments};
 use agentexpense_core::{Decode, Definitions, parse_json};
 use serde_json::Value;
 
@@ -100,20 +100,7 @@ pub(super) fn candidate(
     let codes = serde_json::from_slice::<Vec<String>>(currencies)?;
     documents.validate_models(trash.as_ref(), &codes)?;
     let raw = documents.raw();
-    let membership = documents.check_membership(previous_docs).map_err(|err| {
-        if previous_docs.is_none() {
-            return err;
-        }
-        documents.check_membership(None).err().unwrap_or_else(|| {
-            MembershipError::Invalid("Incremental and full statement checks disagree".into())
-        })
-    });
-    membership.map_err(|e| {
-        invalid(match e {
-            MembershipError::Invalid(message) | MembershipError::RowDate(message) => message,
-            MembershipError::Unsupported(message) => message.into(),
-        })
-    })?;
+    documents.check_membership(previous_docs).map_err(invalid)?;
 
     let prices = if prices_active(&raw[MANIFEST]) {
         files
@@ -155,13 +142,7 @@ pub(super) fn candidate(
             prices,
             |index| host.forecast(&raw[FORECAST][index]),
         )?
-        .map_err(|error| {
-            invalid(
-                serde_json::to_value(error).expect("serializable strict error")["message"]
-                    .as_str()
-                    .unwrap_or("Strict check failed"),
-            )
-        })?;
+        .map_err(invalid)?;
     Ok(Checked {
         documents,
         history,

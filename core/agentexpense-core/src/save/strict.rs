@@ -1,9 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use serde::Serialize;
-use serde_json::{Value, json};
-
 use super::Documents;
 use crate::documents::{Entry, Posting, day_parts, month_len};
 use crate::ledger::{ACCOUNTS, FORECAST, commodity_symbol};
@@ -11,34 +8,6 @@ use crate::money::{BALANCE_PRECISION, Decimal, unbalanced};
 use crate::unicode::{currency_sign, decimal_digit, decimal_value, letter};
 
 const PRICE_PATH: &str = "data/prices/mutual-funds.prices";
-
-#[derive(Debug, Serialize)]
-pub struct StrictError {
-    kind: &'static str,
-    message: String,
-    refusal: Option<Value>,
-    problems: Vec<String>,
-}
-
-impl StrictError {
-    fn new(kind: &'static str, message: String) -> Self {
-        Self {
-            kind,
-            message,
-            refusal: None,
-            problems: vec![],
-        }
-    }
-
-    fn alongside(mut self, other: Option<Self>) -> Self {
-        if let Some(other) = other {
-            self.message.push_str("; also: ");
-            self.message.push_str(&other.message);
-            self.problems.push(other.message);
-        }
-        self
-    }
-}
 
 fn space(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}')
@@ -94,18 +63,15 @@ fn posting_problem(
     posting: &Posting,
     documents: &Documents,
     declared: &HashSet<&str>,
-) -> Option<(&'static str, String)> {
+) -> Option<String> {
     if let Some(note) = posting.notes.iter().find(|note| posting_date(note)) {
-        return Some((
-            "parseable",
-            format!("a posting note must not set a posting date: {:?}", &**note),
+        return Some(format!(
+            "a posting note must not set a posting date: {:?}",
+            &**note
         ));
     }
     if !documents.accounts.accounts.contains_key(&posting.account) {
-        return Some((
-            "accounts",
-            format!("undeclared account {}", posting.account),
-        ));
+        return Some(format!("undeclared account {}", posting.account));
     }
     let commodities = [
         Some(&posting.commodity),
@@ -119,7 +85,7 @@ fn posting_problem(
         .into_iter()
         .flatten()
         .find(|code| !declared.contains(&***code))
-        .map(|code| ("commodities", format!("undeclared commodity {code}")))
+        .map(|code| format!("undeclared commodity {code}"))
 }
 
 pub(super) fn lines(text: &str) -> impl Iterator<Item = &str> {
@@ -180,7 +146,7 @@ fn number(text: &str) -> bool {
     )
 }
 
-fn price_problem(mut line: &str, declared: &HashSet<&str>) -> Option<(&'static str, String)> {
+fn price_problem(mut line: &str, declared: &HashSet<&str>) -> Option<String> {
     let mut tokens = std::iter::from_fn(|| price_token(&mut line));
     let (Some(("", "P")), Some(day), Some(commodity), Some(first), Some(second), None) = (
         tokens.next(),
@@ -190,29 +156,22 @@ fn price_problem(mut line: &str, declared: &HashSet<&str>) -> Option<(&'static s
         tokens.next(),
         tokens.next(),
     ) else {
-        return Some(("parseable", "unrecognized price directive".into()));
+        return Some("unrecognized price directive".into());
     };
     if !price_date(day.1) {
-        return Some((
-            "parseable",
-            "a price date is a year, month and day, such as 2026-09-28".into(),
-        ));
+        return Some("a price date is a year, month and day, such as 2026-09-28".into());
     }
     let unit = if number(first.1) {
         second
     } else if number(second.1) {
         first
     } else {
-        return Some((
-            "parseable",
-            "a price is a decimal number and its commodity".into(),
-        ));
+        return Some("a price is a decimal number and its commodity".into());
     };
     for (_, bare) in [commodity, unit] {
         if !bare.is_empty() && !bare.chars().all(letter) && !bare.chars().all(currency_sign) {
-            return Some((
-                "parseable",
-                format!("quote the commodity {bare}: only letters or currency signs go unquoted"),
+            return Some(format!(
+                "quote the commodity {bare}: only letters or currency signs go unquoted"
             ));
         }
     }
@@ -221,7 +180,7 @@ fn price_problem(mut line: &str, declared: &HashSet<&str>) -> Option<(&'static s
         .map(|(quoted, bare)| if quoted.is_empty() { bare } else { quoted })
         .find(|symbol| !declared.contains(symbol))
         .filter(|symbol| !symbol.is_empty())
-        .map(|symbol| ("commodities", format!("undeclared commodity {symbol}")))
+        .map(|symbol| format!("undeclared commodity {symbol}"))
 }
 
 fn period_allowed(period: &str) -> bool {
@@ -262,16 +221,13 @@ fn journal<E>(
     account_order: &[String],
     prices: Option<&str>,
     forecast: &mut impl FnMut(usize) -> Result<Vec<(String, Vec<Posting>)>, E>,
-) -> Result<Option<StrictError>, E> {
+) -> Result<Option<String>, E> {
     let mut declared = HashSet::new();
     for directive in &candidate.accounts.commodities.0 {
         let Some(symbol) = commodity_symbol(directive) else {
-            return Ok(Some(StrictError::new(
-                "parseable",
-                format!(
-                    "Commodity directive {:?} must be one symbol (quoted when it holds anything but letters or currency signs), or an amount with \".\" as its decimal mark, such as 1,000.00 INR",
-                    &**directive
-                ),
+            return Ok(Some(format!(
+                "Commodity directive {:?} must be one symbol (quoted when it holds anything but letters or currency signs), or an amount with \".\" as its decimal mark, such as 1,000.00 INR",
+                &**directive
             )));
         };
         declared.insert(symbol);
@@ -280,10 +236,7 @@ fn journal<E>(
     if previous.is_none() {
         for name in account_order {
             if let Some(problem) = account_problem(name) {
-                return Ok(Some(StrictError::new(
-                    "parseable",
-                    format!("Account name {name:?} has {problem}"),
-                )));
+                return Ok(Some(format!("Account name {name:?} has {problem}")));
             }
         }
     }
@@ -292,12 +245,9 @@ fn journal<E>(
     years.sort_unstable();
     for entry in years.into_iter().flat_map(|year| &candidate.years[year]) {
         if &*entry.date < last_day {
-            return Ok(Some(StrictError::new(
-                "ordereddates",
-                format!(
-                    "{}: dates out of order ({} after {last_day})",
-                    entry.id, entry.date
-                ),
+            return Ok(Some(format!(
+                "{}: dates out of order ({} after {last_day})",
+                entry.id, entry.date
             )));
         }
         last_day = &entry.date;
@@ -309,40 +259,31 @@ fn journal<E>(
             continue;
         }
         for posting in &entry.postings.0 {
-            if let Some((kind, problem)) = posting_problem(posting, candidate, &declared) {
-                return Ok(Some(StrictError::new(
-                    kind,
-                    format!("{}: {problem}", entry.id),
-                )));
+            if let Some(problem) = posting_problem(posting, candidate, &declared) {
+                return Ok(Some(format!("{}: {problem}", entry.id)));
             }
         }
     }
     if previous.is_none_or(|old| old.raw[FORECAST] != candidate.raw[FORECAST]) {
         for (index, rule) in candidate.rules.0.iter().enumerate() {
-            let error = |kind, text| {
-                Some(StrictError::new(
-                    kind,
-                    format!(
-                        "Forecast rule {} ({}) fails strict validation: {text}",
-                        rule.id, rule.description
-                    ),
+            let error = |text| {
+                Some(format!(
+                    "Forecast rule {} ({}) fails strict validation: {text}",
+                    rule.id, rule.description
                 ))
             };
             for (period, postings) in forecast(index)? {
                 if !period_allowed(&period) {
-                    return Ok(error(
-                        "forecast",
-                        format!("unsupported period \"{period}\""),
-                    ));
+                    return Ok(error(format!("unsupported period \"{period}\"")));
                 }
                 if let Some(problem) = unbalanced(postings.iter().map(Posting::balance_line)) {
-                    return Ok(error("balanced", problem));
+                    return Ok(error(problem));
                 }
-                if let Some((kind, problem)) = postings
+                if let Some(problem) = postings
                     .iter()
                     .find_map(|p| posting_problem(p, candidate, &declared))
                 {
-                    return Ok(error(kind, problem));
+                    return Ok(error(problem));
                 }
             }
         }
@@ -352,12 +293,9 @@ fn journal<E>(
             let line = line.trim_start_matches(space);
             if !line.is_empty()
                 && !line.starts_with([';', '#', '*'])
-                && let Some((kind, problem)) = price_problem(line, &declared)
+                && let Some(problem) = price_problem(line, &declared)
             {
-                return Ok(Some(StrictError::new(
-                    kind,
-                    format!("{PRICE_PATH}:{}: {problem}", index + 1),
-                )));
+                return Ok(Some(format!("{PRICE_PATH}:{}: {problem}", index + 1)));
             }
         }
     }
@@ -442,9 +380,7 @@ fn history_index(entries: &[&Entry], previous: Option<&HistoryIndex>) -> Option<
     Some(current)
 }
 
-fn assertion_error(candidate: &Documents, entries: &[&Entry]) -> Option<StrictError> {
-    use crate::documents::Statement::Bank;
-
+fn assertion_error(entries: &[&Entry]) -> Option<String> {
     let mut balances: HashMap<(&str, &str), Decimal> = HashMap::new();
     for entry in entries {
         for posting in &entry.postings.0 {
@@ -462,47 +398,11 @@ fn assertion_error(candidate: &Documents, entries: &[&Entry]) -> Option<StrictEr
             if actual.equals(expected) {
                 continue;
             }
-            let label = candidate
-                .accounts
-                .accounts
-                .get(account)
-                .and_then(|a| a.label())
-                .unwrap_or_else(|| account.rsplit(':').next().unwrap_or(account));
-            let mut source = json!({"kind": "balance", "label": label, "date": entry.date});
-            if let Some(path) = candidate
-                .statements
-                .iter()
-                .find_map(|statement| match statement {
-                    Bank(row)
-                        if row.assertion_id.as_ref() == Some(&entry.id)
-                            && row.account == posting.account =>
-                    {
-                        Some(&row.source)
-                    }
-                    _ => None,
-                })
-            {
-                source["kind"] = json!("statement");
-                source["path"] = json!(path);
-            }
-            let difference = actual
-                .add(&expected.clone().negate())
-                .rounded(BALANCE_PRECISION)
-                .fixed();
             let (asserted, calculated) = (expected.fixed(), actual.fixed());
-            let mut error = StrictError::new(
-                "assertions",
-                format!(
-                    "Balance assertion failed in {account} on {} ({}): asserted {asserted} {commodity}, calculated {calculated} {commodity}",
-                    entry.date, entry.id
-                ),
-            );
-            error.refusal = Some(json!({
-                "kind": "confirmed_balance", "account": account, "account_label": label, "date": entry.date,
-                "entry_id": entry.id, "source": source, "commodity": commodity, "asserted": asserted,
-                "calculated": calculated, "difference": difference, "possible_duplicates": [], "detail": "",
-            }));
-            return Some(error);
+            return Some(format!(
+                "Balance assertion failed in {account} on {} ({}): asserted {asserted} {commodity}, calculated {calculated} {commodity}",
+                entry.date, entry.id
+            ));
         }
     }
     None
@@ -514,7 +414,7 @@ pub(super) fn check<E>(
     account_order: &[String],
     prices: Option<&str>,
     mut forecast: impl FnMut(usize) -> Result<Vec<(String, Vec<Posting>)>, E>,
-) -> Result<Result<HistoryIndex, StrictError>, E> {
+) -> Result<Result<HistoryIndex, String>, E> {
     let entries = candidate.entries();
     let other = journal(
         candidate,
@@ -534,15 +434,10 @@ pub(super) fn check<E>(
         other
     };
 
-    let refusal = if let Some(error) = assertion_error(candidate, &entries) {
-        error.alongside(other)
-    } else {
-        other.unwrap_or_else(|| {
-            StrictError::new(
-                "disagreement",
-                "Incremental and full ledger checks disagree; save refused".into(),
-            )
-        })
+    let refusal = match (assertion_error(&entries), other) {
+        (Some(assertion), Some(problem)) => format!("{assertion}; also: {problem}"),
+        (Some(problem), None) | (None, Some(problem)) => problem,
+        (None, None) => "Incremental and full ledger checks disagree; save refused".into(),
     };
     Ok(Err(refusal))
 }
