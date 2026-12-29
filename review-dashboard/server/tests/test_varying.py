@@ -278,6 +278,78 @@ class VaryingTests(Fixture):
         self.assertEqual(line["bill"]["evidence"], [source])
         self.assertTrue(self.ledger_clean())
 
+    def test_native_amount_check_failure_leaves_payment_form_ready_for_retry(self):
+        rule = self.seed()
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+            path = f"/api/drafts/{identity}/usual"
+            body = dict(
+                self.rule_card(client, rule["id"]), amount="125.00", date="2026-11-15"
+            )
+            before = self.bytes()
+            with (
+                self.assertLogs("write_commands", "WARNING") as log,
+                patch(
+                    "agentexpense_core.rule_effect",
+                    side_effect=RuntimeError("Fictional private clinic"),
+                ),
+            ):
+                failed = client.post(path, json=body)
+                self.assertEqual(failed.status_code, 409, failed.text)
+                self.assertIn("This was not saved. You can try again.", failed.text)
+            self.assertIn(
+                "Rust rule effect amount_check failed (RuntimeError)", log.output[0]
+            )
+            self.assertNotIn("Fictional private clinic", "\n".join(log.output))
+            self.assertNotIn("Traceback", "\n".join(log.output))
+            self.assertEqual(self.bytes(), before)
+            draft = client.app.state.drafts.get(identity)
+            self.assertEqual(draft["state"], "editing")
+            self.assertNotIn("usual_payment", draft)
+            retried = client.post(path, json=body)
+            self.assertEqual(retried.status_code, 200, retried.text)
+            client.app.state.worker.process(client.app.state.drafts.get(identity))
+            self.assertEqual(client.app.state.drafts.get(identity)["state"], "added")
+
+    def test_native_final_bill_plan_failure_leaves_the_draft_retryable(self):
+        rule = self.seed()
+        with self.client(worker=False) as client:
+            worker, drafts = client.app.state.worker, client.app.state.drafts
+            identity = self.create(client)
+            path = f"/api/drafts/{identity}"
+            body = dict(
+                self.rule_card(client, rule["id"]),
+                amount="125.00",
+                date="2026-11-01",
+                file_kinds={f["id"]: "receipt" for f in drafts.get(identity)["files"]},
+            )
+            queued = client.post(path + "/bill", json=body)
+            self.assertEqual(queued.status_code, 200, queued.text)
+            before = self.bytes()
+            with (
+                self.assertLogs("write_commands", "WARNING") as log,
+                patch(
+                    "agentexpense_core.plan_write",
+                    side_effect=RuntimeError("Fictional private clinic"),
+                ),
+            ):
+                worker.run_draft(*worker.start_draft(drafts.get(identity)))
+                failed = drafts.get(identity)
+                self.assertEqual(failed["state"], "failed")
+                self.assertEqual(
+                    failed["error"], "This was not saved. You can try again."
+                )
+            self.assertIn("Rust rules planning failed (RuntimeError)", log.output[0])
+            self.assertNotIn("Fictional private clinic", "\n".join(log.output))
+            self.assertNotIn("Traceback", "\n".join(log.output))
+            self.assertEqual(self.bytes(), before)
+            retried = client.post(path + "/retry")
+            self.assertEqual(retried.status_code, 200, retried.text)
+            worker.run_draft(*worker.start_draft(drafts.get(identity)))
+            self.assertEqual(drafts.get(identity)["result"]["outcome"], "bill")
+            [line] = records(self.view)
+            self.assertEqual(line["rule_action"], "bill-saved")
+
     def test_amount_check_explicit_doubts_on_payment_and_bill(self):
         r = self.seed()
         drafts = Drafts(self.ledger)

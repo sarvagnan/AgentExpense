@@ -16,7 +16,6 @@ from settings import UPLOAD_FILE_BYTES
 from audit import records, reject_invisible
 from store import entries, load_readonly
 import format3_review as archive
-from core_reads import PinnedCore
 
 PAGE, HISTORY_BYTES, PIXELS = 24 * 1024, 16 * 1024 * 1024, 4_000_000
 SOURCE = UPLOAD_FILE_BYTES
@@ -353,7 +352,9 @@ class ReviewLookup:
 
     @cached_property
     def core(self):
-        return PinnedCore(self.ledger)
+        from agentexpense_core import load_snapshot
+
+        return load_snapshot(self.ledger)
 
     @cached_property
     def audit_rows(self):
@@ -934,19 +935,15 @@ class ReviewLookup:
         if changes is None:
             return None
 
-        def query(snapshot):
-            raw = snapshot.entry_text(entry_id)
-            handles = self.evidence_handles_text(
-                entry_id if raw is not None else None, raw or "{}"
-            )
-            body = snapshot.review_entry_text(
-                entry_id, encode(changes), encode(handles)
-            )
-            body = body[:-1] + "," + self.entry_context_text(raw, entry_id) + "}"
-            page = self.page_slice("entry", [entry_id], body, cursor)
-            return snapshot.review_reply(wire_id, *(page or (None, None)))
-
-        return self.core.read(query, lambda: None)
+        snapshot = self.core
+        raw = snapshot.entry_text(entry_id)
+        handles = self.evidence_handles_text(
+            entry_id if raw is not None else None, raw or "{}"
+        )
+        body = snapshot.review_entry_text(entry_id, encode(changes), encode(handles))
+        body = body[:-1] + "," + self.entry_context_text(raw, entry_id) + "}"
+        page = self.page_slice("entry", [entry_id], body, cursor)
+        return snapshot.review_reply(wire_id, *(page or (None, None)))
 
     def balance_checks(self, item):
         """Confirmed balances that cover this entry; a date change must move them too."""

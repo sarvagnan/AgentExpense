@@ -405,47 +405,21 @@ def payment_history(rule, actual, accounts):
         else None
     )
 
-    if memo is not None:
-        by_rule, unlinked_by_ident, unlinked_by_main = _payment_history_index(
-            actual, accounts, memo
-        )
-        matched = [(i, e) for i, e, c in by_rule.get(rule_id, ()) if c == currency]
-        pool = (
-            unlinked_by_ident.get(rule_ident, ())
-            if rule_ident is not None
-            else unlinked_by_main.get(rule_main_tuple, ())
-            if rule_main_tuple is not None
-            else ()
-        )
-        if rule_words:
-            for i, e, c in pool:
-                if c == currency and (_payee_words(e["description"]) & rule_words):
-                    matched.append((i, e))
-    else:
-        matched = []
-        for i, entry in enumerate(actual):
-            link = entry["rule"]
-            if entry["status"] != "confirmed" and not (link and link["id"] == rule_id):
-                continue
-            simple = _simple_info(
-                entry, points, investments, payers, points_accts, history=True
-            )
-            if simple is None or simple[1]["commodity"] != currency:
-                continue
-            if link:
-                if link["id"] == rule_id:
-                    matched.append((i, entry))
-            else:
-                if not (
-                    rule_words and (_payee_words(entry["description"]) & rule_words)
-                ):
-                    continue
-                e_main_t = (simple[0]["account"],)
-                if rule_ident is not None:
-                    if (e_main_t, simple[1]["account"]) == rule_ident:
-                        matched.append((i, entry))
-                elif rule_main_tuple is not None and e_main_t == rule_main_tuple:
-                    matched.append((i, entry))
+    by_rule, unlinked_by_ident, unlinked_by_main = _payment_history_index(
+        actual, accounts, {} if memo is None else memo
+    )
+    matched = [(i, e) for i, e, c in by_rule.get(rule_id, ()) if c == currency]
+    pool = (
+        unlinked_by_ident.get(rule_ident, ())
+        if rule_ident is not None
+        else unlinked_by_main.get(rule_main_tuple, ())
+        if rule_main_tuple is not None
+        else ()
+    )
+    if rule_words:
+        for i, e, c in pool:
+            if c == currency and (_payee_words(e["description"]) & rule_words):
+                matched.append((i, e))
 
     # Stable reverse order also respects ledger ordering for same-day payments.
     matched.sort(key=lambda pair: (pair[1]["date"], pair[0]), reverse=True)
@@ -498,25 +472,6 @@ def varying_details(rule, actual, accounts, *, paid=None):
             max=format(max(recent), "f") if recent else None,
         )
     )
-
-
-def amount_check(rule, value, actual, accounts):
-    if rule["amount"] != "varies":
-        return None
-    # Six payments reflect recent variation. The wide range asks only about outliers.
-    recent = [
-        Decimal(history_amount(e, accounts))
-        for e in payment_history(rule, actual, accounts)[:6]
-    ]
-    value = Decimal(value)
-    if recent and (value > 2 * max(recent) or value < min(recent) / 2):
-        return dict(
-            amount=format(value, "f"),
-            min=format(min(recent), "f"),
-            max=format(max(recent), "f"),
-            currency=main_postings(rule, accounts)[0]["commodity"],
-        )
-    return None
 
 
 def amount_doubt(check):
@@ -815,17 +770,6 @@ def match_text(rules, text, accounts, today, currency=None, locale=None, *, inde
     )
 
 
-def suppressed(entry, rules, accounts):
-    removed = [
-        r
-        for r in rules
-        if r["lifecycle"] == "removed"
-        and same_payment(entry, r, accounts)
-        and payee_match(entry, r)
-    ]
-    return max(removed, key=lambda r: r["removal"]["date"]) if removed else None
-
-
 SUBSCRIPTION_PERIODS = (
     (
         "year",
@@ -848,65 +792,29 @@ SUBSCRIPTION_PERIODS = (
 )
 
 
-def _build_candidate_rule(
-    entry,
-    history,
-    removal,
-    accounts,
-    today,
-    today_date,
-    text,
-    billing_period,
-    points,
-):
-    typed = _words_frozen(text) if text else frozenset()
-    subscription = bool(
-        billing_period or typed & {"subscription", "membership", "renewal"}
-    ) and not any(w.startswith("cancel") for w in typed)
+def _build_candidate_rule(entry, history, removal, today, today_date, points):
     entry_date = entry["date"]
     previous = max(
         (e for e in history if e["date"] < entry_date),
         key=lambda e: e["date"],
         default=None,
     )
-    if removal and not previous:
-        return None
-    if not subscription and not previous:
+    if not previous:
         return None
     entry_day = date.fromisoformat(entry_date)
-    if previous:
-        prev_day = date.fromisoformat(previous["date"])
-        days = (entry_day - prev_day).days
-        consecutive = (
-            entry_day.year - prev_day.year
-        ) * 12 + entry_day.month - prev_day.month == 1
-    else:
-        days = 0
-        consecutive = False
-    # A plausible monthly gap allows billing shifts. Recent history keeps old patterns from reactivating.
+    prev_day = date.fromisoformat(previous["date"])
+    days = (entry_day - prev_day).days
+    consecutive = (
+        entry_day.year - prev_day.year
+    ) * 12 + entry_day.month - prev_day.month == 1
     recent = 0 <= (today_date - entry_day).days <= 40
-    automatic = subscription or recent and consecutive and 25 <= days <= 35
-    if removal:
-        automatic = bool(recent and consecutive and 25 <= days <= 35)
+    automatic = recent and consecutive and 25 <= days <= 35
     origin = {
-        "kind": "subscription-words" if subscription else "monthly-history",
-        "words": text if subscription else None,
-        "entry-ids": [previous["id"], entry["id"]] if previous else [entry["id"]],
+        "kind": "monthly-history",
+        "words": None,
+        "entry-ids": [previous["id"], entry["id"]],
         "came-back": bool(removal),
     }
-    if subscription and billing_period:
-        every, interval = (
-            ("month", 3) if billing_period == "quarter" else (billing_period, 1)
-        )
-    else:
-        every, interval = next(
-            (
-                (unit, count)
-                for unit, count, pattern in SUBSCRIPTION_PERIODS
-                if subscription and pattern.search(text)
-            ),
-            ("month", 1),
-        )
     postings = (
         deepcopy(entry["postings"])
         if not points
@@ -920,9 +828,9 @@ def _build_candidate_rule(
         status="confirmed",
         description=entry["description"],
         schedule={
-            "every": every,
+            "every": "month",
             "from": entry_date,
-            "interval": interval,
+            "interval": 1,
             "anchor-day": None,
         },
         origin=origin,
@@ -943,120 +851,6 @@ def _build_candidate_rule(
         reason="monthly-history"
         if automatic
         else "Confirm an irregular or older payment pattern",
-    )
-
-
-def candidate(
-    entry, actual, rules, accounts, settings, today, text="", *, billing_period=None
-):
-    """Return a new rule or a weaker suggestion; never writes or calls an agent."""
-    if entry["status"] != "confirmed":
-        return None
-    memo = _PASS.get()
-    points, investments, payers, points_accts = _acct_info(accounts)
-    entry_ident = (
-        identity(entry, accounts)
-        if memo is not None
-        else _identity_fast(entry, points, investments, payers, points_accts)
-    )
-    if not entry_ident:
-        return None
-    removed_evidence = {
-        eid
-        for rule in rules
-        if rule["lifecycle"] == "removed"
-        for eid in rule["removal"]["entry-ids"]
-    }
-    if entry["id"] in removed_evidence:
-        return None
-    main_tuple = entry_ident[0]
-    main_accounts = set(main_tuple)
-    for r in rules:
-        if active(r):
-            r_main = _main_postings_fast(r, points, investments)
-            if any(p["account"] in main_accounts for p in r_main):
-                return None
-    e_words = _payee_words(entry["description"])
-    removed_matches = []
-    for r in rules:
-        life = r["lifecycle"]
-        if life not in ("paused", "ended", "removed"):
-            continue
-        if not (e_words and (e_words & _payee_words(r["description"]))):
-            continue
-        r_ident = _identity_fast(r, points, investments, payers, points_accts)
-        if r_ident is not None:
-            matched = entry_ident == r_ident
-        else:
-            r_main = _main_postings_fast(r, points, investments)
-            matched = bool(r_main) and main_tuple == tuple(
-                sorted({p["account"] for p in r_main})
-            )
-        if not matched:
-            continue
-        if life in ("paused", "ended"):
-            return None
-        removed_matches.append(r)
-    never_prefixes = settings.get("never-automatic", [])
-    if never_prefixes and any(
-        acct == prefix or acct.startswith(prefix + ":")
-        for prefix in never_prefixes
-        for acct in main_tuple
-    ):
-        return None
-    removal = (
-        max(removed_matches, key=lambda r: r["removal"]["date"])
-        if removed_matches
-        else None
-    )
-    if removal and entry["date"] <= removal["removal"]["date"]:
-        return None
-    removal_date = removal["removal"]["date"] if removal else None
-    removal_ids = set(removal["removal"]["entry-ids"]) if removal else frozenset()
-    entry_id = entry["id"]
-    entry_date = entry["date"]
-    entry_amt = _amounts_fast(entry, points, investments)
-    history = []
-    if e_words and entry_amt:
-        for e in actual:
-            if (
-                e["id"] == entry_id
-                or e["date"] == entry_date
-                or e["status"] != "confirmed"
-                or e["id"] in removed_evidence
-            ):
-                continue
-            if removal_date is not None and (
-                e["date"] <= removal_date or e["id"] in removal_ids
-            ):
-                continue
-            if not (e_words & _payee_words(e["description"])):
-                continue
-            other_ident = (
-                identity(e, accounts)
-                if memo is not None
-                else _identity_fast(e, points, investments, payers, points_accts)
-            )
-            if other_ident != entry_ident:
-                continue
-            other_amt = _amounts_fast(e, points, investments)
-            ok = (
-                _within_ten_amounts(entry_amt, other_amt)
-                if e["date"] < entry_date
-                else _within_ten_amounts(other_amt, entry_amt)
-            )
-            if ok:
-                history.append(e)
-    return _build_candidate_rule(
-        entry,
-        history,
-        removal,
-        accounts,
-        today,
-        date.fromisoformat(today),
-        text,
-        billing_period,
-        points,
     )
 
 
@@ -1223,7 +1017,7 @@ def detect(actual, rules, accounts, settings, today):
         if not history:
             continue
         found = _build_candidate_rule(
-            entry, history, removal, accounts, today, today_date, "", None, points
+            entry, history, removal, today, today_date, points
         )
         if found:
             if found["automatic"]:

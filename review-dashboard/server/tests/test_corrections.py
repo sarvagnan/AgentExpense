@@ -253,6 +253,40 @@ class CorrectionTests(Fixture):
             self.assertEqual(drafts.get(draft_id)["state"], "added")
             self.assertEqual(len(records(self.view)), 1)
 
+    def test_native_correction_failure_leaves_the_form_ready_for_retry(self):
+        entry = self.seed(rule=True)
+        with self.client(worker=False) as client:
+            url = "/api/entries/" + entry["id"]
+            draft_id = client.post(url + "/correction-form").json()["id"]
+            url += f"/corrections/{draft_id}"
+            body = dict(self.body(entry), draft_id=draft_id)
+            body["proposal"]["entry"]["description"] = "Saved on retry"
+            before = self.bytes()
+            with (
+                self.assertLogs("write_commands", "WARNING") as log,
+                patch(
+                    "agentexpense_core.rule_effect",
+                    side_effect=RuntimeError("Fictional private clinic"),
+                ),
+            ):
+                failed = client.post(url, json=body)
+                self.assertEqual(failed.status_code, 409, failed.text)
+                self.assertIn("This was not saved. You can try again.", failed.text)
+            self.assertIn(
+                "Rust rule effect correction failed (RuntimeError)", log.output[0]
+            )
+            self.assertNotIn("Fictional private clinic", "\n".join(log.output))
+            self.assertNotIn("Traceback", "\n".join(log.output))
+            self.assertEqual(self.bytes(), before)
+            draft = client.app.state.drafts.get(draft_id)
+            self.assertNotIn("correction_save", draft)
+            self.assertEqual(draft["state"], "question")
+            retried = client.post(url, json=body)
+            self.assertEqual(retried.status_code, 200, retried.text)
+            self.assertEqual(retried.json()["description"], "Saved on retry")
+            self.assertTrue(client.post(url, json=body).json()["replayed"])
+            self.assertEqual(len(records(self.view)), 1)
+
     def test_correction_after_cancel_reports_a_plain_conflict(self):
         e = self.seed()
         with self.client(worker=False) as client:
@@ -1198,16 +1232,16 @@ class CorrectionTests(Fixture):
         entry.update(id="b" * 16, date="2026-11-29")
         entry["rule"] = None
         docs[self.ledger / "data/expenses/2026.json"].append(entry)
-        for path, value in docs.items():
-            dump(path, value)
         drafts = Drafts(self.ledger)
         draft = drafts.create("Willow monthly membership")
         draft["declined_rules"] = [rule["id"]]
         draft["client_time"] = "2026-11-30T12:00:00+00:00"
-        result = addition_effects(self.ledger, entry["id"], draft)
+        result = addition_effects(
+            self.ledger, entry["id"], draft, documents=docs, lines=[]
+        )
         self.assertEqual(result["made_rules"], [])
         self.assertEqual(result["resume_rules"], [])
-        self.assertEqual(len(self.load()[self.ledger / "data/forecast.json"]), 1)
+        self.assertEqual(len(docs[self.ledger / "data/forecast.json"]), 1)
 
     def test_total_outgoing_split_refund_and_incoming_repayment(self):
         code = self.stored("ledger.json")["defaultCurrency"]

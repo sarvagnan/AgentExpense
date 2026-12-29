@@ -4,25 +4,16 @@ import secrets
 
 from add_edit_commands import copy_facts, relative_documents
 from store import entries, new_id
-from write_plan import WriteRefusal, log
+from write_plan import NativePlanningError, WriteRefusal, log
 
 
-def core_enabled():
-    try:
-        from agentexpense_core import rule_effect
-    except ImportError:
-        return False
-    return callable(rule_effect)
-
-
-def ledger_facts(root, documents, actual, *forms, rules=None):
+def ledger_facts(root, documents, actual, *forms):
     # Python supplies lexical facts with exactly its Unicode case folding and
     # word boundaries. Rust determines matches, dates, and financial changes.
     from recurring import words
 
     accounts = documents[root / "data/accounts.json"]["accounts"]
-    if rules is None:
-        rules = documents[root / "data/forecast.json"]
+    rules = documents[root / "data/forecast.json"]
     vocabulary = {}
     for item in (*actual, *rules, *forms):
         if not isinstance(item, dict):
@@ -63,21 +54,19 @@ def ledger_facts(root, documents, actual, *forms, rules=None):
     )
 
 
-def effect(command, facts, *, fallback=True):
-    from agentexpense_core import rule_effect
-
+def effect(command, facts):
+    operation = next(iter(command))
     try:
+        from agentexpense_core import rule_effect
+
         outcome, refusal = rule_effect(command, facts, lambda: secrets.token_hex(8))
-        if refusal and refusal["code"] == "missing_facts":
-            raise RuntimeError(refusal["message"])
     except Exception as error:
-        if not fallback:
-            raise RuntimeError(
-                "Rust could not plan the recurring payment for this statement"
-            ) from error
-        log.warning("Rust rule planning fell back to Python (%s)", type(error).__name__)
-        return None
+        log.error("Rust rule effect %s failed (%s)", operation, type(error).__name__)
+        raise NativePlanningError from None
     if refusal:
+        if refusal["code"] == "missing_facts":
+            log.error("Rust rule effect %s failed (missing_facts)", operation)
+            raise NativePlanningError
         raise WriteRefusal(refusal)
     return outcome
 
@@ -88,20 +77,7 @@ def apply_effect(outcome, rules, entry):
     return outcome["result"]["result"]
 
 
-def addition(
-    root,
-    documents,
-    actual,
-    entry,
-    draft,
-    billing_period,
-    update_rule,
-    *,
-    statement=False,
-    batch=None,
-):
-    if not core_enabled():
-        return None
+def addition(root, documents, actual, entry, draft, billing_period, update_rule):
     from recurring import SUBSCRIPTION_PERIODS, words
     from rules_service import digest
 
@@ -118,17 +94,7 @@ def addition(
             ),
             ("month", 1),
         )
-    rules = None
-    if batch is not None:
-        # Reuse the statement transaction's ordered indices to avoid revisiting
-        # unrelated payments on every row.
-        rules = batch.matching_rules(entry)
-        accounts = documents[root / "data/accounts.json"]["accounts"]
-        related = {
-            row["id"]: row for rule in rules for row in batch.history(rule, accounts)
-        }
-        actual = sorted(related.values(), key=lambda row: batch.order[row["id"]])
-    facts = ledger_facts(root, documents, actual, entry, rules=rules)
+    facts = ledger_facts(root, documents, actual, entry)
     usual = draft.get("usual_payment")
     rule = next(
         (rule for rule in facts["rules"] if usual and rule["id"] == usual["rule_id"]),
@@ -149,31 +115,16 @@ def addition(
                     rule and digest(rule) == draft["usual_rule_hash"]
                 ),
                 update_rule=update_rule,
-                statement=statement,
-                pending=[identity for identity in related if identity in batch.pending]
-                if batch is not None
-                else [],
+                statement=False,
+                pending=[],
             )
         },
         facts,
-        fallback=not statement,
     )
-    if outcome is None:
-        return None
-    if batch is None:
-        return apply_effect(outcome, facts["rules"], entry)
-    entry.update(outcome["result"]["entry"])
-    if entry["rule"]:
-        identity = entry["rule"]["id"]
-        linked = next(rule for rule in outcome["rules"] if rule["id"] == identity)
-        documents[root / "data/forecast.json"][batch.positions[identity]] = linked
-        batch.linked(entry, linked)
-    return outcome["result"]["result"]
+    return apply_effect(outcome, facts["rules"], entry)
 
 
 def correction(root, documents, before, after, lines, chosen=(), due=None):
-    if not core_enabled():
-        return None
     from rules_service import ignored_entries
 
     facts = ledger_facts(root, documents, entries(documents), before)
@@ -196,9 +147,7 @@ def correction(root, documents, before, after, lines, chosen=(), due=None):
         },
         facts,
     )
-    if outcome is not None:
-        return apply_effect(outcome, facts["rules"], after)
-    return None
+    return apply_effect(outcome, facts["rules"], after)
 
 
 def check_sources(root, rule, form):
@@ -306,8 +255,6 @@ def operate(
             if not evidence or not any(entry["id"] == evidence[-1] for entry in actual):
                 raise ValueError("The suggestion evidence changed; reload rules")
         detected = effect({"detect": today(clock)}, facts)
-        if detected is None:
-            raise ValueError("Could not plan the recurring rule change")
         if action == "backfill":
             backfilled = detected["result"]["rules"]
             if selected:

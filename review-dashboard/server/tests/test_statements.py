@@ -1390,6 +1390,56 @@ class StatementTests(Fixture):
                         self.assertEqual(saved["result"]["added"], 2)
                         self.assertTrue(self.ledger_clean())
 
+    def test_native_statement_failure_preserves_the_checklist_for_apply_again(self):
+        self.setup_card()
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            identity = self.queue_card(sessions)
+            before = self.bytes()
+            planner = "agentexpense_core.plan_write"
+            for diagnostic, failure in (
+                (
+                    "RuntimeError",
+                    patch(
+                        planner, side_effect=RuntimeError("Fictional private clinic")
+                    ),
+                ),
+                (
+                    "missing_facts",
+                    patch(
+                        planner,
+                        return_value=(
+                            None,
+                            dict(
+                                code="missing_facts",
+                                message="Fictional private clinic",
+                                details=None,
+                            ),
+                        ),
+                    ),
+                ),
+            ):
+                with self.subTest(diagnostic=diagnostic):
+                    with self.assertLogs("write_commands", "WARNING") as log, failure:
+                        sessions.work(threading.Event())
+                        failed = sessions.get(identity)
+                        self.assertEqual(failed["state"], "failed")
+                        self.assertEqual(
+                            failed["error"], "This was not saved. You can try again."
+                        )
+                        self.assertFalse(failed["apply_started"])
+                    self.assertIn(
+                        f"Rust statements planning failed ({diagnostic})", log.output[0]
+                    )
+                    self.assertNotIn("Fictional private clinic", "\n".join(log.output))
+                    self.assertNotIn("Traceback", "\n".join(log.output))
+                    self.assertEqual(self.bytes(), before)
+                sessions.queue_apply(identity)
+            sessions.work(threading.Event())
+            saved = sessions.get(identity)
+            self.assertEqual(saved["state"], "applied", saved.get("error"))
+            self.assertEqual(len(records(self.view)), 1)
+
     def test_format3_apply_refusals_change_nothing_and_busy_evidence_waits(self):
         from ledger_writer import StoreBusy
 

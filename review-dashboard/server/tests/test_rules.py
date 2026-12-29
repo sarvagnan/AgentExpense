@@ -855,6 +855,79 @@ class RuleTests(Fixture):
             docs[self.ledger / "data/forecast.json"][0]["notes"], template["notes"]
         )
 
+    def test_native_add_failure_leaves_usual_payment_ready_for_retry(self):
+        self.seed()
+        with self.client(worker=False) as client:
+            worker = client.app.state.worker
+            drafts = client.app.state.drafts
+            identity = self.create(client)
+            path = f"/api/drafts/{identity}"
+            body = dict(
+                self.rule_card(client, "f000000000000001"),
+                date="2026-11-15",
+                file_kinds={f["id"]: "receipt" for f in drafts.get(identity)["files"]},
+            )
+            queued = client.post(path + "/usual", json=body)
+            self.assertEqual(queued.status_code, 200, queued.text)
+            before = self.bytes()
+            with (
+                self.assertLogs("write_commands", "WARNING") as log,
+                patch(
+                    "agentexpense_core.rule_effect",
+                    side_effect=RuntimeError("Fictional private clinic"),
+                ),
+            ):
+                worker.run_draft(*worker.start_draft(drafts.get(identity)))
+                failed = drafts.get(identity)
+                self.assertEqual(failed["state"], "failed")
+                self.assertEqual(
+                    failed["error"], "This was not saved. You can try again."
+                )
+            self.assertIn(
+                "Rust rule effect addition failed (RuntimeError)", log.output[0]
+            )
+            self.assertNotIn("Fictional private clinic", "\n".join(log.output))
+            self.assertNotIn("Traceback", "\n".join(log.output))
+            self.assertEqual(self.bytes(), before)
+            worker.flush_audits()
+            [line] = records(self.view)
+            self.assertEqual(
+                {
+                    key: line[key]
+                    for key in ("kind", "draft_id", "outcome", "entry_id", "error")
+                },
+                dict(
+                    kind="draft",
+                    draft_id=identity,
+                    outcome="failed",
+                    entry_id=None,
+                    error="This was not saved. You can try again.",
+                ),
+            )
+            self.assertTrue(line["files"])
+            self.assertNotIn("filed_path", line["files"][0])
+            after_failure = self.bytes()
+            financial = ("data/expenses/", "data/forecast.json", "Bills/")
+            self.assertEqual(
+                {
+                    path: data
+                    for path, data in after_failure.items()
+                    if path.startswith(financial)
+                },
+                {
+                    path: data
+                    for path, data in before.items()
+                    if path.startswith(financial)
+                },
+            )
+            retried = client.post(path + "/retry")
+            self.assertEqual(retried.status_code, 200, retried.text)
+            worker.run_draft(*worker.start_draft(drafts.get(identity)))
+            self.assertEqual(drafts.get(identity)["state"], "added")
+            self.assertEqual(
+                [line["outcome"] for line in records(self.view)], ["failed", "added"]
+            )
+
     def test_usual_verified_atomic_advance_audit_retry(self):
         self.seed()
         before = self.head()
@@ -1548,6 +1621,57 @@ class RuleTests(Fixture):
         copy["id"] = "f000000000000002"
         self.op("made", rule=copy)
         self.assertEqual(len(self.stored("data/forecast.json")), 2)
+
+    def test_native_backfill_failure_keeps_preview_and_save_retryable(self):
+        first = as_entry(payment_rule(), id="1" * 16, date="2026-09-15")
+        latest = dict(first, id="2" * 16, date="2026-10-15")
+        self.seed(False, [first, latest])
+        before = self.bytes()
+        path = "/api/settings/owner"
+        preview = dict(action="preview", operation="backfill")
+        with (
+            self.client(worker=False) as client,
+            patch("rules_service.today", return_value="2026-11-01"),
+        ):
+            picks = client.post(path, json=preview).json()["rules"]
+            self.assertEqual(len(picks), 1)
+            body = dict(
+                preview, action="bulk", request_id="b" * 32, selected=[picks[0]["key"]]
+            )
+            for binding, requests, diagnostic in (
+                (
+                    "rule_effect",
+                    (preview, body),
+                    "Rust rule effect detect failed (RuntimeError)",
+                ),
+                ("plan_write", (body,), "Rust rules planning failed (RuntimeError)"),
+            ):
+                with self.subTest(binding=binding):
+                    with (
+                        self.assertLogs("write_commands", "WARNING") as log,
+                        patch(
+                            "agentexpense_core." + binding,
+                            side_effect=RuntimeError("Fictional private clinic"),
+                        ),
+                    ):
+                        for request in requests:
+                            failed = client.post(path, json=request)
+                            self.assertEqual(failed.status_code, 409, failed.text)
+                            self.assertEqual(
+                                failed.json()["detail"],
+                                "This was not saved. You can try again.",
+                            )
+                    self.assertEqual(len(log.output), len(requests))
+                    self.assertTrue(all(diagnostic in entry for entry in log.output))
+                    self.assertNotIn("Fictional private clinic", "\n".join(log.output))
+                    self.assertNotIn("Traceback", "\n".join(log.output))
+                    self.assertEqual(self.bytes(), before)
+            self.assertEqual(client.post(path, json=preview).json()["rules"], picks)
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["changed"], 1)
+            replay = client.post(path, json=body)
+            self.assertEqual(replay.status_code, 200, replay.text)
 
     def test_backfill_catch_up_noop(self):
         a = as_entry(payment_rule(), id="0000000000000001", date="2026-09-15")

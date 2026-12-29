@@ -11,10 +11,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "review-dashboard/server"))
 
 from recurring import (
     advance,
-    candidate,
     detect,
     identity,
     match_text,
@@ -76,6 +76,45 @@ def rule(day="2026-10-15", every="month", interval=1, anchor=None):
     )
 
 
+def planner_documents(accounts, actual, rules=(), settings=None):
+    root = Path("/")
+    declared = {
+        p["account"]: {"currency": p["commodity"]}
+        for item in (*actual, *rules)
+        for p in item["postings"]
+    } | accounts
+    return root, {
+        root / "data/accounts.json": {"accounts": declared},
+        root / "data/forecast.json": list(rules),
+        root / "data/recurring-settings.json": settings or {},
+    }
+
+
+def candidate(entry, actual, rules, accounts, settings, day, text=""):
+    from rules_commands import addition
+
+    root, documents = planner_documents(accounts, actual, rules, settings)
+    result = addition(
+        root,
+        documents,
+        actual,
+        deepcopy(entry),
+        {"text": text, "client_time": day},
+        None,
+        False,
+    )
+    if result["made_rules"]:
+        return documents[root / "data/forecast.json"][-1]
+    return None
+
+
+def amount_check(rule, value, actual, accounts):
+    from rules_service import checked_amount
+
+    root, documents = planner_documents(accounts, actual, [rule])
+    return checked_amount(root, documents, rule, value, actual)
+
+
 class RecurringTests(unittest.TestCase):
     def test_unit_contributions_detect_and_compare_the_cost_not_unit_count(self):
         from recurring import amounts
@@ -99,10 +138,8 @@ class RecurringTests(unittest.TestCase):
             cost=dict(amount="20.00", commodity="EUR", per="total"),
         )
         self.assertEqual(amounts(old, accounts), {"EUR": 20})
-        self.assertTrue(
-            candidate(latest, [old, latest], [], accounts, {}, "2026-11-01")[
-                "automatic"
-            ]
+        self.assertIsNotNone(
+            candidate(latest, [old, latest], [], accounts, {}, "2026-11-01")
         )
         latest["postings"][0]["cost"]["amount"] = "23.00"
         latest["postings"][-1]["amount"] = "-23.00"
@@ -122,13 +159,10 @@ class RecurringTests(unittest.TestCase):
             e["postings"][0]["account"] = "Assets:Reserve"
         found = candidate(latest, [old, latest], [], accounts, {}, "2026-11-01")
         self.assertIsNotNone(found)
-        self.assertTrue(found["automatic"])
-        self.assertEqual(found["rule"]["date"], "2026-11-15")
-        self.assertTrue(same_payment(latest, found["rule"], accounts))
-        self.assertFalse(
-            candidate(latest, [old, latest], [], accounts, {}, "2027-01-01")[
-                "automatic"
-            ]
+        self.assertEqual(found["date"], "2026-11-15")
+        self.assertTrue(same_payment(latest, found, accounts))
+        self.assertIsNone(
+            candidate(latest, [old, latest], [], accounts, {}, "2027-01-01")
         )
         self.assertIsNone(
             candidate(
@@ -149,9 +183,9 @@ class RecurringTests(unittest.TestCase):
             "2026-11-01",
             "annual membership contribution",
         )
-        self.assertEqual(annual["rule"]["schedule"]["every"], "year")
+        self.assertEqual(annual["schedule"]["every"], "year")
         removed = {
-            **found["rule"],
+            **found,
             "lifecycle": "removed",
             "removal": {"date": "2026-09-20", "entry-ids": []},
         }
@@ -163,7 +197,7 @@ class RecurringTests(unittest.TestCase):
         self.assertTrue(
             candidate(
                 returned, [old, latest, returned], [removed], accounts, {}, "2026-11-16"
-            )["rule"]["origin"]["came-back"]
+            )["origin"]["came-back"]
         )
         for kind in ("bank", "card", "cash", "wallet"):
             accounts["Assets:Savings"]["kind"] = kind
@@ -185,7 +219,6 @@ class RecurringTests(unittest.TestCase):
         from recurring import (
             recompute_estimate,
             varying_details,
-            amount_check,
             simple_payment,
         )
 
@@ -765,15 +798,14 @@ class RecurringTests(unittest.TestCase):
             ("yearly renewal Willow", "year"),
         ]:
             result = candidate(entry, [entry], [], ACCOUNTS, {}, "2026-11-01", text)
-            self.assertTrue(result["automatic"])
-            self.assertEqual(result["rule"]["schedule"]["every"], every)
-            self.assertEqual(result["rule"]["postings"], entry["postings"])
+            self.assertEqual(result["schedule"]["every"], every)
+            self.assertEqual(result["postings"], entry["postings"])
         self.assertIsNone(
             candidate(
                 entry, [entry], [], ACCOUNTS, {}, "2026-11-01", "cancel subscription"
             )
         )
-        self.assertTrue(
+        self.assertIsNotNone(
             candidate(
                 entry,
                 [entry],
@@ -782,7 +814,7 @@ class RecurringTests(unittest.TestCase):
                 {},
                 "2027-11-01",
                 "Willow annual membership",
-            )["automatic"]
+            )
         )
 
     def test_subscription_period_spellings_and_monthly_default(self):
@@ -827,7 +859,7 @@ class RecurringTests(unittest.TestCase):
                         "2026-11-01",
                         f"Willow subscription {phrase}",
                     )
-                    schedule = found["rule"]["schedule"]
+                    schedule = found["schedule"]
                     self.assertEqual(
                         (schedule["every"], schedule["interval"]), expected
                     )
@@ -835,21 +867,16 @@ class RecurringTests(unittest.TestCase):
     def test_history_consecutive_amount_currency_age_and_exclusions(self):
         old = payment(day="2026-09-15")
         latest = payment("0000000000000002", amount="22.00")
-        found = candidate(latest, [old, latest], [], ACCOUNTS, {}, "2026-11-01")
-        self.assertTrue(found["automatic"])
+        self.assertIsNotNone(
+            candidate(latest, [old, latest], [], ACCOUNTS, {}, "2026-11-01")
+        )
         for change in ({"date": "2026-08-15"}, {"description": "Other merchant"}):
             altered = {**old, **change}
-            result = candidate(
-                latest, [altered, latest], [], ACCOUNTS, {}, "2026-11-01"
+            self.assertIsNone(
+                candidate(latest, [altered, latest], [], ACCOUNTS, {}, "2026-11-01")
             )
-            if change.get("date"):
-                self.assertFalse(result["automatic"])
-            else:
-                self.assertIsNone(result)
-        self.assertFalse(
-            candidate(latest, [old, latest], [], ACCOUNTS, {}, "2026-12-20")[
-                "automatic"
-            ]
+        self.assertIsNone(
+            candidate(latest, [old, latest], [], ACCOUNTS, {}, "2026-12-20")
         )
         for r in (
             rule(),
@@ -902,8 +929,7 @@ class RecurringTests(unittest.TestCase):
                 nov = payment("3" * 16, day="2026-11-09", amount=amount)
                 actual = [sept, oct_payment, nov]
                 found = candidate(oct_payment, actual, [], ACCOUNTS, {}, "2026-11-10")
-                self.assertTrue(found["automatic"])
-                self.assertEqual(found["rule"]["date"], next_due)
+                self.assertEqual(found["date"], next_due)
 
     def test_history_pass_uses_the_latest_payment_in_the_qualifying_group(self):
         for days, next_due in (
@@ -922,14 +948,16 @@ class RecurringTests(unittest.TestCase):
         previous = payment("1" * 16, day="2026-09-17")
         proposed = payment("2" * 16, day="2026-10-17")
         early = payment("3" * 16, day="2026-11-09")
-        found = candidate(
-            proposed, [previous, proposed, early], [], ACCOUNTS, {}, "2027-01-01"
+        self.assertIsNone(
+            candidate(
+                proposed, [previous, proposed, early], [], ACCOUNTS, {}, "2027-01-01"
+            )
         )
-        self.assertFalse(found["automatic"])
+        _, suggestions = detect([previous, proposed], [], ACCOUNTS, {}, "2027-01-01")
         self.assertEqual(
-            found["reason"], "Confirm an irregular or older payment pattern"
+            [(s["reason"], s["rule"]["date"]) for s in suggestions],
+            [("Confirm an irregular or older payment pattern", "2026-11-17")],
         )
-        self.assertEqual(found["rule"]["date"], "2026-11-17")
 
     def test_suppression_requires_two_new_payments_and_came_back(self):
         removed = rule()
@@ -961,8 +989,7 @@ class RecurringTests(unittest.TestCase):
             )
         )
         found = candidate(two, [old, one, two], [removed], ACCOUNTS, {}, "2026-12-20")
-        self.assertTrue(found["automatic"])
-        self.assertTrue(found["rule"]["origin"]["came-back"])
+        self.assertTrue(found["origin"]["came-back"])
         made, suggestions = detect(
             [old, one, two], [removed], ACCOUNTS, {}, "2026-12-20"
         )

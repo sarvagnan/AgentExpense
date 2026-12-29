@@ -75,7 +75,8 @@ and a build publishes only while its revision is still wanted).
   incarnation and the accounts, entries, rules and statements change numbers, so audit-only
   saves and price updates do not ask for the upload again. Apply replays by session ID and
   generation; the receipt is checked before the ledger-check and stale refusals. The card
-  prefix check or bank validation runs just before the write. Busy evidence leaves the
+  check uses the final combined rows for balances. The bank path validates its
+  final documents. Both checks run just before the write. Busy evidence leaves the
   session queued and waiting. Startup completes an Apply from its receipt and files other
   attempts at the same period. Continue writes `intake_account_pending` before creating an
   account (operation ID from the draft and file), and startup records it from the receipt.

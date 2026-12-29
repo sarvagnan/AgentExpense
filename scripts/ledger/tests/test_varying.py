@@ -14,12 +14,12 @@ from recurring import (
     recompute_estimate,
     payment_history,
     varying_details,
-    amount_check,
     read_only_pass,
     simple_payment,
     advance,
 )
 from generate_ledger import forecast_templates, render_entry
+from test_recurring import amount_check
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ledger import (
@@ -133,7 +133,10 @@ class VaryingTests(unittest.TestCase):
         for value in ("10.00", "140.00"):
             self.assertIsNone(amount_check(r, value, rows, ACCOUNTS))
         for value in ("9.99", "140.01"):
-            self.assertIsNotNone(amount_check(r, value, rows, ACCOUNTS))
+            self.assertEqual(
+                amount_check(r, value, rows, ACCOUNTS),
+                dict(amount=value, min="20.00", max="70.00", currency="EUR"),
+            )
         fixed = deepcopy(r)
         fixed["amount"] = "fixed"
         before = deepcopy(fixed)

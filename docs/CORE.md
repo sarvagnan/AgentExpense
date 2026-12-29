@@ -62,9 +62,8 @@ entry lookup over MCP uses the grant's pinned store revision and returns the JSO
 bytes produced by Rust.
 Python handles Add and Review account alias searches, grants, Review audit
 overlays and cursor and receipt rules. The direct adapters retain their
-Python object caches for tool callers. A store revision change during a native
-load falls back to Python silently. Other native read errors log their
-exception class before falling back.
+Python object caches for tool callers. If the native review entry lookup
+cannot read the granted snapshot, it reports `source_unavailable`.
 `make doctor` and the server startup log report the installed core version,
 and whether it matches the app.
 

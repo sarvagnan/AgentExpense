@@ -9,13 +9,12 @@ import re
 
 from transactions import BalanceRefusal, Transaction
 from currency_settings import SettingsRecords
-from store import load, load_readonly, ledger_models, entries, dump, validate, new_id
+from store import load, load_readonly, ledger_models, entries, validate, new_id
 from read_cache import TYPING_PATHS, typing_stamp
 from recurring import (
     active,
     advance,
     amounts,
-    candidate,
     detect,
     identity,
     main_postings,
@@ -30,11 +29,9 @@ from recurring import (
     simple_payment,
     recompute_estimate,
     varying_details,
-    amount_check,
     amount_doubt,
     new_rule,
     rule_postings,
-    occurrence as calendar_occurrence,
 )
 from audit import older_bill, records
 from ledger_writer import LedgerWriter
@@ -101,50 +98,17 @@ def complete_posting(value):
     }
 
 
-class StatementPayments:
-    """One locked batch's ordered actuals, signatures and linked history.
-
-    Postings do not change while linking. Only the linked-rule buckets and the
-    current rule objects need updating as each chronological payment is consumed.
-    """
-
-    def __init__(self, actual, rules, accounts):
-        self.actual = actual
-        self.pending = set()
-        self.by_id = {entry["id"]: entry for entry in actual}
+class PaymentHistory:
+    def __init__(self, actual, accounts):
         self.order = {entry["id"]: index for index, entry in enumerate(actual)}
-        self.signatures = {}
         self.by_payment, self.by_destination, self.by_rule = {}, {}, {}
-        self.rule_by_id = {rule["id"]: rule for rule in rules}
-        self.positions = {rule["id"]: index for index, rule in enumerate(rules)}
-        self.rules_by_payment, self.unassigned = {}, {}
         for entry in actual:
             signature = identity(entry, accounts)
-            self.signatures[entry["id"]] = signature
             if signature:
                 self.by_payment.setdefault(signature, []).append(entry)
                 self.by_destination.setdefault(signature[0], []).append(entry)
             if entry["rule"]:
                 self.by_rule.setdefault(entry["rule"]["id"], {})[entry["id"]] = entry
-        for rule in rules:
-            signature = identity(rule, accounts)
-            if signature:
-                self.rules_by_payment.setdefault(signature, []).append(rule["id"])
-            elif main_postings(rule, accounts):
-                destinations = tuple(
-                    sorted({p["account"] for p in main_postings(rule, accounts)})
-                )
-                self.unassigned.setdefault(destinations, []).append(rule["id"])
-
-    def matching_rules(self, entry):
-        signature = self.signatures[entry["id"]]
-        if not signature:
-            return []
-        ids = [
-            *self.rules_by_payment.get(signature, []),
-            *self.unassigned.get(signature[0], []),
-        ]
-        return [self.rule_by_id[identity] for identity in ids]
 
     def history(self, rule, accounts):
         signature = identity(rule, accounts)
@@ -159,18 +123,11 @@ class StatementPayments:
         result.update(self.by_rule.get(rule["id"], {}))
         return sorted(result.values(), key=lambda entry: self.order[entry["id"]])
 
-    def linked(self, entry, rule):
-        self.by_rule.setdefault(rule["id"], {})[entry["id"]] = entry
-        self.rule_by_id[rule["id"]] = rule
-
-    def has_occurrence(self, rule, accounts, period, *, exclude=None):
+    def has_occurrence(self, rule, accounts, period):
         return any(
-            e["id"] != exclude
-            and (
-                e["rule"] == dict(id=rule["id"], occurrence=period)
-                or not e["rule"]
-                and period_for(rule, e["date"]) == period
-            )
+            e["rule"] == dict(id=rule["id"], occurrence=period)
+            or not e["rule"]
+            and period_for(rule, e["date"]) == period
             for e in self.history(rule, accounts)
         )
 
@@ -178,13 +135,13 @@ class StatementPayments:
 RULE_CHOICES = ("This payment only", "Update the rule too")
 
 
-def linked_rule(entry, rules, accounts, declined, *, indexed=False):
+def linked_rule(entry, rules, accounts, declined):
     matches = [
         r
         for r in rules
         if r["id"] not in declined
         and active(r)
-        and (indexed or same_payment(entry, r, accounts))
+        and same_payment(entry, r, accounts)
         and (
             r.get("amount") != "varies"
             or simple_payment(entry, accounts)
@@ -196,7 +153,7 @@ def linked_rule(entry, rules, accounts, declined, *, indexed=False):
     return matches[0] if len(matches) == 1 else None
 
 
-def payment_changes(rule, entry, accounts, period, *, statement=False):
+def payment_changes(rule, entry, accounts, period):
     old, paid = amounts(rule, accounts), amounts(entry, accounts)
     price = (old, paid) if rule["amount"] != "varies" and old != paid else None
     day = entry["date"]
@@ -207,7 +164,6 @@ def payment_changes(rule, entry, accounts, period, *, statement=False):
         and price is not None
         and period == rule["date"]
         and not rule["bill"]
-        and not statement
         and rule["schedule"]["every"] in ("month", "year")
     )
     return price, day[-2:] != period[-2:] and (late or early)
@@ -265,259 +221,18 @@ def payment_choice(root, draft, prepared):
 
 
 def addition_effects(
-    root,
-    entry_id,
-    draft,
-    *,
-    documents=None,
-    lines=None,
-    persist=True,
-    statement=False,
-    batch=None,
-    billing_period=None,
-    update_rule=False,
-    use_core=True,
+    root, entry_id, draft, *, documents, lines, billing_period=None, update_rule=False
 ):
-    """Checked addition effects; statement batches validate and persist once at the end."""
-    documents = load(root) if documents is None else documents
-    rules = documents[root / "data/forecast.json"]
-    before = deepcopy(rules) if batch is None else []
-    lines = records(root) if lines is None else lines
-    ignored = ignored_entries(lines) if batch is None else set()
-    actual = (
-        batch.actual
-        if batch is not None
-        else [e for e in entries(documents) if e["id"] not in ignored]
-    )
-    entry = (
-        batch.by_id.get(entry_id)
-        if batch is not None
-        else next((e for e in actual if e["id"] == entry_id), None)
-    )
+    from rules_commands import addition
+
+    ignored = ignored_entries(lines)
+    actual = [entry for entry in entries(documents) if entry["id"] not in ignored]
+    entry = next((entry for entry in actual if entry["id"] == entry_id), None)
     if entry is None:
         raise ValueError(
             "This payment is missing or was undone and cannot be linked to a recurring rule"
         )
-    entry_before = deepcopy(entry)
-    from rules_commands import addition
-
-    planned = (
-        addition(
-            root,
-            documents,
-            actual,
-            entry,
-            draft,
-            billing_period,
-            update_rule,
-            statement=statement,
-            batch=batch,
-        )
-        if use_core and (batch is None or statement)
-        else None
-    )
-    if planned is not None:
-        if persist:
-            validate(documents, root)
-            if entry != entry_before:
-                path = root / "data/expenses" / f"{entry['date'][:4]}.json"
-                dump(path, documents[path])
-            if rules != before:
-                dump(root / "data/forecast.json", rules)
-        return planned
-    accounts = documents[root / "data/accounts.json"]["accounts"]
-    link = None
-    resumed = []
-    paid_bill = None
-    usual = draft.get("usual_payment")
-    declined = set(draft.get("declined_rules", []))
-    if usual:
-        rule = next((r for r in rules if r["id"] == usual["rule_id"]), None)
-        if not rule or not active(rule) or rule["id"] in declined:
-            raise ValueError("This rule is no longer available for this draft")
-        # The proposal is frozen at queue time; concurrent edits must be reviewed.
-        if digest(rule) != draft["usual_rule_hash"]:
-            raise ValueError("The rule changed; choose Add as usual again")
-        period = usual["occurrence"]
-        with read_only_pass():
-            batch = StatementPayments(actual, rules, accounts)
-        if not usual["another_anyway"] and batch.has_occurrence(
-            rule, accounts, period, exclude=entry_id
-        ):
-            raise ValueError(
-                "This period already has a payment; choose Add another anyway"
-            )
-        link = rule
-        update_rule = usual["update_rule"]
-    else:
-        possible = batch.matching_rules(entry) if batch is not None else rules
-        link = linked_rule(
-            entry, possible, accounts, declined, indexed=batch is not None
-        )
-    # A statement identifies a saved bill by its exact money amount and payee,
-    # rather than guessing its occurrence from an early or late payment date.
-    billed_occurrence = None
-    if statement and link and link["bill"]:
-        bill = link["bill"]
-        if (
-            simple_payment(entry, accounts)
-            and simple_payment(link, accounts)
-            and payee_match(entry, link)
-            and main_postings(entry, accounts)[0]["commodity"]
-            == main_postings(link, accounts)[0]["commodity"]
-            and Decimal(main_postings(entry, accounts)[0]["amount"])
-            == Decimal(bill["amount"])
-        ):
-            billed_occurrence = bill["occurrence"]
-        else:
-            link = None
-    if link:
-        if batch is not None:
-            before = [deepcopy(link)]
-        occurrence = (
-            usual["occurrence"]
-            if usual
-            else billed_occurrence or period_for(link, entry["date"])
-        )
-        entry["rule"] = dict(id=link["id"], occurrence=occurrence)
-        another = usual and usual["another_anyway"]
-        price, moved = (
-            payment_changes(link, entry, accounts, occurrence, statement=statement)
-            if update_rule
-            else (None, False)
-        )
-        remember = usual and usual["remember_account"]
-        if price:
-            updated = deepcopy(rule_postings(entry, accounts))
-            if not remember:
-                original_payer = paying(link, accounts) or next(
-                    (p for p in link["postings"] if Decimal(p["amount"]) < 0), None
-                )
-                selected = paying(entry, accounts)
-                if original_payer and selected:
-                    next(p for p in updated if p == selected)["account"] = (
-                        original_payer["account"]
-                    )
-            link["postings"] = updated
-        elif remember:
-            selected = paying(entry, accounts)
-            placeholder = paying(link, accounts) or next(
-                (p for p in link["postings"] if Decimal(p["amount"]) < 0), None
-            )
-            if not placeholder or not selected:
-                raise ValueError("Choose a paying account")
-            if placeholder["commodity"] != selected["commodity"]:
-                raise ValueError(
-                    "The saved paying account needs a conversion; edit the rule postings first"
-                )
-            placeholder["account"] = selected["account"]
-        if not another and (link["bill"] or {}).get("occurrence") == occurrence:
-            paid_bill = deepcopy(link["bill"])
-            link["bill"] = None
-            entry["evidence"] = list(
-                dict.fromkeys([*entry["evidence"], *paid_bill["evidence"]])
-            )
-        history = batch.history(link, accounts) if batch is not None else actual
-        latest = max(
-            (
-                e["date"]
-                for e in history
-                if e["id"] != entry_id
-                and (batch is None or e["id"] not in batch.pending)
-                and (
-                    # A late payment for an earlier due date leaves this one unpaid.
-                    e["rule"]["occurrence"] >= occurrence
-                    if (e["rule"] or {}).get("id") == link["id"]
-                    else same_payment(e, link, accounts)
-                )
-            ),
-            default="",
-        )
-        early_move = moved and entry["date"] < occurrence
-        if early_move and not another:
-            index = rules.index(link)
-            link["date"] = link["schedule"]["from"] = entry["date"]
-            link["schedule"]["anchor-day"] = int(entry["date"][-2:])
-            rules[index] = link = advance(link, entry["date"])
-        elif paid_bill:
-            # A saved bill identifies exactly one occurrence, even if its
-            # payment is backdated or arrives after the following due date.
-            index = (
-                batch.positions[link["id"]] if batch is not None else rules.index(link)
-            )
-            rules[index] = link = advance(link, occurrence)
-        elif (
-            not another
-            and entry["date"] >= latest
-            and max(entry["date"], occurrence) >= link["date"]
-        ):
-            index = (
-                batch.positions[link["id"]] if batch is not None else rules.index(link)
-            )
-            rules[index] = link = advance(link, max(entry["date"], occurrence))
-        if moved and not early_move and not another:
-            link["schedule"]["anchor-day"] = int(entry["date"][-2:])
-            link["date"] = link["schedule"]["from"] = calendar_occurrence(link)
-            if not paid_bill and link["date"] <= entry["date"]:
-                rules[rules.index(link)] = link = advance(link, entry["date"])
-        if batch is not None:
-            batch.linked(entry, link)
-        recompute_estimate(
-            link,
-            batch.history(link, accounts) if batch is not None else actual,
-            accounts,
-        )
-    elif not statement:
-        resumed = [
-            dict(id=r["id"], description=r["description"])
-            for r in rules
-            if r["id"] not in declined
-            and r.get("lifecycle") == "paused"
-            and same_payment(entry, r, accounts)
-        ]
-    found = None
-    if not statement:
-        settings = documents.get(
-            root / "data/recurring-settings.json", {"never-automatic": []}
-        )
-        covered = any(
-            r["id"] in declined and same_payment(entry, r, accounts) for r in rules
-        )
-        if not link and not covered:
-            found = candidate(
-                entry,
-                actual,
-                rules,
-                accounts,
-                settings,
-                draft["client_time"][:10],
-                draft["text"],
-                billing_period=billing_period,
-            )
-    made = []
-    if found and found["automatic"]:
-        made = [found["rule"]]
-        rules.extend(made)
-        entry["rule"] = dict(id=made[0]["id"], occurrence=entry["date"])
-    if persist:
-        validate(documents, root)
-        if entry != entry_before:
-            path = root / "data/expenses" / f"{entry['date'][:4]}.json"
-            dump(path, documents[path])
-        if rules != before:
-            dump(root / "data/forecast.json", rules)
-    after = rules if batch is None else [link] if link else []
-    return dict(
-        rule_changes=rule_changes(before, after),
-        made_rules=[r["id"] for r in made],
-        rule=entry["rule"],
-        next_due=next(
-            (r["date"] for r in rules if (entry["rule"] or {}).get("id") == r["id"]),
-            None,
-        ),
-        resume_rules=resumed,
-        **({"paid_bill": paid_bill} if paid_bill else {}),
-    )
+    return addition(root, documents, actual, entry, draft, billing_period, update_rule)
 
 
 def wire_posting(posting, rounded=None):
@@ -798,17 +513,22 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
     actual = [e for e in entries(documents) if e["id"] not in ignored]
     accounts = documents[settings.ledger / "data/accounts.json"]["accounts"]
     with read_only_pass():
-        payments = StatementPayments(actual, rules, accounts)
+        payments = PaymentHistory(actual, accounts)
     if rule["amount"] == "varies":
         if rule["bill"]:
             effective["amount"] = rule["bill"]["amount"]
         elif not body.get("amount"):
             raise ValueError("Needs an amount")
+        amount = effective["amount"]
+        if not isinstance(amount, str) or not re.fullmatch(
+            r"-?(0|[1-9][0-9]*)(\.[0-9]+)?", amount
+        ):
+            raise ValueError("Enter a positive decimal amount")
         check = checked_amount(
             settings.ledger,
             documents,
             rule,
-            effective["amount"],
+            amount,
             payments.history(rule, accounts),
         )
         if check and not body.get("amount_anyway"):
@@ -1114,7 +834,7 @@ def _snapshot(root, day, documents, lines):
         day,
     )
     combined = combined_payments(lines)
-    payments = StatementPayments(actual, (), accounts)
+    payments = PaymentHistory(actual, accounts)
     for entry in actual:
         extra = combined.get(entry["id"])
         link = entry["rule"]
@@ -1339,22 +1059,13 @@ def prepare_edit(documents, root, rule, form, actual, accounts):
 
 
 def checked_amount(root, documents, rule, amount, actual, *, facts=None):
-    from rules_commands import core_enabled, effect, ledger_facts
+    from rules_commands import effect, ledger_facts
 
-    if (
-        core_enabled()
-        and isinstance(amount, str)
-        and re.fullmatch(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?", amount)
-    ):
-        outcome = effect(
-            {"amount_check": dict(rule=rule, amount=amount)},
-            facts if facts is not None else ledger_facts(root, documents, actual),
-        )
-        if outcome is not None:
-            return outcome["result"]
-    return amount_check(
-        rule, amount, actual, documents[root / "data/accounts.json"]["accounts"]
+    outcome = effect(
+        {"amount_check": dict(rule=rule, amount=amount)},
+        facts if facts is not None else ledger_facts(root, documents, actual),
     )
+    return outcome["result"]
 
 
 def prepare_bill(
@@ -1418,24 +1129,6 @@ def prepare_bill(
     return bill, bill_draft, copies, check
 
 
-def bulk_candidates(action, documents, root, actual, rules, accounts, day):
-    if action == "backfill":
-        made, _ = detect(
-            actual,
-            rules,
-            accounts,
-            documents.get(root / "data/recurring-settings.json", {}),
-            day,
-        )
-        for rule in made:
-            rule["origin"]["kind"] = "history-pass"
-            yield None, rule
-    elif action == "catch-up":
-        yield from catch_up_candidates(actual, rules, accounts)
-    else:
-        raise ValueError("Select a rule operation.")
-
-
 def catch_up_candidates(actual, rules, accounts):
     for old, last in stale_rules(actual, rules, accounts):
         occurrence = (
@@ -1454,26 +1147,19 @@ def preview_bulk(root, action):
     docs = load(root)
     ignored = ignored_entries(records(root))
     actual = [e for e in entries(docs) if e["id"] not in ignored]
-    pairs = bulk_candidates(
-        action,
-        docs,
-        root,
-        actual,
-        docs[root / "data/forecast.json"],
-        docs[root / "data/accounts.json"]["accounts"],
-        today(),
-    )
+    rules = docs[root / "data/forecast.json"]
     if action == "backfill":
-        from rules_commands import core_enabled, effect, ledger_facts
+        from rules_commands import effect, ledger_facts
 
-        if core_enabled():
-            facts = ledger_facts(root, docs, actual)
-            detection = effect({"detect": today()}, facts)
-            if detection:
-                pairs = (
-                    (None, new)
-                    for new in detection["result"]["rules"][len(facts["rules"]) :]
-                )
+        facts = ledger_facts(root, docs, actual)
+        detection = effect({"detect": today()}, facts)
+        pairs = ((None, new) for new in detection["result"]["rules"][len(rules) :])
+    elif action == "catch-up":
+        pairs = catch_up_candidates(
+            actual, rules, docs[root / "data/accounts.json"]["accounts"]
+        )
+    else:
+        raise ValueError("Select a rule operation.")
     return [
         dict(
             key=bulk_key(old, new),

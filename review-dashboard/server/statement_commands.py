@@ -192,7 +192,6 @@ def apply_plan(tx, documents, *, account, upload):
                     ),
                 )
             prepared.append(facts)
-        # W2 provides Python's Unicode tokenization for rule matching.
         forms = [
             dict(
                 description=i["row"]["description"],
@@ -242,13 +241,11 @@ def apply_plan(tx, documents, *, account, upload):
             root / path: value for path, value in plan["documents"].items()
         }
         result = plan["receipt"]["result"]
-        planned_reconciliation = planned_documents.pop(reconciliation)
+        planned_documents.pop(reconciliation)
         if not bank:
             check_card_additions(root, planned_documents, result)
         else:
             validate(planned_documents, root)
-        planned_documents[reconciliation] = planned_reconciliation
-        return planned_documents, result
 
     from agentexpense_core import WriteConflict
 

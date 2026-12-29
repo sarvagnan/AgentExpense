@@ -348,6 +348,7 @@ class InvestmentRules(Fixture):
                     payment["id"],
                     dict(client_time="2026-11-01T00:00:00+00:00", text=""),
                     documents=docs,
+                    lines=records(self.ledger),
                 )
         self.assertIsNone(entries(self.load())[0]["rule"])
 

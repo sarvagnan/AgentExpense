@@ -35,6 +35,7 @@ from ledger_lock import ledger_lock
 from ledger_manifest import old_ledger_path, module_settings, price_source
 from settings import profile_ids, profile_selection, profile_allowed, profile_display
 from prices.fetch_fund_navs import parse_directives, merge
+from write_plan import NativePlanningError
 
 MANIFEST = "ledger.json"
 GENERIC = {"generic-csv", "generic-sheet"}
@@ -772,7 +773,8 @@ def install(app, settings, reader, write):
         ) as exc:
             message = (
                 str(exc)
-                if type(exc) is ValueError and len(str(exc)) < 180
+                if type(exc) in (ValueError, NativePlanningError)
+                and len(str(exc)) < 180
                 else "Check the selected setting and reload before trying again."
             )
             raise HTTPException(409, message) from None

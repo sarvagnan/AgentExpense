@@ -633,7 +633,6 @@ class Transaction:
                 lines=audit_lines,
                 billing_period=answer.get("billing-period") if targets else None,
                 update_rule=prepared.get("update_rule", False),
-                persist=False,
             )
         if recurring["rule_changes"]:
             changes[self.root / "data/forecast.json"] = documents[

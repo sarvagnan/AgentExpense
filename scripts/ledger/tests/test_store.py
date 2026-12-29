@@ -13,6 +13,13 @@ from store import canonical_text, dump, read_json
 
 
 class PublicationTests(unittest.TestCase):
+    def test_currency_list_matches_the_minor_unit_codes(self):
+        schema = Path(__file__).resolve().parents[3] / "schema"
+        self.assertEqual(
+            read_json(schema / "currencies.json"),
+            list(read_json(schema / "currency-minor-units.json")),
+        )
+
     def test_read_json_without_importing_the_native_formatter(self):
         script = """
 import sys
