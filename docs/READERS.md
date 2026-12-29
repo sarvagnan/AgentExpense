@@ -32,6 +32,9 @@ def read(file, account, password=None):
     ...                              # return a Statement dict; never write anything
 ```
 
+A PDF reader should take its text from `pdf_text.printed_textpage(page)` rather than
+`page.get_textpage()`, which includes text that the page never shows.
+
 `recognise` returns a finite confidence in `[0,1]` and a list of strings. The
 registry catches exceptions and malformed results and returns zero confidence.
 Recognition must not call agents, start processes or change files. Extension and
@@ -307,6 +310,8 @@ one-based `p3:l17` text addresses and page images. CSV cells use `CSV!B12`;
 workbooks use their exact sheet name, e.g. `Activity!B12`. Every symlink component
 and ledger escape is refused. Extraction fails rather than truncating beyond
 100 PDF pages, 20,000 rows per sheet, 100,000 cells or 4 MB of addressed text.
+Text that a PDF stores but never draws is left out, because it can contradict the
+page; only the invisible words a scanner puts over a picture are kept.
 Images accompany the source but cannot substitute for citable text. XLSX formula
 cells cannot supply facts; legacy XLS supplies stored cell values without
 executing formulas. Workbook external links are never followed.

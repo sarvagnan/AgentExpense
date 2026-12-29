@@ -1,5 +1,6 @@
 """Adapter for the documented fictional card layout."""
 
+from pdf_text import printed_textpage
 from statement_pdf import extract_text, recognised, parse_text
 import pypdfium2 as pdfium
 
@@ -18,7 +19,7 @@ def recognise(file):
         # Only inspect the first page. Full positioned extraction belongs to read.
         with pdfium.PdfDocument(file) as document:
             page = document[0]
-            textpage = page.get_textpage()
+            textpage = printed_textpage(page)
             try:
                 found = recognised(
                     textpage.get_text_range().replace("\r\n", "\n").replace("\r", "\n")
