@@ -276,9 +276,13 @@ impl<'a> Recurring<'a> {
     }
 }
 
-/// The words of a text: runs of letters in lower case.
+/// The words of a text: runs of letters without their case, so that STRASSE matches Straße
+/// here as it does in `recurring.py`.
 pub fn tokens(text: &str) -> HashSet<String> {
-    text.to_lowercase()
+    text.chars()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect::<String>()
         .split(|c| !letter(c))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
@@ -299,6 +303,7 @@ pub fn main_postings<'p, 'a>(
         !posting.points
             && posting.amount > 0.0
             && (book.kind(&posting.account) == Some("investment")
+                || posting.account == "Expenses"
                 || posting
                     .account
                     .strip_prefix("Expenses:")
@@ -321,26 +326,24 @@ pub fn payer<'p, 'a>(postings: &'p [Posting<'a>], book: &Book<'_>) -> Option<&'p
 #[derive(Clone, Copy)]
 pub struct Payment<'t> {
     pub transaction: &'t Transaction<'t>,
-    /// The entry also states a balance, which the forecast's range leaves out.
-    pub asserted: bool,
     index: usize,
-    main: usize,
+    payer: usize,
 }
 
 impl Payment<'_> {
     fn currency(&self) -> &str {
-        self.transaction.postings[self.main].currency
+        self.transaction.postings[self.payer].currency
     }
 
     pub fn amount(&self) -> f64 {
-        self.transaction.postings[self.main].amount
+        -self.transaction.postings[self.payer].amount
     }
 
     /// The amount as the store has it, which very long decimals read differently.
     fn stored_amount(&self) -> f64 {
         let entry = self.transaction.entry.expect("an actual entry");
-        let text = &entry.postings.0[self.main].amount.text;
-        text.parse().expect("a checked amount")
+        let text = &entry.postings.0[self.payer].amount.text;
+        -text.parse::<f64>().expect("a checked amount")
     }
 }
 
@@ -352,40 +355,59 @@ pub struct History<'t> {
 }
 
 impl<'t> History<'t> {
-    pub fn new(transactions: &'t [Transaction<'t>], book: &Book<'_>) -> Self {
+    pub fn new(
+        transactions: &'t [Transaction<'t>],
+        book: &Book<'_>,
+        ignored: &HashSet<&str>,
+    ) -> Self {
         let mut history = Self::default();
         for (index, transaction) in transactions.iter().enumerate() {
             let entry = transaction.entry.expect("an actual entry");
             let postings = &transaction.postings;
-            if (entry.rule.is_none() && entry.status != Status::Confirmed)
-                || postings.iter().any(|posting| posting.cost.is_some())
+            if ignored.contains(&*transaction.id)
+                || (entry.rule.is_none() && entry.status != Status::Confirmed)
                 || postings.iter().filter(|posting| !posting.points).count() != 2
+                || postings
+                    .iter()
+                    .zip(&entry.postings.0)
+                    .any(|(posting, stored)| {
+                        (!posting.points && stored.assertion.is_some())
+                            || (posting.cost.is_some()
+                                && book.kind(&posting.account) == Some("points"))
+                    })
             {
                 continue;
             }
             let mut mains = main_postings(postings, book);
-            let (Some((main, paid)), None, Some(payer)) =
+            let (Some((_, paid)), None, Some(payer)) =
                 (mains.next(), mains.next(), payer(postings, book))
             else {
                 continue;
             };
-            if paid.currency != payer.currency || paid.amount != -payer.amount {
+            let settles = match paid.cost {
+                Some((currency, _)) => {
+                    book.kind(&paid.account) != Some("investment")
+                        && paid.currency != payer.currency
+                        && currency == payer.currency
+                }
+                None => paid.currency == payer.currency && paid.amount == -payer.amount,
+            };
+            if payer.points || payer.cost.is_some() || !settles {
                 continue;
             }
             let payment = Payment {
                 transaction,
-                asserted: postings
-                    .iter()
-                    .zip(&entry.postings.0)
-                    .any(|(posting, stored)| !posting.points && stored.assertion.is_some()),
                 index,
-                main,
+                payer: postings
+                    .iter()
+                    .position(|posting| std::ptr::eq(posting, payer))
+                    .expect("a posting from this entry"),
             };
             match &entry.rule {
                 Some(link) => history.linked.entry(&link.id).or_default().push(payment),
                 None => history
                     .unlinked
-                    .entry([&paid.account, &payer.account, paid.currency])
+                    .entry([&paid.account, &payer.account, payer.currency])
                     .or_default()
                     .push(payment),
             }
@@ -442,12 +464,7 @@ impl Range {
 
     /// The range the forecast shows, from entries that only pay.
     pub fn forecast(payments: &[Payment<'_>]) -> Self {
-        Self::of(
-            payments
-                .iter()
-                .filter(|payment| !payment.asserted)
-                .map(Payment::stored_amount),
-        )
+        Self::of(payments.iter().map(Payment::stored_amount))
     }
 
     pub fn write(&self, writer: &mut Writer) {

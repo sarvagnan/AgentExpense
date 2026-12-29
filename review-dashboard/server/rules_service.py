@@ -2,10 +2,11 @@
 
 from copy import deepcopy
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 import json
 import re
+from typing import Any
 
 from transactions import BalanceRefusal, Transaction
 from currency_settings import SettingsRecords
@@ -38,6 +39,7 @@ from recurring import (
 )
 from audit import older_bill, records
 from ledger_writer import LedgerWriter
+from store_models import balance
 
 
 def digest(value):
@@ -537,6 +539,7 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
     if accounts is None:
         accounts = load(root)[root / "data/accounts.json"]["accounts"]
     payer = paying(rule, accounts)
+    payer_index = next((i for i, p in enumerate(rule["postings"]) if p is payer), None)
     if "account" in body or not payer:
         selected = body.get("account")
         if accounts.get(selected, {}).get("kind") not in (
@@ -551,13 +554,13 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
         )
         if not placeholder:
             raise ValueError("Edit this rule to include a balanced payment placeholder")
-        # Locate by position, since the payer came from the original rule.
-        index = next(i for i, p in enumerate(postings) if p == placeholder)
-        if accounts[selected]["currency"] != postings[index]["commodity"]:
+        payer_index = next(i for i, p in enumerate(postings) if p == placeholder)
+        if accounts[selected]["currency"] != postings[payer_index]["commodity"]:
             raise ValueError(
                 "Choose an account in the planned payment currency, or edit the rule conversion"
             )
-        postings[index]["account"] = selected
+        postings[payer_index]["account"] = selected
+    minor = None
     if body.get("amount") is not None:
         value = body["amount"]
         if (
@@ -580,30 +583,43 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
             for p in postings:
                 p["amount"] = ("-" if Decimal(p["amount"]) < 0 else "") + value
         else:
-            scale = Decimal(value) / original
+            fixed_amount = Decimal(value)
+            payment = postings[payer_index]
+            in_payer_currency = (
+                not payment["cost"] and payment["commodity"] in currencies
+            )
+            if in_payer_currency:
+                original = -Decimal(payment["amount"])
             minor = json.loads(
                 (
                     __import__("settings").APPLICATION
                     / "schema/currency-minor-units.json"
                 ).read_text()
             )
-            from decimal import ROUND_HALF_UP
 
-            for p in postings:
-                precision = int(minor.get(p["commodity"], 2))
+            def rounded(amount, code):
+                return amount.quantize(
+                    Decimal(1).scaleb(-minor.get(code, 2)), rounding=ROUND_HALF_UP
+                )
+
+            for i, p in enumerate(postings):
+                quantity = Decimal(p["amount"]) * fixed_amount / original
+                if i == payer_index and in_payer_currency:
+                    if fixed_amount != rounded(fixed_amount, p["commodity"]):
+                        raise ValueError(
+                            f"{p['commodity']} amounts have at most "
+                            f"{minor.get(p['commodity'], 2)} decimal places"
+                        )
+                    quantity = -fixed_amount
                 p["amount"] = decimal_text(
-                    format(
-                        (Decimal(p["amount"]) * scale).quantize(
-                            Decimal(10) ** -precision, rounding=ROUND_HALF_UP
-                        ),
-                        "f",
-                    )
+                    format(rounded(quantity, p["commodity"]), "f")
                 )
                 if p.get("cost") and p["cost"]["per"] == "total":
-                    p["cost"]["amount"] = format(
-                        (Decimal(p["cost"]["amount"]) * scale).quantize(
-                            Decimal(10) ** -int(minor.get(p["cost"]["commodity"], 2)),
-                            rounding=ROUND_HALF_UP,
+                    cost = p["cost"]
+                    cost["amount"] = format(
+                        rounded(
+                            Decimal(cost["amount"]) * fixed_amount / original,
+                            cost["commodity"],
                         ),
                         "f",
                     )
@@ -616,7 +632,7 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
         notes.append(
             "Currency estimate: planned conversion; statement reconciliation will correct it."
         )
-    wire = []
+    wire: list[dict[str, Any]] = []
     for p in postings:
         cost = p["cost"]
         if cost:
@@ -624,6 +640,8 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
                 Decimal(cost["amount"])
                 * (Decimal(p["amount"]) if cost["per"] == "unit" else 1)
             )
+            if minor is not None:
+                value = rounded(value, cost["commodity"])
             cost = dict(amount=format(value, "f"), commodity=cost["commodity"])
         wire.append(
             dict(
@@ -633,6 +651,58 @@ def wire_proposal(rule, day, filenames, root, body, *, accounts=None):
                 cost=cost,
             )
         )
+    if minor is not None:
+        # Use the largest original share in each settlement currency, with ties
+        # going to the earliest posting. Preserve signs even on tiny payments.
+        weights = [
+            next(iter(balance([p]).items()), (p["commodity"], Decimal(0)))
+            for p in rule["postings"]
+        ]
+
+        def unbalanced():
+            return balance(
+                [
+                    {**p, "cost": {**p["cost"], "per": "total"}} if p["cost"] else p
+                    for p in wire
+                ]
+            )
+
+        for code, remainder in unbalanced().items():
+            shares = sorted(
+                (
+                    i
+                    for i, (currency, _) in enumerate(weights)
+                    if currency == code and i != payer_index
+                ),
+                key=lambda i: abs(weights[i][1]),
+                reverse=True,
+            )
+            for i in shares:
+                p = wire[i]
+                leg = p["cost"] or p
+                amount = Decimal(leg["amount"])
+                sign = -1 if weights[i][1] < 0 else 1
+                current = (abs(amount) * sign) if p["cost"] else amount
+                adjusted = current - remainder
+                if adjusted * sign < 0:
+                    adjusted = Decimal(0)
+                if p["cost"] and (Decimal(p["amount"]) == 0 or adjusted == 0):
+                    continue
+                leg["amount"] = decimal_text(
+                    format(abs(adjusted) if p["cost"] else adjusted, "f")
+                )
+                remainder -= current - adjusted
+                if not remainder:
+                    break
+        if unbalanced() or any(
+            Decimal(planned["amount"])
+            and not (Decimal(p["amount"]) and Decimal((p["cost"] or p)["amount"]))
+            for p, planned in zip(wire, rule["postings"], strict=True)
+        ):
+            raise ValueError(
+                "This amount is too small to split as this rule does. "
+                "Add the payment with its own amounts."
+            )
     from answers import answer_extensions
 
     entry = {

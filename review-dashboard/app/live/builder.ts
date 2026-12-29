@@ -437,3 +437,21 @@ export function draftPieces(b: BuiltSentence, edits?: Record<string, string>) {
     ),
   };
 }
+
+export function buildDraftPieces(
+  text: string,
+  patterns: PatternData,
+  { accounts, ledger }: { accounts: Accounts; ledger: { extensions?: PatternData["extensions"] } },
+  edits: Record<string, string>,
+  hasFiles: boolean,
+) {
+  return draftPieces(
+    buildSentence(
+      text,
+      { ...patterns, extensions: ledger.extensions, payments: accounts },
+      edits,
+      hasFiles,
+    ),
+    edits,
+  );
+}

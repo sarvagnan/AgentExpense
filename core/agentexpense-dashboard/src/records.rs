@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::Result;
 use crate::accounts::has_segment;
 use crate::audit::Provenance;
-use crate::js::{round2, space};
+use crate::js::{round_money, space};
 use crate::json::{Json, Writer};
 use crate::store::{Store, plain_number};
 use crate::transactions::{Transaction, funding_currency, value_in};
@@ -39,6 +39,7 @@ impl<'t> Record<'t> {
         let currency = payment.map_or(store.source.default_currency(), |posting| {
             funding_currency(posting, book)
         });
+        let precision = store.source.money_precision(currency);
         let kind_of = |account: &str| book.kind(account);
 
         let mut expense = None;
@@ -138,8 +139,8 @@ impl<'t> Record<'t> {
             currency,
             kind,
             display,
-            amount: round2(amount.abs()),
-            spent: round2(spent),
+            amount: round_money(amount.abs(), precision),
+            spent: round_money(spent, precision),
             allocations,
             invested,
             category,
@@ -154,7 +155,7 @@ impl<'t> Record<'t> {
                 |posting| book.short(&posting.account),
             ),
             reimbursement_party: person.map_or("", |account| book.label(account)),
-            reimbursement: round2(reimbursement),
+            reimbursement: round_money(reimbursement, precision),
             fuel: store
                 .source
                 .has_fuel()

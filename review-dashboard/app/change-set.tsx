@@ -240,8 +240,10 @@ export function ChangeDialog({
         if (state !== "saving" && !words.busy) close();
       }}
       onClose={() => {
-        // The browser closes it at a second Escape. Keep it for the result of the save.
-        if (state === "saving") dialog.current?.showModal();
+        if (dialog.current?.open) return;
+        // The browser closes it at a second Escape. Keep it for the result.
+        if (state === "saving" || words.busy) dialog.current?.showModal();
+        else close();
       }}
     >
       <form

@@ -6,7 +6,7 @@ import json
 
 from sqlite_case import SqliteCase
 from test_ledger import Fixture, entry, write
-from store import dump, load, read_json, validate
+from store import dump, load, read_json, validate, is_expense_year
 from generate_ledger import render
 from extension_update import plan, update
 
@@ -50,7 +50,7 @@ class ExtensionTests(Fixture):
         documents, summary, message = plan(self.root, "work")
         validate(documents, self.root)
         for path, document in documents.items():
-            if path.parent.name == "expenses" or path.name == "trash.json":
+            if is_expense_year(path) or path.name == "trash.json":
                 dump(path, document)
         return {**summary, "message": message}
 

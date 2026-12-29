@@ -4008,36 +4008,30 @@ def create_app(
         else:
             base = dash / "dist"
             target = base / path
-            if path == "bills" or path.startswith("bills/"):
-                is_bill = True
-                # Dashboard builds can use short-lived exports. Resolve evidence
-                # against the selected ledger, independently of the build.
+            is_bill = path == "bills" or path.startswith("bills/")
+            is_statement = path.startswith("statements/") and path not in (
+                "statements/",
+                "statements/index.html",
+            )
+            if is_bill or is_statement:
                 from statement_reading import safe_source
 
-                try:
-                    target = safe_source(
-                        settings.ledger, settings.ledger / "Bills" / Path(*parts[1:])
-                    )
-                except (OSError, ValueError):
-                    if not probe:
-                        raise HTTPException(404) from None
-                    allowed = False
-                else:
-                    allowed = True
-            elif path.startswith("statements/") and Path(path).suffix.lower() in (
-                ".xls",
-                ".xlsx",
-            ):
-                is_statement = True
-                name = parts[1] if len(parts) == 2 else ""
-                link = base / "statements" / name
-                allowed = (
-                    bool(name)
-                    and Path(name).suffix.lower() in (".xls", ".xlsx")
-                    and link.is_symlink()
-                    and link.resolve() == (settings.ledger / name).resolve()
-                    and not (settings.ledger / name).is_symlink()
-                )
+                allowed = False
+                if is_bill or (
+                    len(parts) == 2
+                    and Path(parts[1]).suffix.lower() in (".xls", ".xlsx")
+                ):
+                    relative = Path("Bills", *parts[1:]) if is_bill else Path(parts[1])
+                    try:
+                        target = safe_source(
+                            settings.ledger, settings.ledger / relative
+                        )
+                    except (OSError, ValueError):
+                        pass
+                    else:
+                        allowed = True
+                if not allowed and not probe:
+                    raise HTTPException(404)
             else:
                 allowed = target.resolve().is_relative_to(base.resolve())
         if probe and (is_bill or is_statement):

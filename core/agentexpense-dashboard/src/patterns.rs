@@ -9,7 +9,7 @@ use crate::accounts::{Book, has_segment};
 use crate::audit::Decisions;
 use crate::js::{Locale, sorted};
 use crate::json::{Json, Writer, key_order, number};
-use crate::rules::{Payment, Recurring, Varying, main_postings, payer};
+use crate::rules::{Recurring, Varying, main_postings, payer};
 use crate::store::Store;
 use crate::transactions::{Posting, Transaction};
 
@@ -458,17 +458,15 @@ fn rules<'a>(store: &'a Store<'a>) -> Vec<RuleRow<'a>> {
                 .push((index, &payer.account, paid));
         }
     }
-    let history = store.history();
+    let history = store.history(&decisions.ignored);
     store
         .rules
         .iter()
         .map(|recurring| {
             let id = &*recurring.rule.id;
-            let varying = recurring.varies().then(|| {
-                let mut paid: Vec<Payment<'a>> = history.payments(recurring, book);
-                paid.retain(|payment| counts(payment.transaction));
-                Varying(paid)
-            });
+            let varying = recurring
+                .varies()
+                .then(|| Varying(history.payments(recurring, book)));
             let paid = match &varying {
                 Some(varying) => varying
                     .0

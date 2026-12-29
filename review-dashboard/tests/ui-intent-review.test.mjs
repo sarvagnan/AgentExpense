@@ -8,6 +8,70 @@ const nodes = (n) =>
     : Array.isArray(n)
       ? n.flatMap(nodes)
       : [n, ...nodes(n.props?.children)];
+
+test("both words dialogs reopen after a native close during a send", async (t) => {
+  const dialogProps = { records: ["fictional"], entries: ["fictional"], onSaved() {} };
+  for (const [file, name] of [
+    ["../app/fix-in-words.tsx", "FixInWordsButton"],
+    ["../app/change-set.tsx", "ChangeDialog"],
+  ]) {
+    await t.test(name, () => {
+      let opened = 0,
+        closed = 0,
+        busy = true;
+      const dialog = {
+        open: false,
+        showModal() {
+          opened++;
+          this.open = true;
+        },
+        close() {},
+        querySelector: () => null,
+      };
+      const nativeClose = () => {
+        dialog.open = false;
+        h.current.props.onClose();
+      };
+      const element = (type, props) => {
+        if (type === "dialog") props.ref.current = dialog;
+        return { type, props };
+      };
+      const h = hookHarness(file, {
+        ...stubImports(file),
+        "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+        "react-dom": { createPortal: (content) => content },
+        "./data": { dashboard: { meta: { accounts: {} } } },
+        "./ui": { plural: (n, word) => `${n} ${word}` },
+        "./words-request": { useWordsRequest: () => ({ busy }) },
+      });
+      try {
+        if (name === "FixInWordsButton") {
+          const button = h.render((m) => m[name](dialogProps));
+          nodes(button)
+            .find((n) => n.type === "button")
+            .props.onClick({
+              currentTarget: { focus() {} },
+            });
+          const words = h.render().props.children[1].type;
+          h.close();
+          h.render(() => words({ ...dialogProps, close: () => closed++ }));
+        } else h.render((m) => m[name]({ ...dialogProps, close: () => closed++ }));
+        h.current.props.onCancel({ preventDefault() {} });
+        assert.equal(closed, 0);
+        nativeClose();
+        assert.equal(opened, 2, "The native close reopens the mounted dialog during the send");
+        busy = false;
+        h.render().props.onCancel({ preventDefault() {} });
+        assert.equal(closed, 1);
+        nativeClose();
+        assert.equal(closed, 2, "A native close after the reply leaves no hidden dialog behind");
+        assert.equal(opened, 2);
+      } finally {
+        h.close();
+      }
+    });
+  }
+});
 test("A back-forward-cache editor return reloads Queue instead of reviving a released form", () => {
   const target = new EventTarget(),
     replaced = [];

@@ -1333,6 +1333,62 @@ class StatementTests(Fixture):
             self.assertFalse((sessions.folder(identity) / "read.pdf").exists())
             self.assertEqual(self.head(), revision)
 
+    def test_card_apply_checks_confirmed_balances_after_all_rows(self):
+        from store import dump
+
+        self.setup_card()
+        year = self.ledger / "data/expenses/2026.json"
+        rows = self.load()[year]
+        rows.append(
+            store_entry(
+                "c" * 16,
+                "2026-01-20",
+                "Card balance confirmed",
+                [
+                    posting(
+                        CARD, "0.00", **{"assert": dict(amount="0.00", commodity="INR")}
+                    )
+                ],
+            )
+        )
+        dump(year, rows)
+        self.checkpoint("Fictional confirmed card balance")
+        with self.client(worker=False) as client:
+            sessions = client.app.state.statements
+            for credit, due in (("60.00", "60.00"), ("120.00", "0.00")):
+                with self.subTest(credit=credit):
+                    before = self.head()
+                    text = (
+                        TEXT.replace("2.00 | USD", " | ")
+                        .replace("30.00", credit)
+                        .replace("Total due: 90.00", f"Total due: {due}")
+                        .replace("Minimum due: 9.00", "Minimum due: 0.00")
+                        .replace("Payment received", "Fable Shop refund")
+                    )
+                    session = sessions.create(statement_pdf(text), "Example.pdf")
+                    identity = session["id"]
+                    sessions.read(session)
+                    for serial in ("EX-001", "EX-002"):
+                        sessions.decide(
+                            identity,
+                            serial,
+                            dict(action="account", account="Expenses:Food"),
+                        )
+                    sessions.queue_apply(identity)
+                    sessions.work(threading.Event())
+                    saved = sessions.get(identity)
+                    if credit == "60.00":
+                        self.assertEqual(saved["state"], "failed")
+                        self.assertIn(
+                            "Not saved: a confirmed balance would change",
+                            saved["error"],
+                        )
+                        self.assertEqual(self.head(), before)
+                    else:
+                        self.assertEqual(saved["state"], "applied", saved.get("error"))
+                        self.assertEqual(saved["result"]["added"], 2)
+                        self.assertTrue(self.ledger_clean())
+
     def test_format3_apply_refusals_change_nothing_and_busy_evidence_waits(self):
         from ledger_writer import StoreBusy
 

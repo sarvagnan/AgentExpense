@@ -14,6 +14,7 @@ import { AgentSignIn, signsInHere } from "./live/agent-sign-in";
 import { requestId } from "./review/api";
 import { reloadData } from "./data";
 import { lineChanges } from "./line-diff";
+import { parseAmount, typedAmount } from "./amount-input";
 import { today, formatTimestamp } from "./date-time";
 import currencies from "../../schema/currencies.json";
 
@@ -241,7 +242,13 @@ function AccountFields({ data: d, area }: { data: LedgerSettings; area: string }
                 required
               />
             </label>
-            {field("amount", "Opening balance in " + a.currency, opening, "text", true)}
+            {field(
+              "amount",
+              "Opening balance in " + a.currency,
+              opening && typedAmount(opening, a.currency!, d.locale || undefined),
+              "text",
+              true,
+            )}
             {opening && <input type="hidden" name="previous" value={opening} />}
             <p>
               Use a positive amount for money owed on cards and loans. Earlier statement rows are
@@ -1030,7 +1037,13 @@ function changes(area: string, d: LedgerSettings, f: FormData) {
   delete b.sample;
   if (area === "instructions") b.previous = d.instructions;
   if (area === "rules-file") b.previous = d.rulesFile;
-  if (area === "opening") b.localDay = today();
+  if (area === "opening") {
+    const currency = d.accounts[String(b.account)].currency!;
+    const parsed = parseAmount(String(b.amount ?? ""), currency, d.locale || undefined);
+    if (parsed.value === null) throw Error(parsed.error || "Enter an opening balance.");
+    b.amount = parsed.value;
+    b.localDay = today();
+  }
   if (area === "exclude") b.excluded = f.getAll("excluded");
   if (area === "agents")
     Object.assign(b, {

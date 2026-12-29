@@ -878,14 +878,17 @@ class ApiTests(Fixture):
         (dist / "bills").symlink_to(os.path.relpath(self.ledger / "Bills", dist))
         (self.ledger / "Bank.xlsx").write_bytes(b"workbook")
         (dist / "statements").mkdir(exist_ok=True)
-        (dist / "statements/Bank.xlsx").symlink_to(
-            os.path.relpath(self.ledger / "Bank.xlsx", dist / "statements")
-        )
+        (self.ledger / "Old Bank.xls").write_bytes(b"old workbook")
         # Activation refuses to import a symlink, so format 3 meets the planted links in its live tree.
         self.activate_format3()
         secret = self.base / "secret"
         secret.write_text("secret")
         (dist / "leak").symlink_to(secret)
+        outside_workbook = self.base / "Private.xlsx"
+        outside_workbook.write_bytes(b"private")
+        (self.ledger / "Escape.xlsx").symlink_to(outside_workbook)
+        (dist / "statements" / "Wrong.csv").write_bytes(b"wrong type")
+        (self.ledger / "Bills" / "Nested.xlsx").write_bytes(b"nested")
         (self.ledger / "Bills/leak").symlink_to(secret)
         (dash / "public/data/leak").symlink_to(secret)
         # Hold back the startup rebuild: once published, its data replaces the planted files.
@@ -938,7 +941,19 @@ class ApiTests(Fixture):
             self.assertEqual(client.head("/bills/missing.png").status_code, 404)
             self.assertEqual(client.get("/bills/leak?preview=table").status_code, 404)
             self.assertEqual(client.get("/statements/Bank.xlsx").content, b"workbook")
+            self.assertEqual(
+                client.get("/expenses/statements/Old%20Bank.xls").content,
+                b"old workbook",
+            )
+            self.assertEqual(
+                client.get("/statements/index.html").content,
+                client.get("/statements/").content,
+            )
             for path in (
+                "/statements/Escape.xlsx",
+                "/statements/Bills/Nested.xlsx",
+                "/statements/%2e%2e/Private.xlsx",
+                "/statements/Wrong.csv",
                 "/leak",
                 "/bills/leak",
                 "/data/leak",

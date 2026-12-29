@@ -28,6 +28,10 @@ Image.MAX_IMAGE_PIXELS = None
 EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 
+class CompressionError(ValueError):
+    """Optimization failed before the original was replaced."""
+
+
 @lru_cache(maxsize=None)
 def report_missing(tool: str) -> None:
     print(
@@ -80,12 +84,15 @@ def candidates(path: Path, fmt: str, work: Path) -> list[Path]:
 
 
 def compress(path: Path) -> tuple[str, int]:
-    """Returns a description and the bytes saved; raises ValueError if pixels would change."""
-    try:
-        with Image.open(path) as image:
-            fmt = image.format
-    except OSError:
-        return "left as is: not an image", 0
+    """Return a description and bytes saved, or raise if optimization fails."""
+    with path.open("rb") as source:
+        try:
+            with Image.open(source) as image:
+                fmt = image.format
+        except OSError as error:
+            if error.errno is not None:
+                raise
+            return "left as is: not an image", 0
     if fmt not in ("JPEG", "PNG"):
         return f"left as is: {fmt}", 0
     # A PNG's bit depth is byte 24, in the IHDR chunk.
@@ -97,12 +104,23 @@ def compress(path: Path) -> tuple[str, int]:
         return "left as is", 0
     before = path.stat()
     with tempfile.TemporaryDirectory() as work:
-        best = min(candidates(path, fmt, Path(work)), key=lambda p: p.stat().st_size)
-        size = best.stat().st_size
+        try:
+            best = min(
+                candidates(path, fmt, Path(work)), key=lambda p: p.stat().st_size
+            )
+            size = best.stat().st_size
+        except OSError as error:
+            raise CompressionError(str(error)) from error
         if size >= before.st_size:
             return "already compact", 0
-        if not same_pixels(path, best):
-            raise ValueError("the compressed copy has different pixels")
+        try:
+            identical = same_pixels(path, best)
+        except OSError as error:
+            if error.errno is not None:
+                raise
+            raise CompressionError(str(error)) from error
+        if not identical:
+            raise CompressionError("the compressed copy has different pixels")
         # Copied next to the file first, so the swap is a single rename.
         staged = path.with_name(f".{path.name}.compressing")
         shutil.copyfile(best, staged)

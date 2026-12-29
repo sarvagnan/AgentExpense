@@ -1227,12 +1227,18 @@ export function breakable(path: string) {
   );
 }
 
-/** Calls `handler` on Escape while `active`, unless a text field handled it first. */
+/** Calls `handler` on Escape while `active`, unless a text field handled it first or a browser dialog
+    is open over the page. A dialog whose focused button was just disabled gets no key events itself. */
 export function useEscape(active: boolean, handler: () => void) {
   useEffect(() => {
     if (!active) return;
     const listener = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) handler();
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !document.querySelector("dialog:modal")
+      )
+        handler();
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);

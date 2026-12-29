@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use indexmap::IndexMap;
 
 use crate::Result;
-use crate::js::{round2, sorted, space};
+use crate::audit::Decisions;
+use crate::js::{round_money, sorted, space};
 use crate::json::{Json, Writer};
 use crate::page::day_of_month;
 use crate::records::{Record, exclusion};
@@ -32,7 +33,8 @@ struct Varying {
 pub fn expected<'a>(store: &Store<'a>, today: &str) -> Result<Vec<Expected<'a>>> {
     let start = Day::new(today).first_of_month();
     let end = start.after(13, None);
-    let history = store.history();
+    let decisions = Decisions::new(&store.source.audit);
+    let history = store.history(&decisions.ignored);
     let mut dated = Vec::new();
     for rule in store.rules.iter().filter(|rule| rule.active()) {
         let range = rule
@@ -60,6 +62,7 @@ pub fn expected<'a>(store: &Store<'a>, today: &str) -> Result<Vec<Expected<'a>>>
 /// One currency's forecast.
 pub struct Forecast<'a> {
     pub currency: &'a str,
+    precision: i32,
     today: String,
     as_of: &'a str,
     paid_today: bool,
@@ -77,6 +80,7 @@ struct Excluded {
     reason: String,
     detail: String,
     amount: f64,
+    precision: i32,
     months: Vec<String>,
     account: String,
 }
@@ -90,6 +94,7 @@ impl<'a> Forecast<'a> {
         records: &[Record<'a>],
         recurring: &HashSet<&'a str>,
         today: &str,
+        precision: i32,
     ) -> Self {
         let current = &today[..7];
         let records: Vec<_> = records
@@ -129,6 +134,7 @@ impl<'a> Forecast<'a> {
                 reason: reason.to_owned(),
                 detail: if plan { key } else { reason }.to_owned(),
                 amount: 0.0,
+                precision,
                 months: Vec::new(),
                 account: String::new(),
             });
@@ -148,6 +154,7 @@ impl<'a> Forecast<'a> {
         excluded.sort_by(|a, b| b.amount.partial_cmp(&a.amount).expect("finite amounts"));
         Self {
             currency,
+            precision,
             as_of: dates().max().unwrap_or_default(),
             paid_today: dates().any(|date| date == today),
             first_full: first_full.to_owned(),
@@ -168,7 +175,7 @@ impl<'a> Forecast<'a> {
                 for (index, (from, to)) in PARTS.into_iter().enumerate() {
                     writer.element();
                     let values: Vec<_> = self.usual.values().map(|parts| parts[index]).collect();
-                    write_part(writer, from, to, &values);
+                    write_part(writer, from, to, &values, self.precision);
                 }
             });
             writer.field("excluded", &self.excluded);
@@ -192,8 +199,8 @@ impl<'a> Forecast<'a> {
                 writer.element();
                 writer.object(|writer| {
                     writer.field("month", month);
-                    writer.field("committed", round2(committed));
-                    writer.field("investments", round2(invested));
+                    writer.field("committed", round_money(committed, self.precision));
+                    writer.field("investments", round_money(invested, self.precision));
                 });
             }
         });
@@ -212,7 +219,10 @@ impl<'a> Forecast<'a> {
             writer.field("amount", record.amount);
             writer.field("signedExpense", record.spent);
             // The headline has no direction: only money put in is set aside, never a withdrawal.
-            writer.field("setAside", round2(record.invested.max(0.0)));
+            writer.field(
+                "setAside",
+                round_money(record.invested.max(0.0), self.precision),
+            );
             writer.field("paymentLabel", &record.payment_label);
             writer.field("sources", record.transaction.sources);
             if let Some(varying) = &expected.varying {
@@ -263,7 +273,7 @@ impl Json for Forecast<'_> {
     }
 }
 
-fn write_part(writer: &mut Writer, from: usize, to: usize, values: &[f64]) {
+fn write_part(writer: &mut Writer, from: usize, to: usize, values: &[f64], precision: i32) {
     let mut ordered = values.to_vec();
     ordered.sort_by(f64::total_cmp);
     let middle = ordered.len() / 2;
@@ -276,11 +286,23 @@ fn write_part(writer: &mut Writer, from: usize, to: usize, values: &[f64]) {
     writer.object(|writer| {
         writer.field("from", from);
         writer.field("to", to);
-        writer.field("average", round2(sum / values.len().max(1) as f64));
-        writer.field("median", round2(median));
-        writer.field("min", round2(ordered.first().copied().unwrap_or(0.0)));
-        writer.field("max", round2(ordered.last().copied().unwrap_or(0.0)));
-        let months: Vec<_> = values.iter().map(|value| round2(*value)).collect();
+        writer.field(
+            "average",
+            round_money(sum / values.len().max(1) as f64, precision),
+        );
+        writer.field("median", round_money(median, precision));
+        writer.field(
+            "min",
+            round_money(ordered.first().copied().unwrap_or(0.0), precision),
+        );
+        writer.field(
+            "max",
+            round_money(ordered.last().copied().unwrap_or(0.0), precision),
+        );
+        let months: Vec<_> = values
+            .iter()
+            .map(|value| round_money(*value, precision))
+            .collect();
         writer.field("byMonth", months);
     });
 }
@@ -307,7 +329,7 @@ impl Json for Excluded {
             } else {
                 writer.field("description", format!("{} ({})", self.account, self.detail));
             }
-            writer.field("amount", round2(self.amount));
+            writer.field("amount", round_money(self.amount, self.precision));
             writer.field("from", self.months.iter().min());
             writer.field("to", self.months.iter().max());
         });

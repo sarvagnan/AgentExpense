@@ -3,7 +3,7 @@
 from decimal import Decimal
 from pathlib import Path
 import re
-from store import commodities, load, read_json
+from store import commodities, load, read_json, is_expense_year
 from setup_writes import documents_at, plan_setup
 
 
@@ -42,9 +42,9 @@ def _check_account_currency(documents, root, manifest, account, code):
     old = metadata["currency"]
     start_date = manifest.get("startDate")
     for path, rows in documents.items():
-        if path.name != "forecast.json" and path.parent.name != "expenses":
+        if path.name != "forecast.json" and not is_expense_year(path):
             continue
-        is_expenses = path.parent.name == "expenses"
+        is_expenses = is_expense_year(path)
         for entry in rows:
             entry_postings = entry["postings"]
             postings = [p for p in entry_postings if p["account"] == account]

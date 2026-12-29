@@ -1,6 +1,6 @@
 import { openPanel } from "./settings.mjs";
 import assert from "node:assert/strict";
-import { hold } from "./held.mjs";
+import { guard, hold } from "./held.mjs";
 
 export async function runRetention({
   page,
@@ -128,15 +128,64 @@ export async function runRetention({
     await inspector.getByRole("button", { name: "Close details" }).click();
   }
   record("6f C card membership, bank balance and time-window Delete locks");
-  await go("explorer/?month=2026-11&entry=" + seed.plain);
-  await inspector.getByRole("button", { name: "Delete", exact: true }).click();
-  await page
-    .getByRole("dialog", { name: "Move this entry to Trash?", exact: true })
-    .getByRole("button", { name: "Move to Trash", exact: true })
-    .click();
-  await expect(page.locator(".retention-notice")).toContainText("moved to Trash", {
-    timeout: 180000,
-  });
+  await go("explorer/?month=2026-11&q=willow&entry=" + seed.plain);
+  const rows = await page.locator(".entries-panel tbody tr").allTextContents();
+  const lunch = rows.findIndex((row) => row.includes("Willow lunch"));
+  const market = rows.findIndex((row) => row.includes("Willow market"));
+  assert.ok(lunch >= 0 && market >= 0 && Math.abs(lunch - market) === 1);
+  const step = (forward) =>
+    inspector
+      .getByRole("button", {
+        name: market > lunch === forward ? "Next entry" : "Previous entry",
+      })
+      .click();
+  const startDelete = () => inspector.getByRole("button", { name: "Delete", exact: true }).click();
+  const reason = dialog.getByLabel("Reason (optional)");
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await startDelete();
+  await reason.fill("Fictional duplicate lunch");
+  await cancel.click();
+  await step(true);
+  await expect(inspector.locator("#entry-title")).toHaveText("Willow market");
+  await startDelete();
+  await expect(reason).toHaveValue("");
+  await cancel.click();
+  await step(false);
+
+  const operation = /\/api\/retention\/operations\/[0-9a-f]+$/;
+  let body, release, work;
+  const held = new Promise((resolve) => (release = resolve));
+  const waitForStep = async (route) => {
+    body = route.request().postDataJSON();
+    work = guard(route, async () => {
+      await held;
+      await route.continue();
+    });
+    await work;
+  };
+  await page.route(operation, waitForStep, { times: 1 });
+  try {
+    await startDelete();
+    await reason.fill("Fictional duplicate lunch");
+    await dialog.getByRole("button", { name: "Move to Trash", exact: true }).click();
+    await expect.poll(() => body?.entry_id).toBe(seed.plain);
+    assert.equal(body.reason, "Fictional duplicate lunch");
+    await cancel.click();
+    await step(true);
+    await expect(inspector.locator("#entry-title")).toHaveText("Willow market");
+    release();
+    const error = await work;
+    if (error) throw error;
+    await expect(page.locator(".retention-notice")).toContainText("Willow lunch moved to Trash", {
+      timeout: 180000,
+    });
+    await expect(inspector.locator("#entry-title")).toHaveText("Willow market");
+    await expect(inspector.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+  } finally {
+    release();
+    await page.unroute(operation, waitForStep);
+  }
+  record("retention: stepping clears the reason and a running delete stays with its entry");
   await go("trash/");
   await control("retention-confirm", {});
   await page.locator(".trash-row").getByRole("button", { name: "Restore", exact: true }).click();

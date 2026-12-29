@@ -10,7 +10,7 @@ from settings import APPLICATION
 sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
 # The shared module uses a distinct name to avoid importing this API module again.
 from account_currency import can_change_currency, currency_changes
-from store import commodities, commodity_directive
+from store import commodities, commodity_directive, is_expense_year
 from setup_writes import change_context, documents_at, plan_setup
 
 SETUP_REQUEST_CHANGED = (
@@ -152,7 +152,7 @@ def account_details_index(settings, documents):
     # Preserve the first blocking transaction in document and row order. Keep
     # whole rows for the equity checks, once even for multiple matching postings.
     for path, rows in documents.items():
-        if path.name == "forecast.json" or path.parent.name == "expenses":
+        if path.name == "forecast.json" or is_expense_year(path):
             for row in rows:
                 for account in {p["account"] for p in row["postings"]}:
                     if account in relevant:

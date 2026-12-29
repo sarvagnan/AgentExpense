@@ -183,6 +183,10 @@ person owes them).
 make opening-balances ARGS='--date 2026-11-05 "Example Checking=2400.00" "Example Card=312.40" cash=80'
 ```
 
+On the command line, use a decimal point, as in `12.50`. Thousands separators
+are optional and may use western grouping (`100,000.00`) or Indian grouping
+(`1,00,000.00`). The opening-balance form uses the ledger's locale.
+
 Use today's date, or, if the person will type in expenses from an earlier day (for
 example the first of the month), that day with the balances they had then. Each
 balance becomes a balance assertion on that date against

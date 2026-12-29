@@ -101,10 +101,14 @@ pub fn fixed2(value: f64) -> f64 {
     text.parse::<f64>().expect("decimal text").copysign(value)
 }
 
-/// The dashboard's cent rounding, with its shortcut's own treatment of near halves.
-pub fn round2(value: f64) -> f64 {
+/// The dashboard's rounding, with the existing cent shortcut's treatment of near halves.
+pub fn round_money(value: f64, precision: i32) -> f64 {
     if value.fract() == 0.0 {
         return zero(value);
+    }
+    if precision != 2 {
+        let scale = 10f64.powi(precision);
+        return zero((value * scale).round() / scale);
     }
     let size = value.abs();
     if size < 1e8 {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from copy import deepcopy
 from decimal import Decimal
 import json
@@ -9,6 +10,7 @@ import re
 from hashlib import file_digest
 import shutil
 import sys
+from subprocess import CalledProcessError
 import unicodedata
 
 from draft_time import saved_local
@@ -31,7 +33,7 @@ from account_metadata import infer_kind, is_balance_sheet
 from write_plan import WriteInputs
 
 sys.path.insert(0, str(APPLICATION / "scripts/receipts"))
-from compress_images import compress
+from compress_images import CompressionError, compress
 
 
 class AccountError(ValueError):
@@ -322,6 +324,7 @@ def file_evidence(source, target, *, expected_hash=None):
             with target.open("rb") as handle:
                 if file_digest(handle, "sha256").hexdigest() != expected_hash:
                     raise ValueError(PAYMENT_FILES_CHANGED)
+        timing = nullcontext()
         if target.suffix.lower() in (".jpg", ".jpeg", ".png"):
             size = target.stat().st_size
             size_class = (
@@ -331,10 +334,12 @@ def file_evidence(source, target, *, expected_hash=None):
                 if size < 4 * 1024**2
                 else "large"
             )
-            with save_timing.step("compression_" + size_class):
+            timing = save_timing.step("compression_" + size_class)
+        with timing:
+            try:
                 compress(target)
-        else:
-            compress(target)
+            except (CompressionError, CalledProcessError):
+                pass  # The copied original is already in place.
 
 
 def payment_value(posting, *, points=False):

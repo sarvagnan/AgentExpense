@@ -1,6 +1,7 @@
 """Exercise settings through the authenticated routes in both ledger formats."""
 
 from copy import deepcopy
+from dataclasses import replace
 import secrets
 from unittest.mock import patch
 from support import Fixture, dump, load
@@ -199,6 +200,49 @@ class OwnerTests(Fixture):
             self.assertEqual(self.view_settings(c)["instructions"], "Ask first.")
             stale = dict(action="rules-file", text=old, previous=old)
             self.assertEqual(c.post("/api/settings/owner", json=stale).status_code, 409)
+
+    def test_opening_balance_rejects_decimal_commas_on_the_cli_and_api(self):
+        from setup_ledger import amount_text
+
+        with self.subTest(entry_point="CLI"):
+            for amount in ("12,50", "12,34,567,89", "1.234,56"):
+                with self.assertRaisesRegex(ValueError, "decimal point"):
+                    amount_text(amount, "INR")
+            self.assertEqual(amount_text("123,456.00", "INR")[1], "123456.00")
+            self.assertEqual(amount_text("-1,00,000.00", "INR")[1], "-100000.00")
+        with self.subTest(entry_point="API"), self.client() as c:
+            settings = self.view_settings(c)
+            account = "Assets:Cash"
+            refused = c.post(
+                "/api/settings/owner",
+                json=dict(
+                    action="opening",
+                    account=account,
+                    amount="12,50",
+                    start="2024-01-01",
+                    version=settings["version"],
+                    request_id=secrets.token_hex(16),
+                ),
+            )
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertIn("decimal point", refused.json()["detail"])
+            self.assertNotIn(account, self.view_settings(c)["openings"])
+
+    def test_opening_balance_correction_in_a_ledger_named_expenses(self):
+        original = self.ledger
+        self.ledger = original.parent / "data" / "expenses"
+        self.ledger.parent.mkdir()
+        original.rename(self.ledger)
+        self.settings = replace(self.settings, ledger=self.ledger)
+        with self.client() as c:
+            account = "Assets:Cash"
+            self.save_setting(
+                c, "opening", account=account, amount="24", start="2024-01-01"
+            )
+            self.save_setting(
+                c, "opening", account=account, amount="30.50", previous="24.00"
+            )
+            self.assertEqual(self.view_settings(c)["openings"][account], "30.50")
 
     def test_an_opening_balance_is_corrected(self):
         def row(account):

@@ -1,5 +1,41 @@
 import assert from "node:assert/strict";
 import { openPanel } from "./settings.mjs";
+import { expectInjectedHttp } from "./expected-errors.mjs";
+import { guard } from "./held.mjs";
+
+export async function refuseWordsAfterEscape({ page, base, expect, dialog }) {
+  const path = base + "api/changes/words";
+  let received = false,
+    release,
+    work;
+  const held = new Promise((resolve) => (release = resolve));
+  const refuse = async (route) => {
+    received = true;
+    work = guard(route, async () => {
+      await held;
+      await route.fulfill({ status: 409, json: { detail: "Fictional words refusal" } });
+    });
+    await work;
+  };
+  await page.route(path, refuse, { times: 1 });
+  try {
+    expectInjectedHttp(page, path, 409);
+    await dialog.getByRole("button", { name: "Ask the agent" }).click();
+    await expect.poll(() => received).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeVisible();
+    }
+    release();
+    const error = await work;
+    if (error) throw error;
+    await expect(dialog.getByRole("alert")).toContainText("Fictional words refusal");
+    await expect(dialog.getByRole("button", { name: "Ask the agent" })).toBeEnabled();
+  } finally {
+    release();
+    await page.unroute(path, refuse);
+  }
+}
 
 const NOVEL = "000000000000c004",
   RULE = "f00000000000c001",
@@ -59,6 +95,8 @@ export async function runFixInWords({
     await field.fill("Wrong category.\nThe rule too.");
     await overflow("Fix in words dialog");
     await snap("words-dialog");
+    await refuseWordsAfterEscape({ page, base, expect, dialog });
+    record("fix-in-words: repeated Escape keeps a failed request visible");
     await dialog.getByRole("button", { name: "Ask the agent" }).click();
 
     await expect(state).toContainText("The agent has a question", {
@@ -189,10 +227,14 @@ export async function runOwnerTools({ page, base, persona, expect, go, overflow,
   }
   await amount.fill(saved + "x");
   await editor.getByRole("button", { name: "Preview" }).click();
-  await expect(editor.getByText(`Opening balance · ${saved} → ${saved}x`)).toBeVisible();
+  await expect(editor.getByRole("alert")).toContainText("Enter a number");
+  const previous = await editor.locator('input[name="previous"]').inputValue();
+  await amount.fill("1234");
+  await editor.getByRole("button", { name: "Preview" }).click();
+  await expect(editor.getByText(`Opening balance · ${previous} → 1234`)).toBeVisible();
   await overflow("Starting balances");
   await snap("settings-openings");
   await editor.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(amount).toHaveValue(saved + "x");
+  await expect(amount).toHaveValue("1234");
   record("settings: a starting balance is offered with its correction");
 }

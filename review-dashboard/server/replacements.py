@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from transactions import ProposalError
-from store import entries, validate
+from store import entries, is_expense_year, validate
 from strict_check import StrictCheckError, check as strict_check
 
 from confirmed_balances import enforce_locks, enforce_order, raise_failure
@@ -202,7 +202,7 @@ def move_evidence(documents, root, before, after, used=None):
             continue
         old = safe_evidence(root, source)
         others = [e for e in entries(documents) if e["id"] != after["id"]]
-        others += [v for path, v in documents.items() if path.parent.name != "expenses"]
+        others += [v for path, v in documents.items() if not is_expense_year(path)]
         if any(cited(v, source) for v in others):
             continue
         folder = root / "Bills" / after["date"]

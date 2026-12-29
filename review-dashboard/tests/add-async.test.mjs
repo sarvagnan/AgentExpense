@@ -67,7 +67,7 @@ function composerFixture(overrides = {}) {
     },
     "./builder": {
       buildSentence: (text) => ({ fields: { what: { value: text } } }),
-      draftPieces: (built) => built,
+      buildDraftPieces: (text) => ({ fields: { what: { value: text } } }),
     },
     "./persistence": {
       readStored: () => saved,

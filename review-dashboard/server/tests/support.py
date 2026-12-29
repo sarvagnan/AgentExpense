@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
-from isolation import snapshot, assert_unchanged
+from isolation import snapshot, assert_unchanged, forbid_application_store
 
 SERVER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SERVER))
@@ -454,6 +454,7 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         before = snapshot(APPLICATION)
         self.addCleanup(assert_unchanged, before, APPLICATION)
+        self.enterContext(forbid_application_store(APPLICATION))
         artifacts = Path(
             os.environ.get("EXPENSES_TEST_TMP", "/tmp/expense-dashboard-tests")
         ).resolve()

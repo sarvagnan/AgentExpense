@@ -18,7 +18,7 @@ from replacements import (
 from confirmed_balances import correction_locks
 from rules_service import policy, digest, rule_changes
 from ledger_writer import LedgerWriter
-from store import entries
+from store import entries, is_expense_year
 from audit import event
 
 REPLAY_REFUSAL = "An earlier correction may already be saved. Open the saved entry and compare it before saving newer edits."
@@ -518,7 +518,7 @@ def apply(
 
         def changes():
             return {
-                path: value if path.parent.name != "expenses" else None
+                path: None if is_expense_year(path) else value
                 for path, value in docs.items()
                 if path in affected
             }

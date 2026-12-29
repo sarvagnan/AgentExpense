@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
   assertDataUnchanged,
@@ -56,4 +57,72 @@ test("temporary outputs reject checkout paths and symlink escapes before writing
   await symlink("/etc", join(work, "escape"));
   assert.throws(() => temporaryPath(join(work, "escape", "new.json")), /under \/tmp/);
   assert.equal(temporaryPath(join(work, "new.json")), join(work, "new.json"));
+});
+
+test("the exit guard catches SQLite writes while allowing a concurrent ledger save", async (t) => {
+  const application = await temporaryDirectory("ledger-guard-");
+  const folder = join(application, "ledger");
+  await mkdir(folder);
+  const file = join(folder, "ledger.sqlite3");
+  const server = new DatabaseSync(file);
+  t.after(async () => {
+    server.close();
+    await rm(application, { recursive: true, force: true });
+  });
+  server.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA application_id = 0x41455833;
+    CREATE TABLE ledger_state (uuid, incarnation, change_number);
+    CREATE TABLE changes (number, incarnation);
+    INSERT INTO ledger_state VALUES ('fixture-ledger', 'fixture-incarnation', 1);
+    INSERT INTO changes VALUES (1, 'fixture-incarnation');
+    CREATE TABLE entries (description);
+  `);
+  const before = snapshotData(application);
+  server.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  assertDataUnchanged(before, application);
+  server.exec("UPDATE ledger_state SET change_number = 2");
+  assert.throws(() => assertDataUnchanged(before, application), /ledger\/ledger\.sqlite3/);
+  server.exec(`
+    BEGIN;
+    INSERT INTO entries VALUES ('Concurrent server save');
+    INSERT INTO changes VALUES (2, 'fixture-incarnation');
+    COMMIT;
+  `);
+  assertDataUnchanged(before, application);
+
+  const script = join(application, "bad-suite.mjs");
+  await writeFile(
+    script,
+    `import ${JSON.stringify(new URL("./test-isolation.mjs", import.meta.url).href)};
+import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(${JSON.stringify(file)});
+db.exec("INSERT INTO entries VALUES ('Accidental fixture write')");
+db.close();`,
+  );
+  const child = spawnSync(process.execPath, [script], {
+    env: { ...process.env, EXPENSES_TEST_SOURCE: application },
+    encoding: "utf8",
+  });
+  assert.equal(child.status, 1, child.stderr);
+  assert.match(child.stderr, /ledger\/ledger\.sqlite3/);
+
+  const missing = join(application, "empty-installation");
+  const absent = snapshotData(missing);
+  await mkdir(join(missing, "ledger"), { recursive: true });
+  await writeFile(join(missing, "ledger", "ledger.sqlite3"), "Fictional accidental file");
+  assert.throws(() => assertDataUnchanged(absent, missing), /ledger\/ledger\.sqlite3/);
+
+  const idle = join(application, "idle-installation");
+  const idleLedger = join(idle, "ledger");
+  await mkdir(idleLedger, { recursive: true });
+  const idleDb = new DatabaseSync(join(idleLedger, "ledger.sqlite3"));
+  idleDb.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE ledger_state (uuid, incarnation, change_number);
+  `);
+  idleDb.close();
+  const checkpointed = snapshotData(idle);
+  assertDataUnchanged(checkpointed, idle);
+  assert.deepEqual(await readdir(idleLedger), ["ledger.sqlite3"]);
 });

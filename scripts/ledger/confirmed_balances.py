@@ -7,7 +7,7 @@ strict hledger check remains authoritative; its diagnostic accompanies a refusal
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
-from store import entries
+from store import entries, is_expense_year
 
 
 class BalanceRefusal(ValueError):
@@ -179,7 +179,7 @@ def refuse_lock(before, after, documents, root, lock, restriction, detail):
     # numeric assertion but must still respect its correction boundary.
     proposed = deepcopy(documents)
     for path, rows in proposed.items():
-        if path.parent.name == "expenses":
+        if is_expense_year(path):
             rows[:] = [e for e in rows if e["id"] != before["id"]]
     path = root / "data/expenses" / f"{after['date'][:4]}.json"
     rows = proposed.setdefault(path, [])

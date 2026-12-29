@@ -50,7 +50,12 @@ def _check_and_stage(entry, root, documents, path, dry_run, inputs):
 def check_entry(entry, root, documents, *, planned_evidence=()):
     """Check a proposed store and the new entry without staging either."""
     validate(documents, root)
-    declared = set(documents[root / "data/accounts.json"]["accounts"])
+    check_entry_facts(entry, root, documents, planned_evidence=planned_evidence)
+    check_proposed_store(root, documents, candidate=entry)
+
+
+def check_entry_facts(entry, root, documents, *, planned_evidence=()):
+    declared = documents[root / "data/accounts.json"]["accounts"]
     for posting in entry["postings"]:
         if posting["account"] not in declared:
             raise ValueError(f"Undeclared account: {posting['account']}")
@@ -61,6 +66,9 @@ def check_entry(entry, root, documents, *, planned_evidence=()):
             and not (root / source).is_file()
         ):
             raise ValueError(f"Missing or invalid evidence path: {source}")
+
+
+def check_proposed_store(root, documents, *, candidate=None):
     # Check the complete proposed store so balance assertions retain their history.
     try:
         strict_check(documents, root)
@@ -71,7 +79,7 @@ def check_entry(entry, root, documents, *, planned_evidence=()):
             raise_failure(
                 documents,
                 root,
-                candidate=entry,
+                candidate=candidate,
                 detail=str(error),
                 problems=error.problems,
             )

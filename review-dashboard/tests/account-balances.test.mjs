@@ -20,6 +20,30 @@ const transaction = (id, date, sequence, amount, currency = "INR") => ({
   description: id,
   postings: [{ account: "Assets:Bank:Savings Account", currency, amount }],
 });
+test("account balances and activity retain three-decimal currency postings", () => {
+  const entries = [
+    transaction("opening", "2026-09-01", 0, 1.334, "KWD"),
+    transaction("purchase", "2026-09-02", 1, -0.1, "KWD"),
+  ];
+  const asOf = "2026-09-30";
+  assert.equal(balanceAccounts(entries, asOf)[0].balance, 1.234);
+  assert.deepEqual(
+    accountActivity(entries, entries[0].postings[0].account, "KWD", asOf).map(
+      ({ change, balance }) => [change, balance],
+    ),
+    [
+      [1.334, 1.334],
+      [-0.1, 1.234],
+    ],
+  );
+});
+test("split postings in a whole-unit currency add up before rounding", () => {
+  const entries = [
+    transaction("first half", "2026-09-01", 0, 0.5, "JPY"),
+    transaction("second half", "2026-09-02", 1, 0.5, "JPY"),
+  ];
+  assert.equal(balanceAccounts(entries, "2026-09-30")[0].balance, 1);
+});
 test("balances include opening entries, exclude future postings and separate currencies", () => {
   const entries = [
     transaction("opening", "2026-08-01", 0, 100),
