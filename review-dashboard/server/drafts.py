@@ -33,8 +33,6 @@ class Drafts:
         self.review_dependencies = set()
         self.prepared_adds = OrderedDict()
         self.save_requests = {}
-        # The ledger lock protects build candidates awaiting journal cleanup.
-        self.cleanup_candidates = {}
 
     def folder(self, identity):
         if not re.fullmatch("[0-9a-f]{32}", identity):

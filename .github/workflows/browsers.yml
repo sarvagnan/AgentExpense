@@ -23,8 +23,6 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
   npm_config_update_notifier: "false"
   PLAYWRIGHT_VERSION: "1.64.1"
-  JJ_USER: CI
-  JJ_EMAIL: ci@example.invalid
   GIT_AUTHOR_NAME: CI
   GIT_AUTHOR_EMAIL: ci@example.invalid
   GIT_COMMITTER_NAME: CI

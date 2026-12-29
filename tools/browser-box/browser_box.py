@@ -29,8 +29,6 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 from browser_box_lifecycle import (
     ControllerState,
-    host_identity,
-    process_identity,
     owner_record,
     owner_status,
     spawn_controller,
@@ -155,10 +153,6 @@ class ConnectionLost(Infrastructure):
 
 
 class PermanentError(Infrastructure):
-    pass
-
-
-class StatusUnavailable(Infrastructure):
     pass
 
 
@@ -1283,7 +1277,7 @@ def guest_status(incus, name, *, allow_cancel=True):
     try:
         status = json.loads(response.stdout)
     except ValueError as exc:
-        raise StatusUnavailable(
+        raise Infrastructure(
             "Invalid guest status JSON: " + repr(response.stdout[:512])
         ) from exc
     if not isinstance(status, dict) or status.get("state") not in (
@@ -1293,13 +1287,13 @@ def guest_status(incus, name, *, allow_cancel=True):
         "collecting",
         "finished",
     ):
-        raise StatusUnavailable("Invalid guest status: " + repr(response.stdout[:512]))
+        raise Infrastructure("Invalid guest status: " + repr(response.stdout[:512]))
     if status["state"] in ("collecting", "finished") and (
         type(status.get("exit")) is not int
         or status.get("outcome")
         not in ("passed", "failed", "infrastructure", "stopped")
     ):
-        raise StatusUnavailable(
+        raise Infrastructure(
             "Invalid terminal guest status: " + repr(response.stdout[:512])
         )
     return status
@@ -1409,7 +1403,7 @@ def wait_for_guest(incus, name, record, folder, deadline):
                 unexplained >= MAX_UNEXPLAINED_STATUS_ERRORS
                 or time.monotonic() >= deadline
             ):
-                raise StatusUnavailable(
+                raise Infrastructure(
                     f"Guest status unavailable after {unexplained} consecutive unexplained errors: "
                     + str(exc)
                 ) from exc
@@ -2061,7 +2055,6 @@ def main(argv=None):
         }
         settings.update(
             checkout=str(root),
-            output=str(output),
             cases=[f"{c.persona}:{c.engine}:{c.theme}:{c.width}" for c in args.cases],
         )
         json_write(

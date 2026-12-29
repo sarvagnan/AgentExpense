@@ -2,12 +2,10 @@
 
 from copy import deepcopy
 from datetime import date, timedelta
-import json
 from calendar import monthrange
 from math import gcd
 import os
 import shutil
-import subprocess
 import unittest
 import sys
 from pathlib import Path
@@ -15,22 +13,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from recurring import (
-    active,
     advance,
     candidate,
     detect,
     identity,
     match_text,
-    occurrence,
     periodic_schedules,
     same_payment,
     text_amounts,
 )
 from generate_ledger import render_entry
+from store import dump, load, read_json
 from test_ledger import (
+    Fixture,
     entry as format2_entry,
     posting as full_posting,
     rule as format2_rule,
+    write,
 )
 from hledger_oracle import calendar_dates
 
@@ -950,17 +949,13 @@ class RecurringTests(unittest.TestCase):
         self.assertEqual(suggestions, [])
 
 
-from test_ledger import Fixture, entry as fixture_entry, rule as fixture_rule, write
-from store import dump, load, read_json
-
-
 class RecurringStoreTests(Fixture):
     def test_generator_writes_only_active_rules(self):
         from generate_ledger import render
 
         rules = []
         for index, life in enumerate(("active", "paused", "ended", "removed")):
-            r = fixture_rule(identity=f"f{index:015x}", lifecycle=life)
+            r = format2_rule(identity=f"f{index:015x}", lifecycle=life)
             if life == "removed":
                 r["removal"] = {"date": "2026-01-02", "entry-ids": []}
             rules.append(r)
@@ -972,8 +967,8 @@ class RecurringStoreTests(Fixture):
             self.assertNotIn(r["id"], text)
 
     def test_lifecycle_origin_removal_links_and_preferences_are_checked(self):
-        row = fixture_entry()
-        r = fixture_rule(
+        row = format2_entry()
+        r = format2_rule(
             "f000000000000001",
             row["date"],
             lifecycle="removed",

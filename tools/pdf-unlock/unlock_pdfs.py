@@ -121,35 +121,6 @@ def show_summary(results: list[Result]) -> None:
     alert.runModal()
 
 
-def copy_extended_attributes(source: Path, destination: Path) -> None:
-    if not all(
-        hasattr(os, attribute) for attribute in ("listxattr", "getxattr", "setxattr")
-    ):
-        return
-
-    try:
-        attribute_names = os.listxattr(source, follow_symlinks=False)
-    except OSError:
-        return
-
-    for attribute_name in attribute_names:
-        try:
-            value = os.getxattr(
-                source,
-                attribute_name,
-                follow_symlinks=False,
-            )
-            os.setxattr(
-                destination,
-                attribute_name,
-                value,
-                follow_symlinks=False,
-            )
-        except OSError:
-            # A nonessential Finder attribute should not block PDF recovery.
-            continue
-
-
 def unlock_pdf(path: Path, password: str) -> Result:
     if path.is_symlink():
         return Result(path, "failed", "symbolic links are not supported")
@@ -187,7 +158,6 @@ def unlock_pdf(path: Path, password: str) -> Result:
 
         os.chmod(temporary_path, stat.S_IMODE(original_stat.st_mode))
         shutil.copystat(path, temporary_path, follow_symlinks=False)
-        copy_extended_attributes(path, temporary_path)
         os.replace(temporary_path, path)
         temporary_path = None
 

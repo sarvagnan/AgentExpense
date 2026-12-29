@@ -422,7 +422,6 @@ export async function runSuite({
           });
           await runLightSave({
             page,
-            base,
             persona,
             expect,
             control,
@@ -439,7 +438,6 @@ export async function runSuite({
             expect,
             control,
             go,
-            refresh,
             overflow,
             snap,
             record,
@@ -544,7 +542,6 @@ export async function runSuite({
         if (process.env.BROWSER_FOCUS === "light-save") {
           await runLightSave({
             page,
-            base,
             persona,
             expect,
             control,
@@ -1055,7 +1052,6 @@ export async function runSuite({
           await timed("runReview", () =>
             runReview({
               browser,
-              context,
               page,
               base,
               persona,
@@ -1214,7 +1210,6 @@ export async function runSuite({
               engine,
               theme,
               width,
-              height,
               stage,
               expect,
               control,
@@ -1289,7 +1284,6 @@ export async function runSuite({
             expect,
             control,
             go,
-            refresh,
             overflow,
             snap,
             record,
@@ -1467,7 +1461,6 @@ export async function runSuite({
             expect,
             control,
             go,
-            refresh,
             overflow,
             snap,
             record,
@@ -1486,8 +1479,6 @@ export async function runSuite({
               page,
               base,
               persona,
-              engine,
-              theme,
               width,
               stage,
               expect,
@@ -2600,8 +2591,6 @@ export async function runSuite({
               page,
               base,
               persona,
-              engine,
-              theme,
               width,
               stage,
               expect,
@@ -2656,7 +2645,6 @@ export async function runSuite({
               expect,
               control,
               go,
-              refresh,
               overflow,
               snap,
               record,
@@ -2758,7 +2746,6 @@ export async function runSuite({
           await timed("runReview", () =>
             runReview({
               browser,
-              context,
               page,
               base,
               persona,
@@ -2856,8 +2843,6 @@ export async function runSuite({
               page,
               base,
               persona,
-              engine,
-              theme,
               width,
               stage,
               expect,
@@ -2891,7 +2876,6 @@ export async function runSuite({
               engine,
               theme,
               width,
-              height,
               stage,
               expect,
               control,
@@ -2985,7 +2969,6 @@ export async function runSuite({
           await timed("runLightSave", () =>
             runLightSave({
               page,
-              base,
               persona,
               expect,
               control,
@@ -3024,7 +3007,6 @@ export async function runSuite({
               expect,
               control,
               go,
-              refresh,
               overflow,
               snap,
               record,

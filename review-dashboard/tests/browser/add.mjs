@@ -9,7 +9,6 @@ export async function runAdd({
   engine,
   theme,
   width,
-  height,
   stage,
   expect,
   control,

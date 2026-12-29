@@ -66,21 +66,9 @@ function optionsKey(options) {
   return key;
 }
 
-let cachedEnvTz;
-let cachedDefaultZone = "";
-
-function defaultTimeZone() {
-  const envTz = typeof process !== "undefined" && process.env ? (process.env.TZ ?? "") : null;
-  if (cachedDefaultZone && envTz === cachedEnvTz) return cachedDefaultZone;
-  cachedEnvTz = envTz;
-  cachedDefaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return cachedDefaultZone;
-}
-
 /** @param {string | undefined} locale @param {Intl.DateTimeFormatOptions} options @param {string} optKey */
 function getDateTimeFormat(locale, options, optKey) {
-  const zone = options.timeZone ?? defaultTimeZone();
-  const key = `${locale ?? ""}\0${zone}\0${optKey}`;
+  const key = `${locale ?? ""}\0${optKey}`;
   let formatter = dateTimeFormats.get(key);
   if (formatter === undefined) {
     formatter = new Intl.DateTimeFormat(locale, options);

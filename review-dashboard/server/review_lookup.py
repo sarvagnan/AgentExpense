@@ -266,7 +266,6 @@ def evidence_path(value):
         or any(p in ("", ".", "..") or "\\" in p or "\0" in p for p in parts)
     ):
         raise ValueError("invalid_evidence_path")
-    return Path(*parts)
 
 
 def source_records(line):

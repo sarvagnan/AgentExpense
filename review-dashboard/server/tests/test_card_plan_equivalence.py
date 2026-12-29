@@ -181,7 +181,7 @@ def choices(items, rng):
 
 
 class CardPlanEquivalenceTests(Fixture):
-    def test_unambiguous_purchases_still_agree_with_the_original_planner(self):
+    def test_unambiguous_purchases_agree_with_the_full_scan_planner(self):
         with held_models(self.ledger):
             for seed in range(32):
                 documents, statement = card_case(self.ledger, Random(seed))
@@ -201,7 +201,7 @@ class CardPlanEquivalenceTests(Fixture):
                 ]
                 self.assertEqual(
                     plan(documents, statement, self.ledger),
-                    reference_plan(documents, statement, self.ledger, legacy=True),
+                    reference_plan(documents, statement, self.ledger),
                     f"seed {seed}",
                 )
 

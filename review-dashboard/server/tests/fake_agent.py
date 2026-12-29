@@ -218,7 +218,6 @@ with config.with_suffix(".calls").open("a") as handle:
                 "cwd": os.getcwd(),
                 "stdin_closed": True,
                 "stdin": prompt,
-                "images": [p.name for p in Path.cwd().glob("a*")],
                 "schema": json.loads(Path("schema.json").read_text()),
             }
         )
@@ -277,7 +276,6 @@ if kind in ("invalid", "noanswer", "exit"):
 if kind == "exit":
     sys.exit(7)
 if kind == "timeout":
-    print("FAKE_TIMEOUT_READY", flush=True)
     time.sleep(30)
 if kind == "noanswer":
     sys.exit(0)

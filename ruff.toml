@@ -1,12 +1,5 @@
 target-version = "py311"
-extend-exclude = [
-  "fixtures/**",
-  "ledger/**",
-  "tmp/**",
-  "review-dashboard/prototypes/**",
-  "vendor",
-  "vendored",
-]
+extend-exclude = ["fixtures/**", "ledger/**"]
 
 [lint]
 select = ["F", "E9", "B"]

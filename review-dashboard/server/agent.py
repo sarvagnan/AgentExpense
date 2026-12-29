@@ -767,7 +767,6 @@ def run(settings, draft, folder, *, cancel=None):
         "adapter": settings.adapter,
         "errors": [],
     }
-    log = ""
     gate_passed = False
     try:
         # Shared by Add and Statements; never construct a real prompt before the gate.

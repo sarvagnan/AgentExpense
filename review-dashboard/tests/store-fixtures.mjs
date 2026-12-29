@@ -57,15 +57,6 @@ export const rule = (overrides = {}) => {
   };
 };
 
-export const statementRow = (values = {}) => ({
-  end: null,
-  serial: null,
-  page: null,
-  "source-page": null,
-  "source-row": null,
-  ...values,
-});
-
 /** Account metadata written in full for its root. */
 export function metadata(account, values = {}) {
   const root = account.split(":")[0];

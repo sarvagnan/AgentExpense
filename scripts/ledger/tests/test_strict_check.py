@@ -37,15 +37,6 @@ from strict_check import StrictCheckError, check as strict_check, journal_order
 import check_store
 
 FIXTURES = APPLICATION / "fixtures/ledgers"
-REASONS = (
-    "unbalanced",
-    "implicit-conversion",
-    "assertion",
-    "account",
-    "commodity",
-    "ordereddates",
-    "parseable",
-)
 
 
 def hledger_binary():
@@ -62,7 +53,6 @@ def json_reason(message):
         ("undeclared commodity", "commodity"),
         ("dates out of order", "ordereddates"),
         ("posting date", "parseable"),
-        ("unrecognized price directive", "parseable"),
         ("Account name", "parseable"),
         ("Commodity directive", "parseable"),
         ("price date", "parseable"),
@@ -1647,10 +1637,6 @@ class BankStatementCheckTests(unittest.TestCase):
                     self.assertIn(message, str(caught.exception))
                 finally:
                     fixture.doCleanups()
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class AssertionRefusalTests(unittest.TestCase):

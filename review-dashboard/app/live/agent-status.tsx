@@ -76,8 +76,6 @@ export type AgentStatus = {
   adapter?: {
     id: string;
     display_name: string;
-    pinned_version: string;
-    isolation: boolean;
     /** The installed program: null until its first check. Absent for a direct API. */
     version?: string | null;
     tested?: boolean | null;

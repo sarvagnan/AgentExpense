@@ -297,7 +297,6 @@ test("investment price quotes and cost bases retain currencies independently", a
     const result = accountActivity(entries, "Holdings:Units", "FUND", "2026-01-03").at(-1);
     assert.deepEqual(result.costs, { USD: 10, EUR: 9 });
     assert.equal(result.balance, 2);
-    assert.equal(result.costCurrency, "USD");
     assert.equal(result.cost, 10);
   } finally {
     setCurrentAccounts(previous);

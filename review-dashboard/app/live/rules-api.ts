@@ -206,10 +206,8 @@ export function useRuleOperation(
   const owner = useWriteOwner(`rule:${resource}`, resume);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const retry = useRef<{ signature: string; id: string; body: object } | null>(null),
-    running = useRef(false);
-  const inFlight = useRef(new Set<string>()),
-    lastBody = useRef<object | null>(null);
+  const retry = useRef<{ signature: string; id: string; body: object } | null>(null);
+  const inFlight = useRef(new Set<string>());
   useEffect(() => {
     const saved = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; previousReason: string }>).detail;
@@ -227,14 +225,12 @@ export function useRuleOperation(
     const signature = JSON.stringify(body);
     if (inFlight.current.has(signature)) return false;
     inFlight.current.add(signature);
-    lastBody.current = body;
     if (retry.current?.signature !== signature)
       retry.current = {
         signature,
         id: crypto.randomUUID().replaceAll("-", ""),
         body: { ...body, ...clientTime() },
       };
-    running.current = true;
     setBusy(true);
     setError("");
     try {
@@ -275,16 +271,13 @@ export function useRuleOperation(
       return false;
     } finally {
       inFlight.current.delete(signature);
-      running.current = inFlight.current.size > 0;
-      setBusy(running.current);
+      setBusy(inFlight.current.size > 0);
     }
   }
   return {
     operate,
     busy,
     error,
-    setError,
     owner,
-    retry: () => (lastBody.current ? operate(lastBody.current) : Promise.resolve(false)),
   };
 }

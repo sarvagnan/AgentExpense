@@ -851,7 +851,6 @@ type Holding = {
   prices: DashboardData["prices"][number] | undefined;
   price: ReturnType<typeof priceOn>;
   currency: string;
-  costCurrency: string;
   costs: Record<string, number>;
   value: number;
   cost: number;
@@ -1224,7 +1223,6 @@ function DetailedAccounts() {
           prices: series,
           price,
           currency,
-          costCurrency,
           costs,
           value: price ? marketValue(account.balance, price.nav) : costs[currency] || 0,
           cost: costs[currency] || 0,

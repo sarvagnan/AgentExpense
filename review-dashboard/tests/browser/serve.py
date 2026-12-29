@@ -904,8 +904,6 @@ def scenario(body: dict):
         account=account,
         currency=currency,
         foreign=foreign,
-        source=source,
-        destination=destination,
         sourceLabel=accounts[source].get("label") or source.split(":")[-1],
         destinationLabel=accounts[destination].get("label")
         or destination.split(":")[-1],
@@ -1733,13 +1731,7 @@ def confirmed_balances(body: dict):
         update_settings(
             settings, lambda: {path: filed}, {}, "Fictional stored statement row"
         )
-    return dict(
-        account=account,
-        currency=currency,
-        entry_id=paid["id"],
-        rule_id=rule["id"],
-        proposal=proposal,
-    )
+    return dict(entry_id=paid["id"])
 
 
 @app.post("/__test/confirmed-receipt")
@@ -2407,8 +2399,6 @@ def first_run_fixture(body: dict):
             first_run_saved = publish_snapshot(
                 root, settings.state_dir / f"first-run-{secrets.token_hex(4)}"
             )
-    if body.get("checkpoint"):
-        return dict(checkpoint=True)
     manifest = original[root / "ledger.json"]
     if body.get("restore"):
         install_store(first_run_saved)
@@ -2635,36 +2625,6 @@ def ledger_check_control(body: dict):
     return dict(status, target=target)
 
 
-# Playwright's route.fetch keeps idle connections open indefinitely. Uvicorn's default closes
-# them after 5 s, so a reused one can be reset as it is sent (CI, 2026-11-06: ECONNRESET in a
-# held route). Keep idle connections longer than any pause in a browser run.
-
-
-@app.post("/__test/worker-hold")
-def hold_worker(body: dict):
-    """A controlled FIFO gate, without a sleep or a ledger lock."""
-    import threading
-
-    worker = app.state.worker
-    if body.get("release"):
-        if gate := getattr(worker, "_review_gate", None):
-            gate.set()
-        return dict(released=True)
-    entered, gate = threading.Event(), threading.Event()
-    worker._review_gate = gate
-
-    def wait():
-        entered.set()
-        assert gate.wait(120), "The browser must release its FIFO gate"
-
-    thread = threading.Thread(
-        target=lambda: worker.call(wait, kind="browser-controlled-gate"), daemon=True
-    )
-    thread.start()
-    assert entered.wait(10), "The FIFO gate did not start"
-    return dict(held=True)
-
-
 @app.post("/__test/recent-doubts")
 def recent_doubts(body: dict | None = None):
     from audit import event
@@ -2737,7 +2697,6 @@ def recent_doubts(body: dict | None = None):
     )
 
 
-@app.post("/__test/review-action-scenario")
 def review_action_scenario(*, separate=False):
     from store import commodities
     from review import link_pair
@@ -3164,5 +3123,8 @@ uvicorn.run(
     host="127.0.0.1",
     port=settings.port,
     log_level="warning",
+    # Playwright's route.fetch keeps idle connections open indefinitely. Uvicorn's default closes
+    # them after 5 s, so a reused one can be reset as it is sent (CI, 2026-11-06: ECONNRESET in a
+    # held route). Keep idle connections longer than any pause in a browser run.
     timeout_keep_alive=900,
 )

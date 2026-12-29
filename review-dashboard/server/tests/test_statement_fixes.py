@@ -105,9 +105,6 @@ class StatementFixTests(Fixture):
             )
             self.assertTrue((sessions.folder(s["id"]) / "read.pdf").exists())
             self.assertEqual(
-                client.post("/api/statements/" + s["id"] + "/keep").status_code, 409
-            )
-            self.assertEqual(
                 client.post("/api/statements/" + s["id"] + "/restore").status_code, 200
             )
             restored = sessions.get(s["id"])

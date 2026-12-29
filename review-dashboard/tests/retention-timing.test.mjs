@@ -286,7 +286,7 @@ test("A committed retention result with stale dashboard data waits for an idempo
   let stale = true,
     reads = 0,
     changed = 0;
-  const h = component("../app/live/retention.tsx", "default", {
+  const h = component("../app/live/retention-notice.tsx", "default", {
     "./api": { request: async () => (stale ? { data_stale: true } : {}) },
     "../date-time": { clientTime: () => ({}) },
     "../data": {

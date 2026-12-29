@@ -109,7 +109,9 @@ class IdleStatements(unittest.TestCase):
         identity = self.session["id"]
         discarded = self.sessions.discard(identity)
         self.assertEqual(self.sessions.worker_sessions(), [discarded])
-        restored = self.sessions.restore(identity)
+        restored = dict(discarded, cancelled=False)
+        restored.pop("discarded_until")
+        self.sessions.put(restored, force=True)
         self.assertEqual(self.sessions.worker_sessions(), [])
         self.sessions.put(dict(restored, state="applied"))
         self.assertFalse(self.sessions.work(self.worker.stop_event))

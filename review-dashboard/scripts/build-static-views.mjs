@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { dashboardDataPath, guardDashboardData } from "../../scripts/dashboard-data.mjs";
 import { ledgerRoot } from "../../scripts/project-paths.mjs";
-import { precompressFile, precompressPath } from "./precompress-dist.mjs";
+import { precompressFile } from "./precompress-dist.mjs";
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const ledger = ledgerRoot();
@@ -18,7 +18,7 @@ await Promise.all(
   assetNames.map(async (name) => {
     const target = path.join(dist, name);
     await cp(path.join(assets, name), target, { recursive: true });
-    precompressPath(target);
+    precompressFile(target);
   }),
 );
 const views = [

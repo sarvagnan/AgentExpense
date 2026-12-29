@@ -19,11 +19,6 @@ function ensureSubscribed() {
   });
 }
 
-export function clearAddPatternsCache() {
-  cachedVersion = -1;
-  cachedPromise = null;
-}
-
 export function fetchAddPatterns(): Promise<AddPatternsData> {
   ensureSubscribed();
   const version = dataVersion();

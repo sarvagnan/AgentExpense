@@ -8,7 +8,6 @@ export async function runInvestmentRules({
   expect,
   control,
   go,
-  refresh,
   overflow,
   snap,
   record,

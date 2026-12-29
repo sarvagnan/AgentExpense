@@ -8,11 +8,10 @@ fn opens_every_checked_in_format_two_ledger() {
     for child in fs::read_dir(application.join("fixtures/ledgers")).unwrap() {
         let root = child.unwrap().path();
         if root.join("ledger.json").is_file() {
-            let snapshot = agentexpense_store::load(&root, &application).unwrap();
-            assert_eq!(snapshot.ledger().manifest.format, 2);
+            let ledger = agentexpense_store::load_ledger(&root, &application).unwrap();
+            assert_eq!(ledger.manifest.format, 2);
             assert!(
-                snapshot
-                    .ledger()
+                ledger
                     .years
                     .keys()
                     .all(|path| path.starts_with("data/expenses/"))

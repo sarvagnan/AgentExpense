@@ -248,7 +248,6 @@ class Statements:
         self.save_progress = None
         self.in_flight = set()
         self.discard_pending = set()
-        self.cleanup_candidates = {}
         self._idle_checklists = {}
 
     @property
@@ -586,7 +585,6 @@ class Statements:
             waiting=None,
             runs=[],
             upload_id=upload_id,
-            pdf_hash=sha256(data).hexdigest(),
             file_suffix=suffix,
             **context,
         )
@@ -643,16 +641,6 @@ class Statements:
                     datetime.now(timezone.utc) + timedelta(hours=RECOVERY_HOURS)
                 ).isoformat(),
             )
-            self.put(s, force=True)
-            return s
-
-    def restore(self, identity):
-        with self.mutex:
-            self.purge()
-            s = self.get(identity, include_discarded=True)
-            if not s.pop("discarded_until", None):
-                raise ValueError("This session is not discarded.")
-            s.update(cancelled=False, generation=s.get("generation", 0) + 1)
             self.put(s, force=True)
             return s
 
@@ -920,7 +908,6 @@ class Statements:
             statement=statement,
             checks=tested,
             extraction="agent" if session.get("agent_verified") else "reader",
-            parser_error=None,
             opening=opening_entry,
             plan=checklist,
             fingerprint=self.current_fingerprint(),
@@ -1180,7 +1167,6 @@ class Statements:
                 if not printed_currency(text):
                     raise
                 account = None
-            session["printed_identifier"] = identifier
         currency = printed_currency(text) if text is not None else None
         metadata = documents[self.ledger / "data/accounts.json"]["accounts"]
         if text is not None and (
@@ -1194,7 +1180,6 @@ class Statements:
             )
             self.put(session)
             return
-        parser_error = None
         parsed = False
         try:
             if extraction_error:
@@ -1241,7 +1226,6 @@ class Statements:
             )
             if not all(c["ok"] for c in tested):
                 raise ValueError("; ".join(c["text"] for c in tested if not c["ok"]))
-            method = "parser"
         except ValueError as exc:
             if parsed:
                 problem = (
@@ -1353,8 +1337,7 @@ class Statements:
         session.update(
             statement=statement,
             checks=tested,
-            extraction=method,
-            parser_error=parser_error,
+            extraction="parser",
         )
         if filed:
             session.update(state="already_filed", filed=filed)

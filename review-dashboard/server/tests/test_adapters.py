@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import asdict
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -1085,7 +1086,7 @@ class AdapterTests(unittest.TestCase):
                     )
                     self.assertIn("image", json.dumps(first))
                     self.assertNotIn(
-                        "fictional-secret-token", json.dumps(result.metadata())
+                        "fictional-secret-token", json.dumps(asdict(result))
                     )
             for mode, reason in (
                 ("unknown", "allow-list"),

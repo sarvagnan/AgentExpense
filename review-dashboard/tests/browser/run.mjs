@@ -164,12 +164,10 @@ async function staging(persona) {
       filter,
       preserveTimestamps: true,
     });
-  await readFile(join(ledger, "AGENTS.md"), "utf8");
   const manifestPath = join(ledger, "ledger.json"),
     fixtureManifest = JSON.parse(await readFile(manifestPath, "utf8"));
   fixtureManifest.auditStart = { after: null };
   await writeFile(manifestPath, JSON.stringify(fixtureManifest, null, 2) + "\n");
-  await writeFile(join(ledger, ".gitignore"), "/drafts/\n/.lock\n/expense_ledger.ledger\n");
   const fake = join(root, "fake-agent");
   await writeFile(
     fake,

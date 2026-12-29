@@ -3,20 +3,17 @@ import { useWriteCompletion, useCommittedError } from "./write-completion";
 import { retryWrite, writeSnapshot, type DirectWrite } from "./direct-writes";
 import { ActionFeedback } from "./pending-actions";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { request, forgetRemoved } from "./api";
+import { request } from "./api";
 import { LiveDraftsContext } from "./context";
 import { formatTimestamp } from "../date-time";
 import { Dialog, PageHeader, Icon, plural } from "../ui";
 import { useInteractionSnapshot } from "./interaction";
 import {
-  RetentionNotice,
-  retentionChanged,
   retentionOperation,
   type Limits,
   type RetentionResult as Result,
   type TrashItem,
 } from "./retention-notice";
-export { RetentionNotice, retentionChanged, retentionOperation, type Limits, type TrashItem };
 type Eligibility = {
   entry_id: string;
   description: string;
@@ -174,7 +171,6 @@ export function DeleteEntry({ id, onDeleted }: { id: string; onDeleted: () => vo
             <label className="dialog-field">
               Reason (optional)
               <textarea
-                data-testid="delete-reason"
                 className="field"
                 rows={3}
                 value={reason}

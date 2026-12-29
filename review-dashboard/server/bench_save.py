@@ -60,7 +60,6 @@ OPERATIONS = (
     "edit",
     "delete",
     "restore",
-    "rule-edit",
     "bill",
     "statement-apply",
     "review",
@@ -436,30 +435,6 @@ class Bench:
         )
         self.record(
             "restore", time.perf_counter() - started, {"retention-restore"}, since
-        )
-
-    def rule_edit(self, rule, **changes):
-        from rules_service import digest
-
-        since = len(self.lines)
-        started = time.perf_counter()
-        saved = self.ok(
-            self.client.post(
-                f"/api/rules/operations/{secrets.token_hex(16)}",
-                json=dict(
-                    action="edited",
-                    rule_id=rule["id"],
-                    version=digest(rule),
-                    rule=changes,
-                ),
-            )
-        )
-        self.record(
-            "rule-edit",
-            time.perf_counter() - started,
-            {"rule-edited"},
-            since,
-            revision=saved["commit_id"],
         )
 
     def bill(self, rule):

@@ -2,7 +2,6 @@ import { useEffect, useSyncExternalStore } from "react";
 import { api, type Draft } from "./api";
 import { answerKey, readStored, writeStored } from "./persistence";
 type Entry = {
-  key: string;
   id: string;
   index: number;
   text: string;
@@ -67,7 +66,6 @@ export function useAnswer(d: Draft) {
             updatedAt: server?.updated_at || 0,
           };
     entry = {
-      key,
       id: d.id,
       index,
       text: latest.text,

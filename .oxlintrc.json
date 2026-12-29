@@ -38,14 +38,5 @@
       "rules": { "eslint/no-await-in-loop": "off" }
     }
   ],
-  "ignorePatterns": [
-    "review-dashboard/app/data/",
-    "review-dashboard/public/data/",
-    "/schema/",
-    "/ledger/",
-    "/tmp/",
-    "**/fixtures/",
-    "**/vendor/",
-    "**/vendored/"
-  ]
+  "ignorePatterns": ["/schema/", "/ledger/", "**/fixtures/"]
 }

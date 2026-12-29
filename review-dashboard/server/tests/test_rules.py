@@ -30,7 +30,6 @@ from ledger_lock import ledger_lock
 from rules_service import digest, queue_usual, snapshot
 from support import operate
 from transactions import Transaction
-from contextlib import nullcontext
 
 
 def payment_rule(day="2026-10-15", amount="100.00", life="active"):
@@ -1426,26 +1425,6 @@ class RuleTests(Fixture):
             )
             self.assertEqual(response.status_code, 403)
 
-    def seed_rules_projection(self):
-        rule = payment_rule(day="2026-11-15")
-        declarations = self.stored("data/accounts.json")
-        category = "Expenses:Reed Workshop"
-        declarations["accounts"][category] = declarations["accounts"][
-            "Expenses:Food"
-        ].copy()
-        dump(self.ledger / "data/accounts.json", declarations)
-        rows = [
-            store_entry(
-                f"{i:016x}",
-                day,
-                "Reed workshop",
-                [posting(category, "12.00"), posting("Assets:Cash", "-12.00")],
-            )
-            for i, day in enumerate(("2026-08-03", "2026-10-22"), 1)
-        ]
-        self.seed(rule, rows)
-        return category
-
     def test_rules_midnight_warms_once_without_blocking_readers(self):
         self.seed(payment_rule(day="2026-11-15"))
         self.activate_format3()
@@ -1519,21 +1498,11 @@ class RuleTests(Fixture):
         with self.client(worker=False) as client:
             before = client.get("/api/rules").json()
             identity = before["rules"][0]["id"]
-            release = threading.Event()
-
-            def held_snapshot(*args, **kwargs):
-                self.assertTrue(release.wait(10))
-                return snapshot(*args, **kwargs)
-
-            with nullcontext():
-                try:
-                    self.op(
-                        "edited",
-                        rule_id=identity,
-                        rule=dict(description="Willow club revised"),
-                    )
-                finally:
-                    release.set()
+            self.op(
+                "edited",
+                rule_id=identity,
+                rule=dict(description="Willow club revised"),
+            )
             after = self.fresh_rules(client)
             self.assertNotEqual(before["stamp"], after["stamp"])
             for action in ("bill", "usual"):

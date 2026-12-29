@@ -491,24 +491,6 @@ def conversion_allocation(entry, row, account):
     return currency, old, [format(abs(share), "f") for share in shares]
 
 
-def convert(entry, row, account):
-    currency, old, shares = conversion_allocation(entry, row, account)
-    foreign_posts = (
-        p for p in entry["postings"] if p["commodity"] == row["foreignCurrency"]
-    )
-    for p, share in zip(foreign_posts, shares):
-        # A total cost is positive; hledger applies the posting's sign.
-        p["cost"] = dict(amount=share, commodity=currency, per="total")
-    for p in entry["postings"]:
-        if p["account"] == account:
-            p["amount"] = (
-                "-" + row["amount"] if row["direction"] == "Debit" else row["amount"]
-            )
-    entry["notes"].append(
-        f"statement charge: {row['amount']} {currency} for {row['foreignAmount']} {row['foreignCurrency']}; replaces {abs(old):.2f} {currency} prior card posting"
-    )
-
-
 def rehearsal(argv=None):
     """Report only counts from a fresh plan for a saved session."""
     import argparse

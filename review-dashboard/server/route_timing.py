@@ -103,6 +103,4 @@ class RouteTiming:
                 "lock_wait_ms": round(sample.lock_wait * 1000, 3),
                 "cache_hit": sample.cache_hit,
             }
-            LOG.info(
-                "route-timing %s", json.dumps(payload), extra={"route_timing": payload}
-            )
+            LOG.info("route-timing %s", json.dumps(payload))

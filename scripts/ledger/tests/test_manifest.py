@@ -216,7 +216,7 @@ class ManifestTests(Fixture):
             load(self.root)
 
     def with_fuel(self):
-        """This fixture with the fuel extension listed and a rule.
+        """List the fuel extension on this fixture.
 
         Self-contained: server tests run this suite in staged copies without fixtures/.
         """
@@ -230,20 +230,6 @@ class ManifestTests(Fixture):
         dump(
             self.year,
             [{**item, "extensions": {"fuel": None}} for item in read_json(self.year)],
-        )
-        dump(
-            self.root / "data/forecast.json",
-            [
-                rule(
-                    identity="0000000000000002",
-                    origin={
-                        "kind": "owner",
-                        "words": None,
-                        "entry-ids": [],
-                        "came-back": False,
-                    },
-                )
-            ],
         )
         (self.root / "data/fuel-log.json").write_text('{"entries": []}\n')
 

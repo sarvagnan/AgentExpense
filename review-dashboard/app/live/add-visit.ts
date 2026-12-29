@@ -20,10 +20,6 @@ export function rememberResults(results: VisitResult[]) {
   ].slice(0, 3);
   persist();
 }
-export function forgetResult(id: string) {
-  memory = readVisit().filter((x) => x.id !== id);
-  persist();
-}
 function persist() {
   try {
     sessionStorage.setItem(key(), JSON.stringify(memory));

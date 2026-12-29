@@ -224,10 +224,6 @@
 .review-evidence {
   overflow-wrap: anywhere;
 }
-.review-merge-body .path,
-.review-settled .path {
-  overflow-wrap: anywhere;
-}
 .server-review .message {
   flex-wrap: wrap;
   margin: 12px 0;

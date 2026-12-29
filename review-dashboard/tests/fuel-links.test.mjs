@@ -1,6 +1,5 @@
 import "./test-isolation.mjs";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fuelLedgerEntry as findFuelEntry } from "../app/fuel-links.ts";
 import { personaData } from "./persona-data.mjs";

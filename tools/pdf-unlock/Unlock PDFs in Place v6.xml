@@ -316,19 +316,6 @@ def collect(values):
     return result
 
 
-def copy_xattrs(source, destination):
-    try:
-        names = os.listxattr(source, follow_symlinks=False)
-    except (AttributeError, OSError):
-        return
-    for name in names:
-        try:
-            value = os.getxattr(source, name, follow_symlinks=False)
-            os.setxattr(destination, name, value, follow_symlinks=False)
-        except OSError:
-            pass
-
-
 def unlock(path, password):
     if path.is_symlink():
         return "FAILED: symbolic links are not supported"
@@ -366,7 +353,6 @@ def unlock(path, password):
 
         os.chmod(temporary, stat.S_IMODE(original_stat.st_mode))
         shutil.copystat(path, temporary, follow_symlinks=False)
-        copy_xattrs(path, temporary)
         os.replace(temporary, path)
         temporary = None
         return "unlocked and replaced"

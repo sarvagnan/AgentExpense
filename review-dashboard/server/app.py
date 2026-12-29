@@ -362,7 +362,7 @@ FORMAT3_EDIT_ROUTE = re.compile(
 )
 FORMAT3_STATEMENT_ROUTE = re.compile(
     r"/api/statements(?:/[a-f0-9]{32}/(?:unlock|account|mapping|retry|review|rows/[^/]+|"
-    r"apply|cancel|keep)|/uploads/[a-f0-9]{32})?|/api/drafts/[a-f0-9]{32}/statements|"
+    r"apply|cancel)|/uploads/[a-f0-9]{32})?|/api/drafts/[a-f0-9]{32}/statements|"
     r"/api/setup/(?:import|statements/[a-f0-9]{32}/account)"
 )
 QUEUE_RETENTION_ROUTE = re.compile(
@@ -433,10 +433,6 @@ def negotiate_encoding(
             best = encoding
             best_q = q
     return best
-
-
-def accepts_gzip(headers):
-    return negotiate_encoding(headers, ("gzip",)) == "gzip"
 
 
 def static_file_response(
@@ -1709,15 +1705,10 @@ def create_app(
                         draft["correction_save"] = operation_id
                         drafts.put(draft)
                         marked = True
-        projections = []
-        defer = projections.append if worker.thread else None
         try:
             return worker.call(
-                lambda: apply(
-                    settings, entry_id, operation_id, body, drafts=drafts, defer=defer
-                ),
+                lambda: apply(settings, entry_id, operation_id, body, drafts=drafts),
                 kind="edit",
-                after_reply=projections,
             )
         except (
             ValueError,
@@ -3699,26 +3690,8 @@ def create_app(
                 "already_filed",
             )
 
-        def ledger_metadata(documents=None):
+        def ledger_metadata(documents):
             root = settings.ledger
-            if documents is None:
-                from store_models import Accounts, Statements as StatementsModel
-
-                accounts_path = root / "data/accounts.json"
-                statements_path = root / "data/card-statements.json"
-                accounts_doc = read_json(accounts_path)
-                statements_doc = read_json(statements_path)
-                check_document(accounts_path, accounts_doc, root, model=Accounts)
-                check_document(
-                    statements_path, statements_doc, root, model=StatementsModel
-                )
-                return dict(
-                    filed=[
-                        {k: v for k, v in s.items() if k != "members"}
-                        for s in statements_doc
-                    ],
-                    accounts=list(accounts_doc["accounts"]),
-                )
             return dict(
                 filed=[
                     {k: v for k, v in s.items() if k != "members"}
@@ -3963,34 +3936,6 @@ def create_app(
                 with statements.mutex:
                     statements.discard_pending.discard(identity)
             worker.wake.set()
-
-    @app.post("/api/statements/{identity}/keep")
-    def keep_statement(identity: str):
-        # Use the same lock order as handover/restore.
-        with drafts.mutex, statements.mutex:
-            statements.purge()
-            s = statement_get(identity, include_discarded=True)
-            if s.get("trashed_at"):
-                raise HTTPException(409, "Change the shared time limits in Settings")
-            until = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
-            if s.get("discarded_until"):
-                s["discarded_until"] = until
-            elif not s.get("handover_draft") or s["state"] in ("applying", "applied"):
-                raise HTTPException(409, "There is no recoverable handover or discard.")
-            if s.get("handover_draft"):
-                try:
-                    draft = drafts.get(s["handover_draft"], include_discarded=True)
-                except FileNotFoundError:
-                    raise HTTPException(409, "The handover recovery time has ended.")
-                if not draft.get("discarded_until") or datetime.fromisoformat(
-                    draft["discarded_until"]
-                ) <= datetime.now(timezone.utc):
-                    raise HTTPException(409, "The handover recovery time has ended.")
-                s["handover_until"] = until
-                draft["discarded_until"] = until
-                drafts.put(draft)
-            statements.put(s)
-            return s
 
     @app.post("/api/statements/{identity}/restore")
     def restore_statement(identity: str, request: Request):

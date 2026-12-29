@@ -406,29 +406,12 @@ def main():
         if not 1 <= part <= parts:
             raise ValueError("EXPENSES_TEST_SHARD must be K/N with 1 <= K <= N")
         groups = groups[part - 1 :: parts]
-    # Scheduler contracts create their own two-worker pools. Run them only after
-    # the ordinary pool closes, keeping the number of active tests bounded.
-    contracts = [group for group in groups if group[0].startswith("test_runner.")]
-    groups = [group for group in groups if group not in contracts]
     workers = min(workers, max(1, len(groups)))
     print(
         f"Running {mode} offline inventory: {len(chosen)} of {len(discovered)} tests in {workers} isolated worker processes",
         flush=True,
     )
     result = run_batches(groups, workers)
-    if contracts:
-        contract_result = run_batches(contracts, 1)
-        for key in (
-            "tests",
-            "failures",
-            "errors",
-            "skipped",
-            "expectedFailures",
-            "unexpectedSuccesses",
-        ):
-            result[key] += contract_result[key]
-        result["successful"] &= contract_result["successful"]
-        result["timings"].extend(contract_result["timings"])
     result.update(
         persona=ledger.name,
         mode=mode,

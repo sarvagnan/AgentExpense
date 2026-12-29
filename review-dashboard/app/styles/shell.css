@@ -86,10 +86,6 @@
   color: var(--text-secondary);
   font: var(--text-caption);
 }
-.sidebar-footer strong {
-  display: block;
-  font-weight: 400;
-}
 .sidebar-button {
   height: 28px;
   display: flex;
@@ -439,12 +435,8 @@ a.sidebar-button:hover {
   width: 14px;
   height: 14px;
 }
-.status.pending,
-.status.followup {
+.status.pending {
   color: var(--warning);
-}
-.status.resolved {
-  color: var(--positive);
 }
 
 /* Inspector: the detail pane beside a list. */
@@ -588,11 +580,6 @@ a.sidebar-button:hover {
   color: var(--text-secondary);
   font: var(--text-callout);
 }
-.inspector-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
 
 /* Empty, loading and failure states */
 .empty {
@@ -667,12 +654,6 @@ main.loading-state .wordmark-badge {
   gap: var(--space-4) var(--space-6);
   padding: var(--space-4) var(--space-5) var(--space-5);
   overflow: auto;
-}
-.shortcuts h3 {
-  margin-bottom: var(--space-2);
-  color: var(--text-secondary);
-  font: var(--text-callout);
-  font-weight: 600;
 }
 .shortcuts dl {
   display: grid;
@@ -934,61 +915,6 @@ body.resizing-column {
   font-weight: 600;
 }
 
-/* Dropping a file to import */
-.drop-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--bg) 70%, transparent);
-  pointer-events: none;
-}
-.drop-overlay > div {
-  display: grid;
-  justify-items: center;
-  gap: 6px;
-  padding: var(--space-6) var(--space-8);
-  border: 2px dashed var(--accent);
-  border-radius: 14px;
-  background: var(--surface);
-  color: var(--text-secondary);
-  font: var(--text-callout);
-}
-.drop-overlay strong {
-  color: var(--text);
-  font: var(--text-headline);
-}
-.drop-overlay .icon {
-  width: 28px;
-  height: 28px;
-  color: var(--accent);
-}
-
-/* Ledger paths: the root gives way first so the leaf stays readable. */
-.path-label {
-  display: flex;
-  min-width: 0;
-  font: var(--text-code);
-}
-.path-label.row-sub {
-  margin-top: 1px;
-  color: var(--text-secondary);
-}
-.path-root {
-  flex: 0 10 auto;
-  min-width: min(15ch, 45%);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.path-leaf {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .posting > span {
   min-width: 0;
 }
@@ -1044,8 +970,6 @@ body.resizing-column {
 .calendar-day:active,
 .atlas-card:active,
 .month-toggle:active,
-.segmented-tabs button:active,
-.review-row:active,
 .account-row:active,
 .sidebar-button:active,
 .sidebar nav a:active,
@@ -1565,19 +1489,6 @@ select.field:disabled {
     height: 44px;
   }
 }
-.net-worth:has(> h2) {
-  display: grid;
-  gap: 10px;
-  padding: 20px;
-}
-.net-worth > h2 {
-  color: var(--text-secondary);
-  font: var(--text-caption);
-}
-.net-worth > strong {
-  font: var(--text-title);
-  overflow-wrap: anywhere;
-}
 .currency-account-row {
   display: flex;
   justify-content: space-between;
@@ -1792,12 +1703,6 @@ select.field:disabled {
   }
   .currency-groups {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .net-worth:has(> h2) {
-    padding: 16px;
-  }
-  .net-worth > strong {
-    font-size: 24px;
   }
   .empty .button.primary,
   .empty-actions .button {
@@ -2326,19 +2231,6 @@ body:has(.dialog-layer) .data-refresh-notice {
   .phone-more-views a[aria-current="page"] {
     background: var(--selection-fill);
     font-weight: 600;
-  }
-  .phone-more-views .nav-count {
-    margin-left: auto;
-    font: var(--text-caption);
-    color: var(--text-secondary);
-  }
-  .phone-more-views .data-built {
-    color: var(--text-secondary);
-    font: var(--text-caption);
-  }
-  .phone-more-views .data-built strong {
-    display: block;
-    font-weight: 400;
   }
   .dialog .button,
   .dialog .icon-button {

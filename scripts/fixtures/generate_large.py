@@ -21,7 +21,6 @@ from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import json
-import os
 from pathlib import Path
 import random
 import shutil
@@ -877,7 +876,7 @@ def generate(root: Path, *, entries: int, seed: int, end: date) -> dict:
     actual = [entry for _, _, _, entry in events]
 
     # Top up cash, the wallet and the friend account so balances stay plausible.
-    actual = keep_positive(w, actual, start, end)
+    actual = keep_positive(w, actual)
 
     # Monthly card statements on the 28th; the payment on the 10th clears the
     # previous total. The last UNFILED_STATEMENTS periods stay unfiled for Apply.
@@ -1043,13 +1042,11 @@ def generate(root: Path, *, entries: int, seed: int, end: date) -> dict:
         statements=statements,
         accounts=accounts,
         prices=prices,
-        start=start,
         files=w.files,
-        writer=w,
     )
 
 
-def keep_positive(w: Writer, actual: list, start: date, end: date) -> list:
+def keep_positive(w: Writer, actual: list) -> list:
     """Insert cash withdrawals, wallet top-ups and friend repayments when low."""
     result, balances = [], defaultdict(Decimal)
     floors = {
@@ -1311,5 +1308,4 @@ def main(argv=None) -> Path:
 
 
 if __name__ == "__main__":
-    os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     main()

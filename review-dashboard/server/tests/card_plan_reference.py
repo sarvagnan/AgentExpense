@@ -1,4 +1,4 @@
-"""Card planner with full scans. legacy=True retains the original 39b51518 rules.
+"""Card planner with full scans.
 
 Only the card path and its local helpers are retained. Keep the original scans
 independent of statement_rules so a change to its matching logic is observable.
@@ -7,7 +7,6 @@ Both planners still use the same ledger and row reconciliation primitives.
 
 from collections import Counter
 from decimal import Decimal
-import re
 import unicodedata
 from statement_readers import money_text
 from reconcile_statement import (
@@ -26,36 +25,6 @@ from reconcile_statement import (
 from store import entries, posting
 
 MATCH_RULE_VERSION = 5
-
-
-def normal(value):
-    return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
-
-
-def scaled_postings(entry, row, account):
-    """Copy the known posting proportions, refusing complex or foreign-currency precedents."""
-    currency = next(
-        p["commodity"] for p in entry["postings"] if p["account"] == account
-    )
-    old = card_amount(entry, account)
-    if not old or any(
-        p["commodity"] != currency or p.get("cost") or p.get("assert") or p.get("date")
-        for p in entry["postings"]
-    ):
-        return None
-    total = Decimal(row["amount"]) * (-1 if row["direction"] == "Debit" else 1)
-    result = []
-    allocated = Decimal(0)
-    noncard = [p for p in entry["postings"] if p["account"] != account]
-    for i, p in enumerate(noncard):
-        amount = (
-            -total - allocated
-            if i == len(noncard) - 1
-            else (Decimal(p["amount"]) * total / old).quantize(Decimal(".01"))
-        )
-        allocated += amount
-        result.append(posting(p["account"], f"{amount:.2f}", currency))
-    return result + [posting(account, f"{total:.2f}", currency)]
 
 
 def fixed_matches(fixed):
@@ -195,7 +164,7 @@ def _scan(row, rows, history, decisions, by_id, account, currency):
     )
 
 
-def plan(documents, statement, root, *, fixed=None, legacy=False):
+def plan(documents, statement, root, *, fixed=None):
     fixed = fixed or {}
     account = select_account(
         documents,
@@ -333,100 +302,17 @@ def plan(documents, statement, root, *, fixed=None, legacy=False):
     for row in rows:
         if row["serial"] in decisions:
             continue
-        if not legacy:
-            result = _scan(row, rows, history, decisions, by_id, account, currency)
-            if result:
-                rule, why, postings = result
-                settle(row, rule, why, postings=postings)
-            else:
-                settle(
-                    row,
-                    "needs_you",
-                    "No safe precedent. Choose an account, or keep the statement description as pending.",
-                )
-                decisions[row["serial"]]["needs_user"] = True
-            continue
-        n = normal(row["description"])
-        precedents = [
-            e
-            for e in history
-            if normal(e["description"].split(" — ")[-1]) == n
-            or normal(e["description"]) == n
-        ]
-        if precedents:
-            last = max(precedents, key=lambda e: (e["date"], e["statement"]["end"]))
-            postings = (
-                None
-                if row.get("foreignAmount")
-                else scaled_postings(last, row, account)
+        result = _scan(row, rows, history, decisions, by_id, account, currency)
+        if result:
+            rule, why, postings = result
+            settle(row, rule, why, postings=postings)
+        else:
+            settle(
+                row,
+                "needs_you",
+                "No safe precedent. Choose an account, or keep the statement description as pending.",
             )
-            if postings:
-                settle(
-                    row,
-                    "booked_before",
-                    f"Same description as {last['date']}: use its accounts.",
-                    postings=postings,
-                )
-                continue
-        # Evidenced reversal of a charge on this very statement, including a
-        # charge already recorded before the statement arrived.
-        opposite = [
-            r
-            for r in rows
-            if r["serial"] != row["serial"]
-            and normal(r["description"]) == n
-            and r["amount"] == row["amount"]
-            and r["direction"] != row["direction"]
-        ]
-        pair = next(
-            (decisions[r["serial"]] for r in opposite if r["serial"] in decisions), None
-        )
-        if pair and row["direction"] == "Credit":
-            template = by_id.get(pair["entry_id"])
-            postings = scaled_postings(template, row, account) if template else None
-            if postings:
-                settle(
-                    row,
-                    "reversal",
-                    "Reverses the same merchant and amount on this statement, using the charge’s accounts.",
-                    postings=postings,
-                )
-                continue
-        merchants = [
-            e
-            for e in history
-            if any(
-                note.startswith("statement merchant: ")
-                and normal(note.removeprefix("statement merchant: ")) == n
-                for note in e.get("notes", [])
-            )
-        ]
-        if merchants:
-            last = max(merchants, key=lambda e: (e["date"], e["statement"]["end"]))
-            postings = (
-                None
-                if row.get("foreignAmount")
-                else scaled_postings(last, row, account)
-            )
-            if postings:
-                settle(
-                    row,
-                    "familiar_merchant",
-                    f"Statement merchant seen on {last['date']}; use the same posting proportions.",
-                    postings=postings,
-                )
-                continue
-        decisions[row["serial"]] = dict(
-            row=row,
-            rule="needs_you",
-            why="No safe precedent. Choose an account, or keep the statement description as pending.",
-            entry_id=None,
-            entry_description=None,
-            postings=None,
-            needs_user=True,
-            decision=None,
-            candidates=[],
-        )
+            decisions[row["serial"]]["needs_user"] = True
     result = [decisions[r["serial"]] for r in rows]
     unmatched = [
         dict(

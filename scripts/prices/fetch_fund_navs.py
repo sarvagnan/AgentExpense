@@ -198,18 +198,8 @@ def main():
     parser.add_argument("--from", dest="start", type=date.fromisoformat)
     parser.add_argument("--to", dest="end", type=date.fromisoformat)
     parser.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument(
-        "--configured",
-        action="store_true",
-        help="Exit 0 if a price source is configured, otherwise 1",
-    )
     args = parser.parse_args()
     root = ledger_root()
-    if args.configured:
-        from format3_store import pinned_export
-
-        with pinned_export(root) as export:
-            return 0 if price_source(read_manifest(export)) else 1
     update(root, args.start, args.end, scheduled=args.scheduled)
     return 0
 

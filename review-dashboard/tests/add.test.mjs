@@ -4,7 +4,7 @@ import { loadPublishedData } from "./load-data.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-test("Add visit recovery tolerates disabled/malformed storage, caps results and removes Undo rows", async () => {
+test("Add visit recovery tolerates disabled and malformed storage and caps results", async () => {
   const server = await createTestServer({
     server: { middlewareMode: true, hmr: false, ws: false },
     appType: "custom",
@@ -26,8 +26,7 @@ test("Add visit recovery tolerates disabled/malformed storage, caps results and 
         events++;
       },
     };
-    const { readVisit, rememberResults, forgetResult } =
-      await server.ssrLoadModule("/app/live/add-visit.ts");
+    const { readVisit, rememberResults } = await server.ssrLoadModule("/app/live/add-visit.ts");
     assert.deepEqual(readVisit(), []);
     const rows = Array.from({ length: 5 }, (_, i) => ({
       id: String(i).padStart(32, "0"),
@@ -37,10 +36,8 @@ test("Add visit recovery tolerates disabled/malformed storage, caps results and 
     assert.deepEqual(readVisit(), rows.slice(0, 3));
     rememberResults([rows[1]]);
     assert.deepEqual(readVisit(), [rows[1], rows[0], rows[2]]);
-    for (const row of rows.slice(0, 3)) forgetResult(row.id);
-    assert.deepEqual(readVisit(), []);
     raw = '[{"id":"../escape","type":"draft"}]';
-    assert.deepEqual(readVisit(), []);
+    assert.deepEqual(readVisit(), [rows[1], rows[0], rows[2]]);
     globalThis.sessionStorage = {
       getItem: () => {
         throw Error("disabled");
@@ -50,10 +47,8 @@ test("Add visit recovery tolerates disabled/malformed storage, caps results and 
       },
     };
     rememberResults([rows[0]]);
-    assert.deepEqual(readVisit(), [rows[0]]);
-    forgetResult(rows[0].id);
-    assert.deepEqual(readVisit(), []);
-    assert.equal(events, 7);
+    assert.deepEqual(readVisit(), rows.slice(0, 3));
+    assert.equal(events, 3);
   } finally {
     globalThis.sessionStorage = old.storage;
     globalThis.window = old.window;

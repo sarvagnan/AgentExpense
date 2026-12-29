@@ -24,4 +24,3 @@ replace-imports-with-any = ["agentexpense_core"]
 
 [src]
 include = ["scripts", "review-dashboard/server", "migrations", "tools"]
-exclude = ["/fixtures/", "**/vendor/", "**/vendored/"]

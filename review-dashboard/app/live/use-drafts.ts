@@ -386,14 +386,6 @@ export function useDrafts(ready = true) {
     },
     [refresh],
   );
-  const restore = useCallback(
-    async (id: string) => {
-      await api.restore(id);
-      setDiscarded("");
-      await refresh();
-    },
-    [refresh],
-  );
   return useStableMemo(
     () => ({
       agent,
@@ -402,7 +394,6 @@ export function useDrafts(ready = true) {
       trashCount,
       discarded,
       discard,
-      restore,
       drafts,
       online,
       error,
@@ -422,7 +413,6 @@ export function useDrafts(ready = true) {
       trashCount,
       discarded,
       discard,
-      restore,
       drafts,
       online,
       error,

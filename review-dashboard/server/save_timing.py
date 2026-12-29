@@ -1,6 +1,6 @@
 """Structured server save timings, never ledger data.
 
-The in-process checks report store/schema/strict steps through step_timings.observer. `committed` pins the real commit boundary; operation total
+`committed` pins the real commit boundary. The operation total
 ends at the saved response. Dashboard builds log separate data-timing lines.
 The bench joins those builds outside its response measurement. Terminal callers
 can still use EXPENSES_STEP_TIMINGS without importing the server.
@@ -33,25 +33,13 @@ STEPS = (
     "agent",
     "prepare",
     "lock_wait",
-    "baseline",
-    "snapshot",
-    "candidate_write",
     "rules",
     "evidence",
     "compression_small",
     "compression_medium",
     "compression_large",
     "commit",
-    "verify",
-    "journal",
-    "store_check",
-    "schema",
-    "strict_check",
-    "hledger",
-    "data_snapshot",
     "response_tail",
-    "index",
-    "data",
 )
 _current = contextvars.ContextVar("expenses_save_timing", default=None)
 request_started = contextvars.ContextVar("expenses_save_request_started", default=None)
@@ -63,6 +51,8 @@ def queued():
 
 
 class Timing:
+    commit_start: float
+
     def __init__(self, name, queue):
         self.name, self.steps, self.active = name, {}, set()
         self.worker_start = time.perf_counter()
@@ -83,10 +73,7 @@ class Timing:
     def line(self, outcome):
         end = time.perf_counter()
         if hasattr(self, "commit_start"):
-            snapshot_start = getattr(self, "snapshot_start", self.commit_start)
-            snapshot_end = getattr(self, "snapshot_end", snapshot_start)
-            self.add("before_snapshot", snapshot_start - self.worker_start)
-            self.add("candidate_write", self.commit_start - snapshot_end)
+            self.add("before_snapshot", self.commit_start - self.worker_start)
             self.add("response_tail", end - self.commit_start - self.steps["commit"])
         steps = {
             name: round(self.steps[name], 4)
@@ -167,12 +154,6 @@ def operation(name, *, queued_at=None, queue=None):
             )
 
 
-def rename(name):
-    timing = _current.get()
-    if timing is not None:
-        timing.name = name
-
-
 def record(step, seconds):
     timing = _current.get()
     if timing is not None:
@@ -198,13 +179,8 @@ def step(name):
         return
     timing.active.add(name)
     start = time.perf_counter()
-    if name == "snapshot":
-        timing.snapshot_start = start
     try:
         yield
     finally:
         timing.active.discard(name)
-        end = time.perf_counter()
-        timing.add(name, end - start)
-        if name == "snapshot":
-            timing.snapshot_end = end
+        timing.add(name, time.perf_counter() - start)

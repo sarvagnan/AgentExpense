@@ -41,7 +41,6 @@ for (const dark of [false, true])
         `${dark ? "Dark" : "Light"} ${increased ? "increased" : "normal"} ${name}: ${value.toFixed(2)} < ${minimum}`,
       );
       checks++;
-      return value;
     };
     for (const role of [
       "text",

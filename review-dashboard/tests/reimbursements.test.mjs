@@ -1,10 +1,8 @@
 import "./test-isolation.mjs";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { createTestServer as createServer } from "./test-isolation.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { loadPublishedData } from "./load-data.mjs";
 import { personaData } from "./persona-data.mjs";
 const persona = await personaData("asha");
 const data = persona.dashboard;

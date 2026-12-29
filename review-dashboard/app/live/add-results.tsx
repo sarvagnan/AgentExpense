@@ -12,7 +12,7 @@ import {
   filedHref,
   type StatementQueueItem,
 } from "./statements-api";
-import { readVisit, forgetResult, type VisitResult } from "./add-visit";
+import { readVisit, type VisitResult } from "./add-visit";
 import { RuleSaved } from "./rule-saved";
 import ReceiptReading from "./receipt-reading";
 import { TransactionDetails } from "../dashboard";

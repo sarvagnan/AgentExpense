@@ -509,7 +509,14 @@ class StatementReading(Fixture):
         source["units"]["CSV!G9"] = "2.00"
         read["rows"][1]["amount"]["source"] = "CSV!G9"
         read["rows"][1]["direction"]["source"] = "CSV!G9"
-        self.assertTrue(verify(read, source, self.meta))
+        # Apply compares these rows with a checklist that an older release may have saved.
+        self.assertEqual(
+            [
+                row["directionContext"]
+                for row in verify(read, source, self.meta)["rows"]
+            ],
+            ["CSV!C7", "CSV!G7"],
+        )
         read["rows"][0]["direction"].update(value="Credit", source="CSV!G7")
         with self.assertRaisesRegex(ValueError, "Direction column"):
             verify(read, source, self.meta)

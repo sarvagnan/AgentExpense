@@ -7,7 +7,6 @@ import { networkIdle } from "./idle.mjs";
 
 export async function runReview({
   browser,
-  context,
   page,
   base,
   persona,

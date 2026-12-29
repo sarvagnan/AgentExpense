@@ -311,14 +311,13 @@ tests; `make verify` runs the ledger suite plus data verification. Saves run the
 only and has no effect on the production agent runner.
 
 Nested verification in the offline server suite shares a temporary, immutable
-hledger calendar oracle. `EXPENSES_TEST_ORACLE_CACHE` selects its `/tmp` directory;
-the fixture helper creates and cleans it for the test process. The key includes
-the exact journal, CLI arguments, executable path and executable bytes. Only a
-successful hledger result is cached: every verification still renders all 3,534
-schedules, recomputes expected dates and runs every header/date assertion. Every
-test retains its own writable application and ledger, with real checked
-saves and data refresh. Standalone ledger tests, without this explicit
-test variable, always run hledger afresh. No production verification is skipped.
+hledger calendar oracle. `scripts/test_run.py` points `EXPENSES_TEST_ORACLE_CACHE` at
+the run root's `oracles/`, which is removed with it. The key includes the exact
+journal, CLI arguments, executable path and executable bytes, and only a successful
+hledger result is cached: every verification still renders all schedules, recomputes
+expected dates and runs every assertion. Standalone ledger tests, without this
+variable, always run hledger afresh.
+
 For per-test wall timings, run
 `EXPENSES_TEST_TIMINGS='/tmp/server-{persona}.json' make personas` (or set an
 explicit `/tmp` JSON path with `make test-server`). The runner still discovers
@@ -418,9 +417,8 @@ Handover moves the file to a statement session in Queue. Once checked Apply star
 The session list contains work in progress. Applied/already-filed results remain
 addressable by session URL and appear through Past statements, rather than in the
 work list. The list also returns `recoverable`, including expiry times. Discarded
-statements retain their source file and decisions for 24 hours; `POST statements/{id}/keep`
-extends recovery by another day, and `restore` reopens the session. Handover recovery
-has the same 24-hour interval and can be extended with `keep` while it is valid.
+statements retain their source file and decisions for the shared Trash time limit.
+The `restore` route reopens the session. A handover can be recovered for 24 hours.
 
 Upload may include a 32-hex `upload_id`. `DELETE statements/uploads/{token}`
 records cancellation before or after arrival; the same token cannot create a late
@@ -911,12 +909,12 @@ check runs, nothing is recorded, no banner shows and `GET api/ledger-check` answ
   takes the ledger lock.
 - **Record:** `LEDGER_DIR/drafts/ledger-check.json` (ignored, temporary): `commit`,
   `checked_at`, `outcome`, `good` (the last passing commit and time), `failure`
-  (finding, hledger's text, `app_problem`, the JSON check's reason, changed entries) and
+  (finding, hledger's text, `app_problem`, changed entries) and
   `fix` (the agent's fix draft). A pass clears the failure and the fix.
 
 | Method/path | Contract |
 | --- | --- |
-| GET `api/ledger-check` | `available`, `checking`, `commit`, `checked_at`, `outcome` and `item` (null unless the last check failed): kind, title, summary, details, `app_problem`, target `entry`, changed `entries` (up to 50, `more`), `since`, `accounts` and `block` (`accounts`, null for every account, and the `reason`), `fix` |
+| GET `api/ledger-check` | `available`, `checking`, `commit`, `checked_at`, `outcome` and `item` (null unless the last check failed): kind, title, summary, details, `app_problem`, target `entry`, changed `entries` (up to 50, `more`), `since`, `changes` and `block` (`accounts`, null for every account, and the `reason`), `fix` |
 | POST `api/ledger-check/run` | Check again: checks the latest commit and answers with the status when done (one request waits; others answer at once with `checking: true`); 409 without hledger |
 | POST `api/ledger-check/fix` | Ask the agent to fix it: 201 with a correction draft queued for the agent; 409 for an app problem or no named entry; asking again returns the same draft |
 
@@ -947,9 +945,8 @@ commit has left the history (a rollback), the item says so and the record forget
 Each save writes one line to the server log (stderr, so the service journal), never
 into the ledger: `save-timing {"operation": …, "outcome": "ok"|"error", "total": …,
 "steps": {…}}`, in seconds. [`save_timing.py`](save_timing.py) lists the steps (pickup,
-agent, prepare, lock wait, commit, store check, schema and the
-JSON strict check; background data builds have separate timing lines). The in-process checks report steps directly; terminal commands can
-write steps to `EXPENSES_STEP_TIMINGS`. Save lines include the actual commit
+agent, prepare, lock wait and commit). Background data builds log their timings
+separately. Terminal commands can write steps to `EXPENSES_STEP_TIMINGS`. Save lines include the actual commit
 boundary; the bench reports the separate background build and commit-to-fresh time. `EXPENSES_TIMING_LOG=0`
 keeps the lines out of stderr; the offline tests set it.
 

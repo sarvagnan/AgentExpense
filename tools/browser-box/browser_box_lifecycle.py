@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import threading
+from typing import Any
 
 
 @lru_cache(maxsize=1)
@@ -173,10 +174,9 @@ class ControllerState:
     def __init__(self, output, controller):
         self.output = output
         self.lock = threading.Lock()
-        self.data = {
+        self.data: dict[str, Any] = {
             "status": "running",
             "controller": controller,
-            "pid": os.getpid(),
             "instances": {},
         }
         (output / "runner.pid").write_text(str(os.getpid()) + "\n")

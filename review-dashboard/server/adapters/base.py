@@ -126,15 +126,6 @@ class Result:
     duration: float = 0
     stderr_tail: str = ""
 
-    def metadata(self):
-        return dict(
-            usage=self.usage,
-            lookups=self.lookups,
-            errors=self.errors,
-            duration=self.duration,
-            stderr_tail=self.stderr_tail,
-        )
-
 
 class AdapterError(ValueError):
     def __init__(

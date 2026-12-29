@@ -9,7 +9,6 @@ export async function runRetention({
   expect,
   control,
   go,
-  refresh,
   overflow,
   snap,
   record,

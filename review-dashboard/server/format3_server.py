@@ -2,7 +2,7 @@
 
 Saves go through `ledger_writer`."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import replace
 import json
 import logging
@@ -318,29 +318,3 @@ def finish_statements(store, statements):
                 statements.remove_files(s)
             else:
                 statements.file_others(s)
-
-
-@contextmanager
-def retention_reader(retention, settings, export=None):
-    import json
-    from retention_service import Retention
-
-    with (
-        nullcontext(replace(settings, ledger=export))
-        if export
-        else read_settings(settings) as reader
-    ):
-        service = Retention(reader, retention.drafts, retention.clock)
-        service.statements = retention.statements
-        rows = json.loads((reader.ledger / "ledger-format3.json").read_bytes())[
-            "tables"
-        ]["entry_origins"]
-        service.history.initial.update(
-            row["entry_id"] for row in rows if row["first_root"]
-        )
-        service.history.times.update(
-            (row["entry_id"], row["addition_time"])
-            for row in rows
-            if row["addition_time"]
-        )
-        yield service

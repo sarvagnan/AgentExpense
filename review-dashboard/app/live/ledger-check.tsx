@@ -5,13 +5,8 @@ import { dashboard } from "../data";
 import { accountFieldLabel } from "../account-labels";
 import { entryHref } from "../entry-links";
 import { request, type Draft } from "./api";
-import {
-  LEDGER_CHECK_HREF,
-  LedgerCheckBanner,
-  type LedgerCheckItem,
-  type LedgerCheckStatus,
-} from "./ledger-check-banner";
-export { LEDGER_CHECK_HREF, LedgerCheckBanner, type LedgerCheckItem, type LedgerCheckStatus };
+import { LEDGER_CHECK_HREF, type LedgerCheckStatus } from "./ledger-check-banner";
+export { LEDGER_CHECK_HREF, type LedgerCheckStatus };
 
 export const ledgerCheckApi = {
   status: (signal?: AbortSignal) => request<LedgerCheckStatus>("ledger-check", { signal }),

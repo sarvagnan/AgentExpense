@@ -402,7 +402,6 @@ def check_committed(
         reason = json_check(target)
         result.update(
             finding=finding(output, journal.read_text(), str(journal)),
-            json_check=reason,
             app_problem=reason is None,
             changed=changed,
             base_missing=base is not None and changed is None,

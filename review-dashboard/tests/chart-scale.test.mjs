@@ -24,7 +24,6 @@ test("a nice-number axis comes from the data, never a fixed step", () => {
   assert.deepEqual(niceScale(0, 18168, 6), {
     low: 0,
     top: 20000,
-    step: 5000,
     ticks: [0, 5000, 10000, 15000, 20000],
   });
   assert.deepEqual(niceScale(0, 2123, 6).ticks, [0, 500, 1000, 1500, 2000, 2500]);
@@ -33,21 +32,20 @@ test("a nice-number axis comes from the data, never a fixed step", () => {
   assert.deepEqual(niceScale(-120, 480, 6).ticks, [-200, 0, 200, 400, 600]);
   assert.deepEqual(niceScale(0, 0.3, 4).ticks, [0, 0.1, 0.2, 0.3]);
   // No data still gives a drawable axis.
-  assert.deepEqual(niceScale(0, 0), { low: 0, top: 1, step: 1, ticks: [0, 1] });
+  assert.deepEqual(niceScale(0, 0), { low: 0, top: 1, ticks: [0, 1] });
   for (const max of [1, 7, 12.5, 99, 999, 1001, 47321, 182000, 2.4e6])
     for (const count of [3, 4, 5, 6]) {
       const scale = niceScale(0, max, count);
+      const step = scale.ticks[1];
       assert.ok(
         scale.ticks.length <= count && scale.top >= max && scale.ticks.includes(0),
         `${max} in ${count} ticks: ${JSON.stringify(scale)}`,
       );
       assert.ok(
-        [1, 2, 5].includes(
-          Number((scale.step / 10 ** Math.floor(Math.log10(scale.step))).toFixed(6)),
-        ),
-        `${max}: step ${scale.step}`,
+        [1, 2, 5].includes(Number((step / 10 ** Math.floor(Math.log10(step))).toFixed(6))),
+        `${max}: step ${step}`,
       );
-      assert.ok(scale.top - scale.step < max, `${max}: no empty step above the data`);
+      assert.ok(scale.top - step < max, `${max}: no empty step above the data`);
     }
 });
 

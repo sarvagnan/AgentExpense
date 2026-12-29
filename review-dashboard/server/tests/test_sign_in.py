@@ -224,7 +224,3 @@ class RouteTests(Fixture):
             self.assertEqual(reply.headers["cache-control"], "no-store")
             wrong = client.post(route, json={"action": "start", "adapter": "pi"})
             self.assertEqual(wrong.status_code, 409)
-
-
-if __name__ == "__main__":
-    unittest.main()

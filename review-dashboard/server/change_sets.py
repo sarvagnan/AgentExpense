@@ -52,10 +52,6 @@ def rows_by_id(documents, root):
     )
 
 
-def name(entry):
-    return f"{entry['description']} ({entry['date']})"
-
-
 def plan(settings, documents, lines, changes, *, check_source=safe_evidence, move=True):
     """The documents after every change, and the evidence files that move with them.
 

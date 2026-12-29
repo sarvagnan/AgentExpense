@@ -232,7 +232,6 @@ class WeeklyReview:
         return dict(
             enabled=modules["weeklyReview"],
             day=modules.get("weeklyReviewDay", "Monday"),
-            enabled_on=modules.get("weeklyReviewEnabledOn"),
             active=active,
             agent_pause=self.pause.status(),
             gate=self.gate.status(),

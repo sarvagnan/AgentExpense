@@ -151,9 +151,6 @@ code {
     background: var(--surface-raised);
   }
 }
-.button.plain.destructive {
-  color: var(--negative);
-}
 .icon-button {
   width: var(--control-height);
   height: var(--control-height);
@@ -226,10 +223,6 @@ select.field {
   font: var(--text-callout);
   font-weight: 600;
 }
-.field-label .optional {
-  font-weight: 400;
-  color: var(--text-tertiary);
-}
 .field-error {
   display: flex;
   align-items: center;
@@ -237,10 +230,6 @@ select.field {
   margin-top: 6px;
   color: var(--negative);
   font: var(--text-callout);
-}
-.field-error .icon {
-  width: 14px;
-  height: 14px;
 }
 .checkbox {
   min-height: 28px;

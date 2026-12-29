@@ -5,24 +5,12 @@ import { setMoneySettings } from "./formatting";
 import { setDateLocale } from "./date-time";
 import { waitForDataProgress } from "./live/api";
 // Ledger data is fetched at runtime from public/data/*.json.gz, outside the JS bundle.
-import type { DashboardData, ReviewData, FuelData } from "./data-types";
-export type { DashboardData, ReviewData, FuelData, Provenance } from "./data-types";
+import type { DashboardData, FuelData } from "./data-types";
+export type { DashboardData, FuelData, Provenance } from "./data-types";
 
-const emptyReview = (): ReviewData => ({
-  meta: {
-    ledger: "",
-    pendingTransactionCount: 0,
-    pendingNetAmount: {},
-    pendingAbsoluteAmount: {},
-    byKind: {},
-    bySource: {},
-  },
-  transactions: [],
-});
 const emptyFuel = (): FuelData => ({ meta: {}, entries: [] });
 
 export let dashboard: DashboardData;
-export let review: ReviewData = emptyReview();
 export let fuel: FuelData = emptyFuel();
 const listeners = new Set<() => void>();
 export const subscribeData = (listener: () => void) => {
@@ -297,9 +285,8 @@ export async function loadFuelLog(signal?: AbortSignal): Promise<FuelData> {
   });
 }
 
-export function setData(next: { dashboard: DashboardData; review?: ReviewData; fuel?: FuelData }) {
+export function setData(next: { dashboard: DashboardData; fuel?: FuelData }) {
   dashboard = unpackDashboard(next.dashboard);
-  review = next.review ?? emptyReview();
   fuel = next.fuel ?? emptyFuel();
   snapshotId++;
   fuelLoadedSnapshot =

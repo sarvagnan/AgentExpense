@@ -441,7 +441,13 @@ class WeeklyReviewTests(Fixture):
         before = self.head()
         status = weekly.status(0, 1)
         self.assertEqual(
-            (status["enabled"], status["day"], status["enabled_on"]),
+            (
+                status["enabled"],
+                status["day"],
+                read_json(self.view / "ledger.json")["modules"].get(
+                    "weeklyReviewEnabledOn"
+                ),
+            ),
             (True, "Monday", None),
         )
         self.assertTrue(weekly.tick())
@@ -510,7 +516,13 @@ class WeeklyReviewTests(Fixture):
             url = "/api/review/weekly"
             status = client.get(url).json()
             self.assertEqual(
-                (status["enabled"], status["day"], status["enabled_on"]),
+                (
+                    status["enabled"],
+                    status["day"],
+                    read_json(self.view / "ledger.json")["modules"].get(
+                        "weeklyReviewEnabledOn"
+                    ),
+                ),
                 (True, "Wednesday", "2026-11-24"),
             )
             first = client.post(url, json=dict(action="start", request_id="2" * 32))
@@ -543,7 +555,13 @@ class WeeklyReviewTests(Fixture):
             self.assertEqual(disabled.status_code, 200, disabled.text)
             status = client.get(url).json()
             self.assertEqual(
-                (status["enabled"], status["day"], status["enabled_on"]),
+                (
+                    status["enabled"],
+                    status["day"],
+                    read_json(self.view / "ledger.json")["modules"].get(
+                        "weeklyReviewEnabledOn"
+                    ),
+                ),
                 (False, "Wednesday", None),
             )
 

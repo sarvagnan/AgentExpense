@@ -1803,7 +1803,6 @@ class ReceiptTests(Fixture):
         self.assertEqual(drafts.get(d["id"])["receipt_reading"]["state"], "queued")
         worker.pause.success()
         worker.retry_interval = 0.01
-        reading = d["receipt_reading"]
         answer = dict(
             read_ok=True,
             payment_references=["saved-reference"],

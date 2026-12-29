@@ -247,7 +247,7 @@ class Worker:
         except Exception as exc:
             raise refusal(exc, kind) from exc
 
-    def call(self, operation, kind="call", *, after_reply=(), announce=False):
+    def call(self, operation, kind="call", *, announce=False):
         """Run a checked human operation on this ledger's FIFO worker.
 
         The service owns locking/recovery/audit. An unsent or interrupted HTTP
@@ -264,7 +264,6 @@ class Worker:
             operation=operation,
             done=done,
             kind=kind,
-            after_reply=after_reply,
             timing=save_timing.queued(),
             route_timing=route_timing.current.get(),
             request=request_deadline.get() is not None,
@@ -606,14 +605,6 @@ class Worker:
                     route_timing.current.reset(route_token)
                     request_deadline.reset(token)
                     job["done"].set()
-                if "result" in job:
-                    for project in job["after_reply"]:
-                        try:
-                            project()
-                        except Exception:
-                            import logging
-
-                            logging.exception("Saved draft projection failed")
                 continue
             timing = None
             if draft:

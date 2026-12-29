@@ -3,7 +3,7 @@
  * unit tests check them without a browser.
  */
 
-export type Scale = { low: number; top: number; step: number; ticks: number[] };
+export type Scale = { low: number; top: number; ticks: number[] };
 
 /**
  * A value axis from the data: steps of 1, 2 or 5 × 10ⁿ, at most `maxTicks` ticks, always
@@ -13,7 +13,7 @@ export type Scale = { low: number; top: number; step: number; ticks: number[] };
 export function niceScale(min: number, max: number, maxTicks = 5): Scale {
   const from = Math.min(0, Number.isFinite(min) ? min : 0);
   const to = Math.max(0, Number.isFinite(max) ? max : 0);
-  if (to - from <= 0) return { low: 0, top: 1, step: 1, ticks: [0, 1] };
+  if (to - from <= 0) return { low: 0, top: 1, ticks: [0, 1] };
   const intervals = Math.max(1, maxTicks - 1);
   let magnitude = 10 ** Math.floor(Math.log10((to - from) / intervals));
   for (;;) {
@@ -26,7 +26,6 @@ export function niceScale(min: number, max: number, maxTicks = 5): Scale {
         return {
           low,
           top,
-          step,
           ticks: Array.from({ length: count + 1 }, (_, index) => clean(low + index * step)),
         };
     }
