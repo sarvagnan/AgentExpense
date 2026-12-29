@@ -22,7 +22,12 @@ import time
 
 import agentexpense_core
 from build_dashboard_data import build_data
-from dashboard_data import check_source, local_today, write_source
+from dashboard_data import (
+    check_source,
+    local_today,
+    remove_retired_pending_data,
+    write_source,
+)
 from ledger_lock import ledger_lock
 from second_check import committed as current_commit
 
@@ -478,6 +483,7 @@ class DataRefresh:
                             os.utime(
                                 self.folder / self.generation, (superseded, superseded)
                             )
+                        remove_retired_pending_data(self.settings.dashboard_data)
                         self.ready = candidate["commit"]
                         self.generation = candidate["id"]
                         self.provenance = candidate["provenance"]

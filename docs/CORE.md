@@ -8,7 +8,7 @@
   as files (an export or a hand edit) with the
   application's built-in definitions and currency catalog.
 - `core/agentexpense-dashboard` builds the dashboard's data files from a folder of
-  documents: `dashboard.json`, `pending-transactions.json`, `add-patterns.json`,
+  documents: `dashboard.json`, `add-patterns.json`,
   `fuel-log.json` and their compressed public copies. The browser's modules in
   `review-dashboard/scripts/` repeat some of its rules (recurring dates, payment
   accounts, currencies); `review-dashboard/tests/` compares both over the fixtures

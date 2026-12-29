@@ -1,43 +1,22 @@
 """Byte parity for the Rust formatter and the Python format 2 store."""
 
 import json
-import os
-from pathlib import Path
-import sys
 import unittest
 
-
-APPLICATION = Path(__file__).resolve().parents[2]
-FIXTURES = APPLICATION / "fixtures/ledgers"
+from test_store_parity import FIXTURES, rust_module, store
 
 
 class CanonicalParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        try:
-            from agentexpense_core import canonical_text as rust
-        except ModuleNotFoundError as error:
-            if (
-                error.name != "agentexpense_core"
-                or os.environ.get("AGENTEXPENSE_REQUIRE_CORE") == "1"
-            ):
-                raise
-            raise unittest.SkipTest(
-                "Rust wheel is missing from the server environment. Run make core."
-            ) from error
-
-        sys.path.insert(0, str(APPLICATION / "scripts/ledger"))
-        from store import canonical_text as python
-
-        cls.rust = staticmethod(rust)
-        cls.python = staticmethod(python)
+        cls.rust = staticmethod(rust_module().canonical_text)
 
     def assert_parity(self, value):
         for flat in (True, False):
             with self.subTest(flat=flat):
                 self.assertEqual(
                     self.rust(value, flat=flat).encode("utf-8"),
-                    self.python(value, flat=flat).encode("utf-8"),
+                    (store._render_canonical(value, 0, flat) + "\n").encode("utf-8"),
                 )
 
     def test_every_fixture_document(self):

@@ -39,16 +39,8 @@ impl Snapshot {
     }
 
     pub fn entry_location(&self, id: &str) -> Option<(&str, usize)> {
-        self.entries
-            .get(id)
-            .map(|&(year, row)| self.location((year, row)))
-    }
-
-    fn location(&self, (year, row): Position) -> (&str, usize) {
-        (
-            self.ledger.years.get_index(year).expect("indexed year").0,
-            row,
-        )
+        let &(year, row) = self.entries.get(id)?;
+        Some((self.ledger.years.get_index(year)?.0, row))
     }
 
     pub fn entries(&self) -> Vec<&Entry> {

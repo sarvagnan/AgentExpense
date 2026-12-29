@@ -8,7 +8,6 @@ import * as store from "./store-fixtures.mjs";
 const python = join(sourceApplication, "review-dashboard/server/.venv/bin/python");
 const names = {
   dashboard: "dashboard",
-  review: "pending-transactions",
   patterns: "add-patterns",
   fuel: "fuel-log",
 };

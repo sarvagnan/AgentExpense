@@ -94,12 +94,11 @@ fn posting_problem(
     posting: &Posting,
     documents: &Documents,
     declared: &HashSet<&str>,
-    repr: &impl Fn(&str) -> String,
 ) -> Option<(&'static str, String)> {
     if let Some(note) = posting.notes.iter().find(|note| posting_date(note)) {
         return Some((
             "parseable",
-            format!("a posting note must not set a posting date: {}", repr(note)),
+            format!("a posting note must not set a posting date: {:?}", &**note),
         ));
     }
     if !documents.accounts.accounts.contains_key(&posting.account) {
@@ -263,7 +262,6 @@ fn journal<E>(
     account_order: &[String],
     prices: Option<&str>,
     forecast: &mut impl FnMut(usize) -> Result<Vec<(String, Vec<Posting>)>, E>,
-    repr: &impl Fn(&str) -> String,
 ) -> Result<Option<StrictError>, E> {
     let mut declared = HashSet::new();
     for directive in &candidate.accounts.commodities.0 {
@@ -271,8 +269,8 @@ fn journal<E>(
             return Ok(Some(StrictError::new(
                 "parseable",
                 format!(
-                    "Commodity directive {} must be one symbol (quoted when it holds anything but letters or currency signs), or an amount with \".\" as its decimal mark, such as 1,000.00 INR",
-                    repr(directive)
+                    "Commodity directive {:?} must be one symbol (quoted when it holds anything but letters or currency signs), or an amount with \".\" as its decimal mark, such as 1,000.00 INR",
+                    &**directive
                 ),
             )));
         };
@@ -284,7 +282,7 @@ fn journal<E>(
             if let Some(problem) = account_problem(name) {
                 return Ok(Some(StrictError::new(
                     "parseable",
-                    format!("Account name {} has {problem}", repr(name)),
+                    format!("Account name {name:?} has {problem}"),
                 )));
             }
         }
@@ -311,7 +309,7 @@ fn journal<E>(
             continue;
         }
         for posting in &entry.postings.0 {
-            if let Some((kind, problem)) = posting_problem(posting, candidate, &declared, repr) {
+            if let Some((kind, problem)) = posting_problem(posting, candidate, &declared) {
                 return Ok(Some(StrictError::new(
                     kind,
                     format!("{}: {problem}", entry.id),
@@ -342,7 +340,7 @@ fn journal<E>(
                 }
                 if let Some((kind, problem)) = postings
                     .iter()
-                    .find_map(|p| posting_problem(p, candidate, &declared, repr))
+                    .find_map(|p| posting_problem(p, candidate, &declared))
                 {
                     return Ok(error(kind, problem));
                 }
@@ -516,7 +514,6 @@ pub(super) fn check<E>(
     account_order: &[String],
     prices: Option<&str>,
     mut forecast: impl FnMut(usize) -> Result<Vec<(String, Vec<Posting>)>, E>,
-    repr: impl Fn(&str) -> String,
 ) -> Result<Result<HistoryIndex, StrictError>, E> {
     let entries = candidate.entries();
     let other = journal(
@@ -525,7 +522,6 @@ pub(super) fn check<E>(
         account_order,
         prices,
         &mut forecast,
-        &repr,
     )?;
     if other.is_none()
         && let Some(index) = history_index(&entries, previous.map(|(_, history)| history))
@@ -533,7 +529,7 @@ pub(super) fn check<E>(
         return Ok(Ok(index));
     }
     let other = if previous.is_some() {
-        journal(candidate, None, account_order, prices, &mut forecast, &repr)?
+        journal(candidate, None, account_order, prices, &mut forecast)?
     } else {
         other
     };

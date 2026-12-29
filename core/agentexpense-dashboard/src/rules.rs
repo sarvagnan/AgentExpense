@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
+use agentexpense_core::commands::rules::payments::{GENERIC, PAYING_KINDS};
 use agentexpense_core::documents::{
-    Bill, Frequency, Lifecycle, Line, Rule, RuleAmount, Schedule, Status,
+    Bill, Frequency, Lifecycle, Line, Rule, RuleAmount, Schedule, Status, ancillary, fold_case,
 };
-use agentexpense_core::documents::{ancillary, fold_case};
 use agentexpense_core::unicode::letter;
 use serde_json::Value;
 
@@ -15,23 +15,6 @@ use crate::accounts::Book;
 use crate::js::compact;
 use crate::json::{Json, Writer, number};
 use crate::transactions::{Posting, Transaction, postings};
-
-const GENERIC: [&str; 13] = [
-    "subscription",
-    "membership",
-    "renewal",
-    "monthly",
-    "yearly",
-    "annual",
-    "payment",
-    "paid",
-    "the",
-    "a",
-    "by",
-    "on",
-    "for",
-];
-const PAYER_KINDS: [&str; 4] = ["bank", "card", "cash", "wallet"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Day {
@@ -300,7 +283,7 @@ pub fn payer<'p, 'a>(postings: &'p [Posting<'a>], book: &Book<'_>) -> Option<&'p
         posting.amount < 0.0
             && book
                 .kind(&posting.account)
-                .is_some_and(|kind| PAYER_KINDS.contains(&kind))
+                .is_some_and(|kind| PAYING_KINDS.contains(&kind))
     });
     payers.next().filter(|_| payers.next().is_none())
 }
@@ -465,22 +448,15 @@ impl Json for Varying<'_> {
             writer.key("history");
             writer.array(|writer| {
                 for payment in self.0.iter().take(12) {
-                    writer.item(Paid(payment));
+                    writer.element();
+                    writer.object(|writer| {
+                        writer.field("id", &payment.transaction.id);
+                        writer.field("date", &payment.transaction.date);
+                        writer.field("amount", number(payment.amount()));
+                    });
                 }
             });
             Range::of(self.0.iter().map(Payment::amount)).write(writer);
-        });
-    }
-}
-
-struct Paid<'p, 't>(&'p Payment<'t>);
-
-impl Json for Paid<'_, '_> {
-    fn write(&self, writer: &mut Writer) {
-        writer.object(|writer| {
-            writer.field("id", &self.0.transaction.id);
-            writer.field("date", &self.0.transaction.date);
-            writer.field("amount", number(self.0.amount()));
         });
     }
 }

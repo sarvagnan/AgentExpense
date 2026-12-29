@@ -19,7 +19,7 @@ pub type Versions = BTreeMap<String, String>;
 #[serde(rename_all = "snake_case", tag = "family", content = "command")]
 pub enum Command {
     AddEdit(add_edit::Command),
-    Rules(rules::Command),
+    Rules(rules::Operation),
     Statements(statements::Command),
     Retention(retention::Command),
     Review(review::Command),
@@ -162,6 +162,10 @@ pub fn plan(command: Command, snapshot: Snapshot, context: Context) -> Result<Pl
 
 const MANIFEST: &str = crate::ledger::MANIFEST;
 
+fn or_none(value: &str) -> &str {
+    if value.is_empty() { "none" } else { value }
+}
+
 fn missing_facts() -> Refusal {
     Refusal::new(
         "missing_facts",
@@ -183,15 +187,14 @@ fn settings_plan(
     manifest: Map<String, Value>,
     audit: Map<String, Value>,
     message: String,
-    receipt: Receipt,
+    result: Value,
     context: Context,
 ) -> Plan {
-    let mut plan = Plan::new(snapshot.versions, &context, receipt.result);
+    let mut plan = Plan::new(snapshot.versions, &context, result);
     plan.documents
         .insert(MANIFEST.into(), Value::Object(manifest));
     plan.audit.push(Value::Object(audit));
     plan.message = Some(message);
-    plan.receipt.request_hash = receipt.request_hash;
     plan
 }
 

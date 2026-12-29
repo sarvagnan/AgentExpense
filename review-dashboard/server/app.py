@@ -998,7 +998,6 @@ def create_app(
     def data_generation(generation: str, name: str, request: Request):
         if not re.fullmatch(r"[0-9a-f]{32}", generation) or name not in (
             "dashboard.json.gz",
-            "pending-transactions.json.gz",
             "fuel-log.json.gz",
             "add-patterns.json.gz",
         ):

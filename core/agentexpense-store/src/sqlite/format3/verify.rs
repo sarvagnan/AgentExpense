@@ -128,22 +128,17 @@ pub(super) fn candidate(
             .as_str()
             .is_some();
         documents
-            .check_price_coverage(
-                prices.unwrap_or_default(),
-                configured,
-                |line| {
-                    let (day, [instrument, quote, amount]) =
-                        price_key(line)?.ok_or_else(|| invalid("Invalid price directive"))?;
-                    Ok::<_, super::Error>(vec![
-                        "P".into(),
-                        day,
-                        instrument.into(),
-                        amount.into(),
-                        quote.into(),
-                    ])
-                },
-                |s| format!("{s:?}"),
-            )?
+            .check_price_coverage(prices.unwrap_or_default(), configured, |line| {
+                let (day, [instrument, quote, amount]) =
+                    price_key(line)?.ok_or_else(|| invalid("Invalid price directive"))?;
+                Ok::<_, super::Error>(vec![
+                    "P".into(),
+                    day,
+                    instrument.into(),
+                    amount.into(),
+                    quote.into(),
+                ])
+            })?
             .map_err(invalid)?;
     }
 
@@ -159,7 +154,6 @@ pub(super) fn candidate(
             &order,
             prices,
             |index| host.forecast(&raw[FORECAST][index]),
-            |s| format!("{s:?}"),
         )?
         .map_err(|error| {
             invalid(

@@ -57,7 +57,7 @@ test("dashboard_money_totals_exclude_points", async () => {
   const earning = [posting(account, 600, code), posting("Income:Rewards", -600, code)];
   const later = (id, day, postings) =>
     store.entry({ id, date: `2026-10-${day}`, status: "pending", postings });
-  const { dashboard, review } = await build(
+  const { dashboard } = await build(
     [posting("Expenses:Food", 10, "INR"), posting("Pocket", -10, "INR"), ...earning],
     {
       accounts,
@@ -92,8 +92,7 @@ test("dashboard_money_totals_exclude_points", async () => {
     dashboard.forecasts.map((row) => [row.currency, row.asOf]),
     [["INR", "2026-10-11"]],
   );
-  assert.deepEqual(review.meta.pendingNetAmount, { INR: 135 });
-  assert.deepEqual(review.meta.pendingAbsoluteAmount, { INR: 135 });
+  assert.ok(dashboard.transactions.every((row) => row.status === "Pending"));
 
   const only = await build(earning, { accounts });
   assert.deepEqual(
@@ -104,7 +103,6 @@ test("dashboard_money_totals_exclude_points", async () => {
     only.dashboard.forecasts.map((row) => [row.currency, row.asOf]),
     [["INR", ""]],
   );
-  assert.deepEqual(only.review.meta.pendingAbsoluteAmount, {});
 });
 
 function assertCharge(data, currency, charged) {
@@ -115,14 +113,10 @@ function assertCharge(data, currency, charged) {
   assert.equal(month.total, charged);
   assert.equal(round(month.categories.reduce((sum, row) => sum + row.amount, 0)), charged);
   assert.equal(round(month.daily.reduce((sum, row) => sum + row.amount, 0)), charged);
-  const review = data.review.transactions.find((row) => row.currency === currency);
-  assert.equal(review.amount, Math.abs(charged));
-  assert.equal(review.signedAmount, charged);
-  assert.equal(data.review.meta.pendingNetAmount[currency], charged);
-  assert.equal(data.review.meta.pendingAbsoluteAmount[currency], Math.abs(charged));
+  assert.equal(record.status, "Pending");
 }
 
-test("foreign multi-line charges and refunds keep the charged amount and Review sums", async () => {
+test("foreign multi-line charges and refunds keep the charged amount in pending rows", async () => {
   for (const sign of [1, -1]) {
     const data = await build(purchase("INR", sign));
     const costs = data.dashboard.transactions[0].postings.slice(0, 3).map((row) => row.cost);
@@ -167,7 +161,6 @@ test("separately funded currencies retain their own charge and allocations", asy
   assertCharge(data, "GBP", 2.5);
   assertCharge(data, "EUR", 3.01);
   assert.equal(data.dashboard.transactions.length, 2);
-  assert.equal(data.review.transactions.length, 2);
   assert.deepEqual(
     data.dashboard.transactions.map((row) => [row.id, row.storeId]),
     [

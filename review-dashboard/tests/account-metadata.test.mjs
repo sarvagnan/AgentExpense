@@ -4,7 +4,7 @@ import test from "node:test";
 import { defaultAccount, expenseCategory, reviewKeys } from "../scripts/account-metadata.mjs";
 import { buildLedger } from "./build-data.mjs";
 import * as store from "./store-fixtures.mjs";
-import { bank, card, person, metadata } from "./metadata-fixture.mjs";
+import { bank, card, metadata, person } from "./metadata-fixture.mjs";
 test("display categories inherit from the nearest Expenses ancestor and retain the existing fallback", () => {
   const accounts = {
     Expenses: { category: "Everyday" },
@@ -46,7 +46,7 @@ test("default account follows declaration order and falls back to the first meta
   assert.equal(defaultAccount({ Expense: {}, [card]: metadata[card] }), card);
   assert.equal(defaultAccount({ Expense: {} }), "");
 });
-test("history classification uses case-insensitive category segments and metadata settlement directions", async () => {
+test("merchant suggestions classify expense account segments and mixed settlements", async () => {
   const cases = [
     ["Expenses:Motoring:fUeL", "fuel"],
     ["Expenses:Travel:Taxi", "ride"],
@@ -57,39 +57,66 @@ test("history classification uses case-insensitive category segments and metadat
     ["Expenses:Food:Dining", "dining"],
     ["Expenses:Food:Restaurants", "dining"],
     ["Expenses:Food:Eating Out", "dining"],
-    ["Income:Rewards", "rewards"],
-    ["Income:Reward", "rewards"],
-    ["Income:Cashback", "rewards"],
   ];
-  const movements = [
-    ...cases.map(([account]) => [account, card]),
-    [card, bank], // a card bill
-    [bank, person], // a repayment
-    [person, bank], // money lent has no pattern
+  const settlements = [
+    [
+      "Card payment with fee",
+      "cardbill",
+      [
+        [bank, "-110.00"],
+        [card, "100.00"],
+      ],
+    ],
+    [
+      "Repayment with fee",
+      "payback",
+      [
+        [person, "-100.00"],
+        [bank, "100.00"],
+        ["Pocket", "-10.00"],
+      ],
+    ],
   ];
-  const documents = {
-    extensions: { fuel: { ask: true } },
-    accounts: { ...metadata, ...Object.fromEntries(cases.map(([account]) => [account, {}])) },
-  };
+  const fee = "Expenses:Fees";
+  const merchantEntry = (index, description, postings) =>
+    store.entry({
+      id: (index + 1).toString(16).padStart(16, "0"),
+      description,
+      extensions: { fuel: null },
+      postings: postings.map(([account, amount]) => store.posting(account, amount)),
+    });
   const { patterns } = await buildLedger({
-    ...documents,
-    entries: movements.map(([to, from], index) =>
-      store.entry({
-        id: (index + 1).toString(16).padStart(16, "0"),
-        description: "An unfamiliar outlet",
-        extensions: { fuel: null },
-        postings: [store.posting(to, "10.00"), store.posting(from, "-10.00")],
-      }),
-    ),
+    extensions: { fuel: { ask: true } },
+    accounts: {
+      ...metadata,
+      ...Object.fromEntries(cases.map(([account]) => [account, {}])),
+      [fee]: {},
+    },
+    entries: [
+      ...cases.map(([account], index) =>
+        merchantEntry(index, `Merchant ${index}`, [
+          [account, "10.00"],
+          [card, "-10.00"],
+        ]),
+      ),
+      ...settlements.map(([name, , postings], index) =>
+        merchantEntry(cases.length + index, name, [...postings, [fee, "10.00"]]),
+      ),
+    ],
   });
-  const counts = { cardbill: 1, payback: 1 };
-  for (const [, id] of cases) counts[id] = (counts[id] ?? 0) + 1;
-  assert.deepEqual(
-    Object.fromEntries(Object.entries(patterns.patterns).map(([id, row]) => [id, row.count])),
-    counts,
-  );
-  assert.equal(patterns.patterns.payback.usualPay, bank);
-  const { patterns: noHistory } = await buildLedger(documents);
+  for (const [index, [account, pattern]] of cases.entries()) {
+    const merchant = patterns.merchants[`merchant ${index}`];
+    assert.equal(merchant.expense, account);
+    assert.equal(merchant.pattern, pattern);
+  }
+  for (const [name, pattern] of settlements) {
+    const merchant = patterns.merchants[name.toLowerCase()];
+    assert.equal(merchant.expense, fee);
+    assert.equal(merchant.pattern, pattern, name);
+  }
+});
+test("Add suggestions list declared payers and people without payment history", async () => {
+  const { patterns: noHistory } = await buildLedger({ accounts: metadata });
   assert.deepEqual(noHistory.payments[bank], store.metadata(bank, metadata[bank]));
   assert.deepEqual(noHistory.people, ["Casey"]);
   assert.deepEqual(noHistory.patterns, {});

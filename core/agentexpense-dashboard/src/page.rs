@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
-use serde_json::Value;
 
 use crate::Result;
 use crate::audit::{Provenance, provenance};
@@ -121,7 +120,7 @@ impl<'a> Page<'a> {
             if minor_units {
                 writer.field("currencyMinorUnits", &source.minor_units);
             }
-            writer.field("ledger", Value::Object(source.manifest.clone()));
+            writer.field("ledger", &source.manifest);
             writer.field("accounts", &self.store.book);
             writer.field("extensions", &source.extensions);
             writer.field("generatedAt", &self.generated);

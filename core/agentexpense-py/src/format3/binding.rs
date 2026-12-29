@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use agentexpense_core::Decode;
-use agentexpense_core::commands::{self, Plan, plan};
+use agentexpense_core::commands::Plan;
 use agentexpense_core::documents::Posting;
 use agentexpense_store::sqlite::format3::{
     Compatibility, EvidenceBusy as Busy, Format3, Result, Selection, committed_read, create,
-    identity, setup_status, sha256_bytes, sha256_file,
+    identity, setup_status,
 };
-use agentexpense_store::write::{ApplyError, WriteStore};
+use agentexpense_store::write::ApplyError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use serde_json::Value;
@@ -24,22 +24,6 @@ pyo3::create_exception!(
 struct Host {
     application: PathBuf,
     callbacks: Py<PyAny>,
-    custom_file_sha256: bool,
-}
-
-fn has_custom_file_sha256(callbacks: &Bound<'_, PyAny>) -> bool {
-    let Ok(Some(attr)) = callbacks.getattr_opt("file_sha256") else {
-        return false;
-    };
-    let is_default = (|| -> PyResult<bool> {
-        let module: String = attr.getattr("__module__")?.extract()?;
-        let qualname: String = attr.getattr("__qualname__")?.extract()?;
-        if module != "format3_store" || qualname != "Compatibility.file_sha256" {
-            return Ok(false);
-        }
-        Ok(attr.getattr_opt("__wrapped__")?.is_none() && attr.getattr_opt("__code__")?.is_some())
-    })();
-    !is_default.unwrap_or(false)
 }
 
 #[pyfunction]
@@ -125,7 +109,7 @@ impl Compatibility for Host {
             let templates = raw.extract::<Vec<(String, Bound<'_, PyAny>)>>()?;
             templates
                 .into_iter()
-                .map(|(period, rows)| Ok((period, PostingList::decode(&rows)?)))
+                .map(|(period, rows)| Ok((period, decode_postings(&rows)?)))
                 .collect()
         })
     }
@@ -136,23 +120,6 @@ impl Compatibility for Host {
                 .callbacks
                 .bind(py)
                 .call_method1("audit_line", (to_python(py, row)?,))?
-                .extract()?)
-        })
-    }
-
-    fn sha256(&self, data: &[u8]) -> Result<String> {
-        Ok(sha256_bytes(data))
-    }
-
-    fn file_sha256(&self, path: &Path) -> Result<String> {
-        if !self.custom_file_sha256 {
-            return sha256_file(path);
-        }
-        Python::attach(|py| {
-            Ok(self
-                .callbacks
-                .bind(py)
-                .call_method1("file_sha256", (path,))?
                 .extract()?)
         })
     }
@@ -201,27 +168,23 @@ fn apply_error(error: ApplyError<agentexpense_store::sqlite::format3::Error>) ->
     }
 }
 
-struct PostingList;
-impl PostingList {
-    fn decode(rows: &Bound<'_, PyAny>) -> PyResult<Vec<Posting>> {
-        let body: Value = serde_json::from_str(&encode_python(rows)?).map_err(value_error)?;
-        Vec::<Posting>::decode(&body).map_err(value_error)
-    }
+pub(crate) fn decode_postings(rows: &Bound<'_, PyAny>) -> PyResult<Vec<Posting>> {
+    let body: Value = serde_json::from_str(&encode_python(rows)?).map_err(value_error)?;
+    Vec::<Posting>::decode(&body).map_err(value_error)
 }
 
 #[pyclass(unsendable, module = "agentexpense_core")]
 pub(crate) struct SqliteCandidate(Format3<Host>);
 
 impl SqliteCandidate {
-    /// Apply with the GIL released: an export holding the evidence guard needs
-    /// the GIL for its digest callbacks while this write waits for the guard.
+    /// Release the GIL while waiting for the writer, which may need to call Python.
     pub(crate) fn write<'py>(
         &mut self,
         py: Python<'py>,
         plan: Plan,
     ) -> PyResult<Bound<'py, PyAny>> {
         let store = &mut self.0;
-        let result = py.detach(|| store.apply(plan)).map_err(apply_error)?;
+        let (result, _, _) = py.detach(|| store.write(plan, None)).map_err(apply_error)?;
         to_python(py, &result)
     }
 
@@ -249,20 +212,17 @@ impl SqliteCandidate {
 impl SqliteCandidate {
     #[new]
     fn open(
-        py: Python<'_>,
         database: PathBuf,
         root: PathBuf,
         application: PathBuf,
         callbacks: Py<PyAny>,
     ) -> PyResult<Self> {
-        let custom_file_sha256 = has_custom_file_sha256(callbacks.bind(py));
         Format3::open(
             &database,
             &root,
             Host {
                 application,
                 callbacks,
-                custom_file_sha256,
             },
         )
         .map(Self)
@@ -303,34 +263,7 @@ impl SqliteCandidate {
         self.0.extension_definitions().map_err(value_error)
     }
 
-    #[pyo3(signature = (command, snapshot, context, *, before_apply=None))]
-    fn apply<'py>(
-        &mut self,
-        command: &Bound<'py, PyAny>,
-        snapshot: &Bound<'py, PyAny>,
-        context: &Bound<'py, PyAny>,
-        before_apply: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        let py = command.py();
-        let payload = encode_python(command)?;
-        let mut identity: Value = serde_json::from_str(&payload).map_err(value_error)?;
-        identity.sort_all_objects();
-        let request = serde_json::to_vec(&identity).map_err(value_error)?;
-        let hash = self.0.request_fingerprint(&request).map_err(value_error)?;
-        self.0.set_request_hash(hash);
-        let command: commands::Command = serde_json::from_str(&payload).map_err(value_error)?;
-        let snapshot = serde_json::from_str(&encode_python(snapshot)?).map_err(value_error)?;
-        let context = serde_json::from_str(&encode_python(context)?).map_err(value_error)?;
-        let plan = plan(command, snapshot, context).map_err(|error| value_error(error.message))?;
-        if let Some(check) = before_apply {
-            check.call0()?;
-        }
-        self.write(py, plan)
-    }
-
-    /// Fixtures only (`scripts/fixtures/sqlite_ledger.py`): apply an already
-    /// planned write through the same checked writer as `apply`. The server and
-    /// its routes never call this; a raw plan carries its own request fingerprint.
+    /// Hand edits and fixture setup replay a fingerprinted plan through the checked writer.
     fn replay_plan<'py>(&mut self, py: Python<'py>, plan: &str) -> PyResult<Bound<'py, PyAny>> {
         let plan: Plan = serde_json::from_str(plan).map_err(value_error)?;
         if plan
@@ -360,16 +293,19 @@ impl SqliteCandidate {
         to_python(py, &self.0.receipts(operation).map_err(value_error)?)
     }
 
-    #[pyo3(signature = (output, *, include_evidence = true))]
+    #[pyo3(signature = (output, *, include_evidence = true, rebuild_generation = None))]
     fn publish(
         &mut self,
         py: Python<'_>,
         output: PathBuf,
         include_evidence: bool,
+        rebuild_generation: Option<String>,
     ) -> PyResult<PathBuf> {
         let store = &mut self.0;
-        py.detach(move || store.publish_projection(&output, include_evidence))
-            .map_err(store_error)
+        py.detach(move || {
+            store.publish_projection(&output, include_evidence, rebuild_generation.as_deref())
+        })
+        .map_err(store_error)
     }
 
     fn dashboard_inputs(&mut self, py: Python<'_>, output: PathBuf) -> PyResult<String> {

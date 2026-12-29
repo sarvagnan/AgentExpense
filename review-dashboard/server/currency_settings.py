@@ -106,19 +106,13 @@ def update_weekly_review(settings, enabled, day, operation_id, today):
         manifest = deepcopy(session.documents("ledger.json")["ledger.json"])
         modules = manifest.setdefault("modules", {})
         activating = enabled and not modules.get("weeklyReview")
-        enabled_on = today() if activating else None
-        plan = plan_setup(
-            settings.ledger,
-            "schedule",
-            {path: manifest},
-            session=session,
-            enabled=enabled,
-            day=day,
-            enabled_on=enabled_on,
-        )
-        documents = documents_at(settings.ledger, plan)
-        validate_manifest(documents[path], manifest_schema())
-        return documents
+        if activating:
+            modules["weeklyReviewEnabledOn"] = today()
+        if not enabled:
+            modules.pop("weeklyReviewEnabledOn", None)
+        modules.update(weeklyReview=enabled, weeklyReviewDay=day)
+        validate_manifest(manifest, manifest_schema())
+        return {path: manifest}
 
     return update_settings(
         settings,

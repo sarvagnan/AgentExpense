@@ -63,8 +63,7 @@ A successful response includes the new revision and whether dashboard data refre
   commitments and variable profiles. `forecast` is the same single-currency projection
   for the manifest default, retained for existing consumers; it is never a mixed total.
 - Reimbursement groups are keyed by `(id, currency)`. Price series carry their quote
-  `currency`. Fuel rows and Add history examples carry their own currency too.
-- Review's `pendingNetAmount` and `pendingAbsoluteAmount` are currency-to-number maps.
+  `currency`. Fuel rows and Add merchant suggestions carry their own currency too.
 
 The shared formatting and arithmetic modules are
 `review-dashboard/scripts/formatting.mjs` and `review-dashboard/scripts/currency.mjs`.

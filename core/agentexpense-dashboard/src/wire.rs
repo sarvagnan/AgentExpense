@@ -16,7 +16,6 @@ impl Json for Wire<'_, '_> {
         let page = self.0;
         let source = page.store.source;
         let currency = source.default_currency();
-        let extensions = !source.ledger.extensions.is_empty();
         let mut accounts = IndexSet::new();
         for posting in page
             .records
@@ -43,7 +42,7 @@ impl Json for Wire<'_, '_> {
                         writer.item(&transaction.description);
                         writer.element();
                         write_postings(writer, &transaction.postings, currency, &accounts);
-                        write_extras(writer, page, record, extensions);
+                        write_extras(writer, page, record);
                     });
                 }
             });
@@ -95,18 +94,17 @@ fn write_postings(
 }
 
 /// The members that differ from what the browser assumes, if any do.
-fn write_extras(writer: &mut Writer, page: &Page<'_>, record: &Record<'_>, extensions: bool) {
+fn write_extras(writer: &mut Writer, page: &Page<'_>, record: &Record<'_>) {
     let transaction = record.transaction;
     let sources = transaction.sources;
     let kind = record.source_kind();
     let kind = (kind != evidence_kind(sources.first().map(|source| &**source))).then_some(kind);
     let (group, label) = record.group().unwrap_or_default();
     let provenance = page.provenance_of(record);
-    let filled = extensions
-        && transaction
-            .extensions
-            .as_object()
-            .is_some_and(|groups| groups.values().any(|group| !group.is_null()));
+    let filled = transaction
+        .extensions
+        .as_object()
+        .is_some_and(|groups| groups.values().any(|group| !group.is_null()));
     let texts = [
         ("r", transaction.reference()),
         ("c", transaction.classification().into_owned()),

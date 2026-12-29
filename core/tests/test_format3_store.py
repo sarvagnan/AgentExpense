@@ -17,14 +17,14 @@ import unittest
 from unittest.mock import patch
 
 from test_store_parity import APPLICATION, FIXTURES, rust_module
-from test_format3_writer import Compatibility, request_for
+from test_format3_writer import Compatibility, apply_request, die, request_for
 from audit import records
 from currency_settings import update_name
 from drafts import Drafts
 from format3_snapshot import SnapshotError, quiesced
 from format3_snapshot import publish_snapshot, verify_snapshot
 from format3_store import connect, pinned_export, revision
-from ledger_manifest import read_manifest, sqlite_identity
+from ledger_manifest import ACTIVATION, read_manifest, sqlite_identity
 from second_check import sqlite_changed_entries
 from settings import Settings
 from sqlite_ledger import build, ledger_files, save
@@ -73,16 +73,6 @@ class SqliteStore(unittest.TestCase):
             **options,
         )
 
-    def child(self, operation, point, root):
-        """Run a store operation in a new process that dies at `point`."""
-        result = subprocess.run(
-            [sys.executable, __file__, operation, point, str(root)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        self.assertEqual(result.returncode, 91, result.stderr)
-
     # Exports
 
     def test_an_export_holds_the_files_the_ledger_was_built_from(self):
@@ -100,6 +90,119 @@ class SqliteStore(unittest.TestCase):
                 self.assertEqual(
                     [path for path in expected if exported[path] != expected[path]], []
                 )
+
+    def test_ordinary_export_reuses_a_healthy_generation(self):
+        root = self.ledger("empty")
+
+        class FailingRenderer(Compatibility):
+            @staticmethod
+            def render(_projection):
+                raise ValueError("fictional renderer failure")
+
+        with pinned_export(root) as view:
+            store = connect(root, callbacks=FailingRenderer())
+            self.assertEqual(Path(store.publish(view.parent)), view)
+            inode = view.stat().st_ino
+        self.assertEqual(Path(store.publish(view.parent)), view)
+        self.assertEqual(view.stat().st_ino, inode)
+
+    def test_a_full_pin_replaces_an_evidence_free_generation(self):
+        root = self.ledger("asha")
+        evidence = next(path for path in (root / "Bills").rglob("*") if path.is_file())
+        relative = evidence.relative_to(root)
+        output = root / ACTIVATION / "exports"
+        no_evidence = Path(connect(root).publish(output, include_evidence=False))
+        self.assertTrue((no_evidence / ".no-evidence").is_file())
+        with pinned_export(root) as full:
+            self.assertEqual(full, no_evidence)
+            self.assertFalse((full / ".no-evidence").exists())
+            self.assertTrue(evidence.samefile(full / relative))
+
+    def test_a_rebuild_for_an_older_revision_reuses_the_current_generation(self):
+        root = self.ledger("empty")
+        with pinned_export(root) as older:
+            update_name(self.settings(root), "Fictional second revision")
+            with pinned_export(root) as current:
+                self.assertNotEqual(older, current)
+                inode = current.stat().st_ino
+                actual = connect(root).publish(
+                    current.parent, rebuild_generation=older.name
+                )
+                self.assertEqual(Path(actual), current)
+                self.assertEqual(current.stat().st_ino, inode)
+
+    def test_rebuild_failure_leaves_the_previous_generation_at_its_path(self):
+        root = self.ledger("empty")
+        output = self.work / "export-for-rebuild"
+        view = Path(connect(root).publish(output))
+        marker = view / ".projection-complete"
+        marker.write_bytes(b"damaged marker")
+        inode = view.stat().st_ino
+
+        class FailingRenderer(Compatibility):
+            @staticmethod
+            def render(_projection):
+                raise ValueError("fictional renderer failure")
+
+        with self.assertRaisesRegex(ValueError, "fictional renderer failure"):
+            connect(root, callbacks=FailingRenderer()).publish(
+                output, rebuild_generation=view.name
+            )
+        self.assertEqual(view.stat().st_ino, inode)
+        self.assertEqual(marker.read_bytes(), b"damaged marker")
+        die(self, __file__, "rebuild", "export_staged", root, output)
+        self.assertEqual(view.stat().st_ino, inode)
+        self.assertEqual(marker.read_bytes(), b"damaged marker")
+        self.assertEqual(
+            Path(connect(root).publish(output, rebuild_generation=view.name)), view
+        )
+        self.assertNotEqual(view.stat().st_ino, inode)
+        self.assertEqual(json.loads(marker.read_bytes())["mode"], "full")
+        self.assertEqual(list(output.glob(".stage-*")), [])
+
+    def test_pinned_export_rebuilds_a_damaged_generation(self):
+        root = self.ledger("asha")
+        with pinned_export(root) as view:
+            expected = {
+                path.relative_to(view): path.read_bytes()
+                for path in view.rglob("*")
+                if path.is_file()
+            }
+        marker = view / ".projection-complete"
+        table = view / "ledger-format3.json"
+        journal = view / "expense_ledger.ledger"
+        manifest = view / "ledger.json"
+        extra = view / "extra.json"
+        bill = next(view / path for path in expected if path.parts[0] == "Bills")
+        damages = {
+            "missing marker": marker.unlink,
+            "truncated marker": lambda: marker.write_bytes(b""),
+            "truncated table": lambda: table.write_bytes(b""),
+            "corrupt table with the same size": lambda: table.write_bytes(
+                b"x" * len(expected[table.relative_to(view)])
+            ),
+            "corrupt journal with the same size": lambda: journal.write_bytes(
+                b"x" * len(expected[journal.relative_to(view)])
+            ),
+            "missing manifest": manifest.unlink,
+            "missing evidence": bill.unlink,
+            "extra file": lambda: extra.write_bytes(b"[]"),
+            "extra symbolic link": lambda: extra.symlink_to(manifest),
+        }
+        for name, damage in damages.items():
+            with self.subTest(damage=name):
+                damage()
+                with pinned_export(root) as repaired:
+                    self.assertEqual(repaired, view)
+                    self.assertEqual(
+                        {
+                            path.relative_to(repaired): path.read_bytes()
+                            for path in repaired.rglob("*")
+                            if path.is_file()
+                        },
+                        expected,
+                    )
+                    self.assertFalse(extra.is_symlink())
 
     def test_exports_share_evidence_and_go_when_their_last_reader_leaves(self):
         root = self.ledger("asha")
@@ -135,7 +238,7 @@ class SqliteStore(unittest.TestCase):
         for point in ("export_staged", "export_published"):
             with self.subTest(point=point):
                 output = root / point
-                self.child("publish", point, root)
+                die(self, __file__, "publish", point, root)
                 complete = output / revision(root)
                 self.assertEqual(complete.is_dir(), point == "export_published")
                 self.assertEqual(Path(connect(root).publish(output)), complete)
@@ -268,7 +371,7 @@ class SqliteStore(unittest.TestCase):
     def test_process_death_drops_backup_pins_and_staging_on_retry(self):
         root = self.ledger("asha")
         output = root / "backup_pinned"
-        self.child("backup", "backup_pinned", root)
+        die(self, __file__, "backup", "backup_pinned", root)
         with closing(sqlite3.connect(root / "ledger.sqlite3")) as db:
             self.assertGreater(
                 db.execute("SELECT count(*) FROM backup_pins").fetchone()[0], 0
@@ -331,7 +434,7 @@ class SqliteStore(unittest.TestCase):
         store = connect(root)
         before = store.snapshot()
         with self.assertRaisesRegex(ValueError, "maintenance"):
-            store.apply(*request_for(before))
+            apply_request(store, *request_for(before))
         new = self.work / "restored"
         subprocess.run(
             [*SNAPSHOTS, "restore", "--root", backup, "--destination", str(new)],
@@ -524,6 +627,10 @@ class SqliteStore(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    mode, point, folder = sys.argv[1:]
-    store = connect(Path(folder), callbacks=Compatibility(point))
-    getattr(store, mode)(Path(folder) / point)
+    mode, point, folder, *args = sys.argv[1:]
+    root = Path(folder)
+    store = connect(root, callbacks=Compatibility(point))
+    if mode == "rebuild":
+        store.publish(Path(args[0]), rebuild_generation=revision(root))
+    else:
+        getattr(store, mode)(root / point)

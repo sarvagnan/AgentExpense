@@ -5,6 +5,7 @@ import {
   readSync,
   closeSync,
   fstatSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -28,6 +29,13 @@ const published = (output, name) => {
 test("Rebuilding dashboard data replaces each published file whole, even under an open reader", async () => {
   const output = await temporaryDirectory("publish-");
   mkdirSync(join(output, "public/data"), { recursive: true });
+  mkdirSync(join(output, "app/data"), { recursive: true });
+  const retired = [
+    "app/data/pending-transactions.json",
+    "public/data/pending-transactions.json.gz",
+    "public/data/pending-transactions.json.br",
+  ];
+  for (const path of retired) writeFileSync(join(output, path), "retired Review data");
   const readers = ["gz", "br"].map((suffix) => {
     const path = join(output, `public/data/dashboard.json.${suffix}`),
       previous = Buffer.from(`previous complete ${suffix} version`);
@@ -45,19 +53,19 @@ test("Rebuilding dashboard data replaces each published file whole, even under a
   } finally {
     for (const { open } of readers) closeSync(open);
   }
-  const names = ["add-patterns", "dashboard", "fuel-log", "pending-transactions"];
+  for (const path of retired) assert.equal(existsSync(join(output, path)), false);
+  const names = ["add-patterns", "dashboard", "fuel-log"];
   assert.deepEqual(
     readdirSync(join(output, "public/data")).sort(),
     names.flatMap((name) => [`${name}.json.br`, `${name}.json.gz`]),
   );
-  for (const name of ["fuel-log", "pending-transactions"])
-    assert.deepEqual(
-      published(output, name),
-      JSON.parse(readFileSync(join(output, "app/data", `${name}.json`), "utf8")),
-    );
+  assert.deepEqual(
+    published(output, "fuel-log"),
+    JSON.parse(readFileSync(join(output, "app/data/fuel-log.json"), "utf8")),
+  );
 });
 
-test("published add-patterns keep a short rule history; the complete one stays in app/data", async () => {
+test("both add-patterns outputs keep the latest payments and every paid period", async () => {
   const output = await temporaryDirectory("publish-patterns-");
   const accounts = {
     "Assets:Cash": { kind: "cash", currency: "INR" },
@@ -98,17 +106,14 @@ test("published add-patterns keep a short rule history; the complete one stays i
     date: "2026-11-01",
     rule: { id: rules[0].id, occurrence: "2026-11-01" },
   });
-  for (const [index, rule] of [rent, energy].entries()) {
-    const complete = patterns.rules[index];
-    assert.equal(complete.payments.length, 4);
-    // Whichever way a history runs, its newest three payments stay, oldest first.
+  for (const rule of [rent, energy]) {
     assert.deepEqual(
       rule.payments.map((row) => row.date),
       ["2026-09-01", "2026-10-01", "2026-11-01"],
     );
-    assert.deepEqual(rule.varying, complete.varying);
+    assert.deepEqual(rule.paid_periods, ["2026-08-01", "2026-09-01", "2026-10-01", "2026-11-01"]);
   }
   assert.equal(club.last_payment, null);
   assert.deepEqual(club.payments, []);
-  assert.deepEqual({ ...short, rules: [] }, { ...patterns, rules: [] });
+  assert.deepEqual(short, patterns);
 });

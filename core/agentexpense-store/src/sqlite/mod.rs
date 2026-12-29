@@ -34,9 +34,7 @@ fn domain(path: &str) -> &'static str {
         PRICE_BOOK | PRICE_OPTIONS => "prices",
         FUEL_LOG | TRASH => "entries",
         _ if path.starts_with("data/expenses/") => "entries",
-        _ if path.starts_with("data/additions/") => "audit",
         _ if path.starts_with("extensions/") || path == BUILTIN => "extensions",
-        _ if path.starts_with("Bills/") || path.starts_with("data/trash-files/") => "evidence",
         _ => "accounts",
     }
 }

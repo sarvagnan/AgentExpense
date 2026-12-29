@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
+import fcntl
 import json
 from pathlib import Path
 import secrets
@@ -435,54 +436,63 @@ with sqlite3.connect(sys.argv[1]) as db:
         self.assertEqual(saved["commit_id"], revision(self.ledger))
         self.assertEqual(read_json(self.view / "ledger.json")["name"], "River Ledger")
 
-    def test_a_write_waits_for_an_export_holding_the_evidence_guard_without_the_gil(
-        self,
-    ):
+    def test_a_write_waits_for_the_evidence_guard_without_the_gil(self):
         self.file_evidence("0000000000000a01", "2026-10-29", "first.txt")
         self.activate_format3()
-        from format3_store import Compatibility, connect
-
-        holding, release = threading.Event(), threading.Event()
-
-        class Holding(Compatibility):
-            @staticmethod
-            def file_sha256(path):
-                if not holding.is_set():
-                    holding.set()
-                    release.wait(20)
-                return Compatibility.file_sha256(path)
-
-        output = self.base / "held-exports"
-        output.mkdir()
-
-        def export():
-            store = connect(self.ledger, callbacks=Holding())
-            try:
-                store.publish(output)
-            finally:
-                del store  # The handle belongs to this thread.
-
         self.file_evidence("0000000000000a02", "2026-10-30", "second.txt")
-        exporter = threading.Thread(target=export)
-        exporter.start()
-        self.assertTrue(holding.wait(20))
-        started = time.monotonic()
         stages = []
+        started = time.monotonic()
+        guard = self.ledger / "drafts/format3-evidence/lock"
+        with guard.open("a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            timer = threading.Timer(0.4, fcntl.flock, (lock, fcntl.LOCK_UN))
 
-        def stage(name):
-            stages.append(name)
-            if len(stages) == 1:
-                # The timer needs the GIL while this thread waits for the guard inside Rust.
-                threading.Timer(0.4, release.set).start()
+            def stage(name):
+                stages.append(name)
+                if name == "Waiting for the ledger":
+                    # The timer needs the GIL while the Rust writer waits.
+                    timer.start()
 
-        with lock_progress.set(stage):
-            self.checkpoint("File a copy while an export holds the evidence guard")
+            try:
+                with lock_progress.set(stage):
+                    self.checkpoint("File a copy while the evidence guard is held")
+            finally:
+                if timer.ident is not None:
+                    timer.join()
         waited = time.monotonic() - started
-        exporter.join(20)
         self.assertEqual(stages, ["Waiting for the ledger", "Writing"])
         self.assertGreater(waited, 0.3)
         self.assertLess(waited, 9)
         self.assertTrue((self.view / "Bills/2026-10-30/second.txt").is_file())
+
+    def test_full_export_waits_for_the_evidence_guard(self):
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError
+        from format3_store import connect
+
+        self.file_evidence("0000000000000a01", "2026-10-29", "first.txt")
+        self.activate_format3()
+        output = self.base / "held-exports"
+        guard = self.ledger / "drafts/format3-evidence/lock"
+
+        def export():
+            return connect(self.ledger).publish(output)
+
+        with ThreadPoolExecutor(1) as pool:
+            with guard.open("a+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                published = pool.submit(export)
+                deadline = time.monotonic() + 5
+                while (
+                    not (output / ".publish.lock").is_file()
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(0.01)
+                self.assertTrue((output / ".publish.lock").is_file())
+                with self.assertRaises(TimeoutError):
+                    published.result(timeout=0.2)
+            self.assertTrue(
+                (Path(published.result(timeout=5)) / "ledger.json").is_file()
+            )
 
     def test_frozen_files_refuse_also_through_a_link_and_exports_pass(self):
         self.activate_format3()

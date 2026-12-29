@@ -51,7 +51,7 @@ impl ExtensionField {
         }
     }
 
-    fn decode_value(&self, value: &Value) -> Result<ExtensionValue, FieldError> {
+    fn check_value(&self, value: &Value) -> Result<(), FieldError> {
         match self {
             Self::Choice(field) => {
                 let text = String::decode(value)?;
@@ -65,14 +65,14 @@ impl ExtensionField {
                         .join(", ");
                     return Err(FieldError::new(format!("must be one of: {values}")));
                 }
-                Ok(ExtensionValue::Choice(text))
+                Ok(())
             }
             Self::Plain(field) => match field.kind {
-                PlainType::Decimal => Number::decode(value).map(ExtensionValue::Decimal),
-                PlainType::Text => Line::decode(value).map(ExtensionValue::Text),
-                PlainType::WholeNumber => Whole::decode(value).map(ExtensionValue::Whole),
-                PlainType::Date => Day::decode(value).map(ExtensionValue::Date),
-                PlainType::YesNo => bool::decode(value).map(ExtensionValue::Boolean),
+                PlainType::Decimal => Number::decode(value).map(drop),
+                PlainType::Text => Line::decode(value).map(drop),
+                PlainType::WholeNumber => Whole::decode(value).map(drop),
+                PlainType::Date => Day::decode(value).map(drop),
+                PlainType::YesNo => bool::decode(value).map(drop),
             },
         }
     }
@@ -123,18 +123,7 @@ impl ExtensionDefinition {
     }
 }
 
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-enum ExtensionValue {
-    Decimal(Number),
-    Text(Line),
-    Whole(Whole),
-    Date(Day),
-    Boolean(bool),
-    Choice(String),
-}
-
-type ExtensionGroup = IndexMap<String, Option<ExtensionValue>>;
+type ExtensionGroup = IndexMap<String, Value>;
 
 #[derive(Debug, Serialize)]
 #[serde(transparent)]
@@ -170,16 +159,14 @@ fn decode_group(
         let value = fields
             .take(key)
             .ok_or_else(|| FieldError::new("Field required").at(key))?;
-        let value = if value.is_null() {
-            None
-        } else {
-            Some(field.decode_value(value).map_err(|e| e.at(key))?)
-        };
-        group.insert(key.to_string(), value);
+        if !value.is_null() {
+            field.check_value(value).map_err(|e| e.at(key))?;
+        }
+        group.insert(key.to_string(), value.clone());
     }
     closed(fields)?;
     require(
-        group.values().any(Option::is_some),
+        group.values().any(|value| !value.is_null()),
         "a group with no values must be null",
     )?;
     Ok(group)

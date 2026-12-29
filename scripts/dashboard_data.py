@@ -28,6 +28,16 @@ def public_data(output):
     return output / "public/data"
 
 
+def remove_retired_pending_data(output):
+    """Remove private data published by older dashboard builds."""
+    for name in (
+        "app/data/pending-transactions.json",
+        "public/data/pending-transactions.json.gz",
+        "public/data/pending-transactions.json.br",
+    ):
+        (output / name).unlink(missing_ok=True)
+
+
 def check_source(output, ledger):
     """Refuse an unapproved source; return False when explicit replacement is needed."""
     stamp = output / "app/data/.source-ledger.json"

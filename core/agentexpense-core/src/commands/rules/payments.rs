@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{Object, Refusal, string};
 use crate::{
-    documents::{day_parts, month_len},
+    documents::{ancillary, day_parts, month_len},
     money::{DEFAULT_PRECISION, Decimal},
 };
 
@@ -34,9 +34,7 @@ pub struct Addition {
     pub usual: Option<Usual>,
     pub rule_hash_matches: bool,
     pub update_rule: bool,
-    #[serde(default)]
     pub statement: bool,
-    #[serde(default)]
     pub pending: BTreeSet<String>,
 }
 
@@ -56,24 +54,13 @@ pub struct Correction {
     pub bill_payments: BTreeSet<String>,
     pub ignored: BTreeSet<String>,
     /// Payments whose due date the owner chose.
-    #[serde(default)]
     pub chosen: BTreeSet<String>,
     /// Where the rule returns when a chosen payment stops counting for it.
-    #[serde(default)]
     pub due: Option<String>,
 }
 
-const PAYING_KINDS: &[&str] = &["bank", "card", "cash", "wallet"];
-const ANCILLARY: &[&str] = &[
-    "fee",
-    "fees",
-    "tax",
-    "taxes",
-    "discount",
-    "discounts",
-    "rounding",
-];
-const GENERIC: &[&str] = &[
+pub const PAYING_KINDS: &[&str] = &["bank", "card", "cash", "wallet"];
+pub const GENERIC: &[&str] = &[
     "subscription",
     "membership",
     "renewal",
@@ -89,7 +76,7 @@ const GENERIC: &[&str] = &[
     "for",
 ];
 
-fn rows(value: &Value) -> &[Value] {
+pub(in crate::commands) fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
 
@@ -142,12 +129,9 @@ impl Ledger {
             number(&p["amount"]).is_positive()
                 && (self.kind(&p["account"]) == "investment"
                     || account == "Expenses"
-                    || account.strip_prefix("Expenses:").is_some_and(|tail| {
-                        !self
-                            .words(tail)
-                            .iter()
-                            .any(|word| ANCILLARY.contains(&word.as_str()))
-                    }))
+                    || account
+                        .strip_prefix("Expenses:")
+                        .is_some_and(|tail| !ancillary(tail)))
         })
     }
 

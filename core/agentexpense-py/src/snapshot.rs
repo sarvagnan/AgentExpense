@@ -1,15 +1,16 @@
 use std::path::PathBuf;
 
+use agentexpense_core::documents::Posting;
 use agentexpense_core::ledger::{ACCOUNTS, STATEMENTS};
-use agentexpense_core::money::{self, BalanceLine, CostPer, Decimal};
+use agentexpense_core::money;
 use agentexpense_core::projections;
 use pyo3::exceptions::{PyFileNotFoundError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{encode_python, response, to_python, value_error};
+use crate::format3::decode_postings;
+use crate::{response, to_python, value_error};
 
 pyo3::create_exception!(agentexpense_core, SnapshotChanged, PyValueError);
 
@@ -151,7 +152,12 @@ impl Snapshot {
         data: Option<&str>,
         next: Option<&str>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        review_reply(py, id_json, data, next)
+        let page = match data {
+            Some(data) => json!({"status": "available", "data": data, "next": next}),
+            None => json!({"status": "invalid_cursor"}),
+        };
+        let text = String::from_utf8(response::tool_json(&page, false)?).map_err(value_error)?;
+        response::mcp(py, id_json, &text)
     }
 }
 
@@ -164,94 +170,9 @@ impl Snapshot {
 }
 
 #[pyfunction]
-#[pyo3(signature = (id_json, data, next))]
-pub(crate) fn review_reply<'py>(
-    py: Python<'py>,
-    id_json: &str,
-    data: Option<&str>,
-    next: Option<&str>,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let page = match data {
-        Some(data) => json!({"status": "available", "data": data, "next": next}),
-        None => json!({"status": "invalid_cursor"}),
-    };
-    let text = String::from_utf8(response::tool_json(&page, false)?).map_err(value_error)?;
-    response::mcp(py, id_json, &text)
-}
-
-#[derive(Deserialize)]
-struct AmountInput {
-    amount: String,
-    commodity: String,
-}
-
-#[derive(Deserialize)]
-struct CostInput {
-    #[serde(flatten)]
-    amount: AmountInput,
-    per: String,
-}
-
-#[derive(Deserialize)]
-struct PostingInput {
-    #[serde(flatten)]
-    amount: AmountInput,
-    cost: Option<CostInput>,
-}
-
-struct BalanceInput {
-    commodity: String,
-    amount: Decimal,
-    cost: Option<(Decimal, String, CostPer)>,
-}
-
-impl BalanceInput {
-    fn read(value: &Bound<'_, PyAny>) -> PyResult<Vec<Self>> {
-        let parse = |amount: &str| {
-            Decimal::parse(amount)
-                .ok_or_else(|| PyValueError::new_err("Expected stored decimal text"))
-        };
-        let inputs: Vec<PostingInput> =
-            serde_json::from_str(&encode_python(value)?).map_err(value_error)?;
-        inputs
-            .into_iter()
-            .map(|input| {
-                let cost = input
-                    .cost
-                    .map(|cost| {
-                        let per = if cost.per == "total" {
-                            CostPer::Total
-                        } else {
-                            CostPer::Unit
-                        };
-                        Ok::<_, PyErr>((parse(&cost.amount.amount)?, cost.amount.commodity, per))
-                    })
-                    .transpose()?;
-                Ok(Self {
-                    commodity: input.amount.commodity,
-                    amount: parse(&input.amount.amount)?,
-                    cost,
-                })
-            })
-            .collect()
-    }
-
-    fn line(&self) -> BalanceLine<'_> {
-        BalanceLine {
-            amount: &self.amount,
-            commodity: &self.commodity,
-            cost: self
-                .cost
-                .as_ref()
-                .map(|(price, commodity, per)| (price, commodity.as_str(), *per)),
-        }
-    }
-}
-
-#[pyfunction]
 pub fn balance<'py>(postings: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let inputs = BalanceInput::read(postings)?;
-    let totals = money::balance(inputs.iter().map(BalanceInput::line));
+    let inputs = decode_postings(postings)?;
+    let totals = money::balance(inputs.iter().map(Posting::balance_line));
     let result = pyo3::types::PyDict::new(postings.py());
     for (commodity, amount) in totals {
         result.set_item(commodity, amount.to_string())?;
@@ -261,6 +182,6 @@ pub fn balance<'py>(postings: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
 
 #[pyfunction]
 pub fn unbalanced(postings: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
-    let inputs = BalanceInput::read(postings)?;
-    Ok(money::unbalanced(inputs.iter().map(BalanceInput::line)))
+    let inputs = decode_postings(postings)?;
+    Ok(money::unbalanced(inputs.iter().map(Posting::balance_line)))
 }

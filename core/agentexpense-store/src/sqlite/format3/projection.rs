@@ -1,7 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +11,7 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::super::{BUILTIN, FUEL_LOG, PRICE_BOOK};
-use super::{Compatibility, Result, evidence};
+use super::{Compatibility, Result, export};
 
 pub(super) fn documents(db: &Connection) -> Result<Map<String, Value>> {
     selected(db, None)
@@ -146,29 +143,19 @@ fn collect_other_files(
     Ok(result)
 }
 
-/// The Node builders read format 2 documents. Write only those inputs into the
-/// private candidate folder, which is discarded if the build cannot publish.
+/// Write the dashboard build's inputs into a folder discarded if the build cannot publish.
 pub(super) fn dashboard_files(
     db: &Connection,
     output: &Path,
     host: &impl Compatibility,
 ) -> Result<()> {
-    let write = |path: &str, bytes: &[u8]| -> Result<()> {
-        let target = evidence::checked_path(output, path)?;
-        fs::create_dir_all(target.parent().expect("dashboard input has a parent"))?;
-        OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(target)?
-            .write_all(bytes)?;
-        Ok(())
-    };
-    visit_documents(db, None, |path, json| write(path, json.as_bytes()))?;
+    visit_documents(db, None, |path, json| {
+        export::write(output, path, json.as_bytes())
+    })?;
     host.fault("dashboard_documents")?;
     for (path, bytes) in collect_other_files(db, true, true)? {
         if path == BUILTIN || !path.starts_with('@') {
-            write(&path, &bytes)?;
+            export::write(output, &path, &bytes)?;
         }
     }
     Ok(())

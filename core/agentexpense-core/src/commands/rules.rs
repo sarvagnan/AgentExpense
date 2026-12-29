@@ -4,20 +4,14 @@ pub mod payments;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
 use payments::Ledger;
 
 type Object = Map<String, Value>;
-const FORECAST: &str = "data/forecast.json";
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Command {
-    Operate(Operation),
-}
+use crate::ledger::FORECAST;
 
 #[derive(Debug, Deserialize)]
 pub struct Operation {
@@ -29,7 +23,7 @@ pub struct Operation {
     stale: bool,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum Action {
     Made,
@@ -90,7 +84,7 @@ struct Copy {
     target: String,
 }
 
-fn string(value: &Value) -> &str {
+pub(super) fn string(value: &Value) -> &str {
     value.as_str().unwrap_or("")
 }
 
@@ -104,7 +98,7 @@ fn new_rule() -> Value {
     })
 }
 
-fn truth(value: &Value) -> bool {
+pub(super) fn truth(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::Bool(value) => *value,
@@ -219,11 +213,10 @@ pub fn amount_doubt(check: &Value) -> String {
 }
 
 pub(super) fn plan(
-    command: Command,
+    op: Operation,
     mut snapshot: Snapshot,
     context: Context,
 ) -> Result<Plan, Refusal> {
-    let Command::Operate(op) = command;
     if op.stale {
         return Err(Refusal::new("stale_rule", "The rule changed; reload it"));
     }
@@ -235,7 +228,7 @@ pub(super) fn plan(
         .and_then(|id| rules.iter().position(|r| r["id"] == *id));
     let mut bill = Value::Null;
     let mut check = Value::Null;
-    let action = match op.action {
+    match op.action {
         Action::Made => {
             let proposed = state
                 .form
@@ -269,7 +262,6 @@ pub(super) fn plan(
             complete_postings(&mut rule["postings"]);
             state.ledger.estimate(&mut rule, &state.ledger.actual)?;
             rules.push(rule);
-            "made"
         }
         Action::CatchUp => {
             if op.rule_id.as_ref().is_some_and(|id| !id.is_empty()) && index.is_none() {
@@ -280,11 +272,9 @@ pub(super) fn plan(
                 op.rule_id.as_deref().filter(|id| !id.is_empty()),
                 op.selected_ids.as_ref(),
             )?;
-            "catch-up"
         }
         Action::Backfill => {
             rules = state.backfilled.ok_or_else(missing_facts)?;
-            "backfill"
         }
         _ => {
             if op.action == Action::Removed
@@ -307,7 +297,6 @@ pub(super) fn plan(
                         if bill.is_null() {
                             return Err(Refusal::new("missing_bill", "There is no saved bill"));
                         }
-                        "bill-removed"
                     } else {
                         if !rule["bill"].is_null() {
                             return Err(Refusal::new(
@@ -328,38 +317,29 @@ pub(super) fn plan(
                             });
                         }
                         rule["bill"] = bill.clone();
-                        "bill-saved"
                     }
                 }
                 Action::Edited => {
                     edit(rule, &state.form)?;
                     state.ledger.estimate(rule, &state.ledger.actual)?;
-                    "edited"
                 }
                 Action::Removed => {
                     rule["lifecycle"] = json!("removed");
                     rule["removal"] =
                         json!({"date": op.day, "entry-ids": state.ledger.covered(rule)});
-                    "removed"
                 }
-                Action::Kept => "kept",
+                Action::Kept => {}
                 ref transition => {
                     rule["lifecycle"] = json!(transition.transition(string(&rule["lifecycle"]))?);
-                    match transition {
-                        Action::Paused => "paused",
-                        Action::Resumed => "resumed",
-                        Action::Ended => "ended",
-                        Action::Restored => "restored",
-                        _ => unreachable!(),
-                    }
                 }
             }
         }
-    };
+    }
+    let action = json!(op.action);
+    let action = string(&action);
     let changes = changes(&state.ledger.rules, &rules);
     let mut result = json!({"changed": changes.len(), "changes": changes});
     let mut plan = Plan::new(snapshot.versions, &context, Value::Null);
-    plan.receipt.request_hash = Some(op.request_hash.clone());
     if changes.is_empty() {
         if matches!(op.action, Action::Backfill | Action::CatchUp) {
             plan.receipt.result = result;

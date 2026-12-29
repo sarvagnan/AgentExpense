@@ -6,15 +6,19 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use super::rules::payments::{self, Addition, Ledger};
+use super::add_edit::expense_path as expense_year_path;
+use super::rules::{
+    payments::{self, Addition, Ledger, rows},
+    string,
+};
+use super::setup::expense_path;
 use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
 use crate::Decode;
 use crate::documents::Statement;
 use crate::money::{DEFAULT_PRECISION, Decimal};
 
-const ACCOUNTS: &str = "data/accounts.json";
-const RULES: &str = "data/forecast.json";
-const STATEMENTS: &str = "data/card-statements.json";
+use crate::ledger::{ACCOUNTS, FORECAST, STATEMENTS};
+
 const OPENING: &str = "Equity:Opening Balances";
 const UNCATEGORIZED: &str = "Expenses:Uncategorized";
 
@@ -105,14 +109,6 @@ struct Conversion {
     error: Option<String>,
 }
 
-fn string(value: &Value) -> &str {
-    value.as_str().unwrap_or_default()
-}
-
-fn rows(value: &Value) -> &[Value] {
-    value.as_array().map_or(&[], Vec::as_slice)
-}
-
 fn array(value: &mut Value) -> Result<&mut Vec<Value>, Refusal> {
     value.as_array_mut().ok_or_else(missing_facts)
 }
@@ -129,9 +125,8 @@ fn money(value: &Decimal) -> String {
     fixed
 }
 
-fn cents(value: &Decimal) -> Result<String, Refusal> {
-    // Applying a card registers two-place amounts. The built-in reader already
-    // supplies two places, while custom readers may supply more.
+pub(super) fn cents(value: &Decimal) -> Result<String, Refusal> {
+    // Round to two decimal places, with ties going to the even cent.
     let text = value.fixed();
     let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
     let mut places = fraction.bytes().chain(std::iter::repeat(b'0'));
@@ -152,17 +147,6 @@ fn cents(value: &Decimal) -> Result<String, Refusal> {
     } else {
         Ok(truncated)
     }
-}
-
-fn year(day: &str) -> Result<String, Refusal> {
-    Ok(format!(
-        "data/expenses/{}.json",
-        day.get(..4).ok_or_else(missing_facts)?
-    ))
-}
-
-fn expense(path: &str) -> bool {
-    path.starts_with("data/expenses/")
 }
 
 fn posting(account: &str, amount: &str, currency: &str) -> Value {
@@ -691,7 +675,11 @@ fn statement_payments(
     Ok((bills, changes))
 }
 
-fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
+pub(super) fn plan(
+    Command::Apply: Command,
+    mut snapshot: Snapshot,
+    context: Context,
+) -> Result<Plan, Refusal> {
     let state = snapshot.statements.take().ok_or_else(missing_facts)?;
     let bank = state.bank();
     if state
@@ -713,7 +701,7 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
     let mut documents = snapshot.documents;
     let mut actual: Vec<_> = documents
         .iter()
-        .filter(|(path, _)| expense(path))
+        .filter(|(path, _)| expense_path(path))
         .flat_map(|(_, entries)| rows(entries).iter().cloned())
         .collect();
     actual.sort_by_key(|row| string(&row["date"]).to_owned());
@@ -869,16 +857,16 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
         array(&mut statements)?.sort_by(|a, b| string(&a["end"]).cmp(string(&b["end"])));
     }
     actual.sort_by_key(|row| string(&row["date"]).to_owned());
-    let rules = documents.get_mut(RULES).ok_or_else(missing_facts)?;
+    let rules = documents.get_mut(FORECAST).ok_or_else(missing_facts)?;
     let (mut audit, changes) =
         statement_payments(&state, &context, &declarations, &mut actual, rules, &added)?;
     for (path, content) in &mut documents {
-        if expense(path) {
+        if expense_path(path) {
             *content = json!([]);
         }
     }
     for entry in actual {
-        let path = year(string(&entry["date"]))?;
+        let path = expense_year_path(string(&entry["date"]))?;
         array(documents.entry(path).or_insert_with(|| json!([])))?.push(entry);
     }
     documents.insert(ACCOUNTS.to_owned(), declarations);
@@ -962,16 +950,6 @@ fn apply(mut snapshot: Snapshot, context: Context) -> Result<Plan, Refusal> {
         target: state.source,
     });
     Ok(plan)
-}
-
-pub(super) fn plan(
-    command: Command,
-    snapshot: Snapshot,
-    context: Context,
-) -> Result<Plan, Refusal> {
-    match command {
-        Command::Apply => apply(snapshot, context),
-    }
 }
 
 #[cfg(test)]

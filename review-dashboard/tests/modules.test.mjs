@@ -50,7 +50,7 @@ test("ledgers with every module off never read module inputs and lose stale fuel
       investments: false,
       history: { oldLedger: null },
     });
-    assert.ok(!patterns.patterns.fuel);
+    assert.deepEqual(patterns.patterns, {});
     manifest.modules.investments = { prices: null };
     await writeFile(join(root, "ledger.json"), JSON.stringify(manifest));
     await assert.rejects(buildData(root), /price/i);
@@ -175,7 +175,7 @@ test("Review and investment sections render only when enabled; unpriced units re
     data.meta.ledger.modules = modules;
     data.meta.ledger.extensions = fuel ? { fuel: { ask: true } } : {};
     if (modules.investments === false) data.prices = [];
-    dataModule.setData({ dashboard: data, review: asha.review, fuel: asha.fuel });
+    dataModule.setData({ dashboard: data, fuel: asha.fuel });
     return renderToStaticMarkup(
       createElement(
         view,
@@ -230,23 +230,23 @@ test("Review and investment sections render only when enabled; unpriced units re
   data.meta.ledger.modules = { investments: { prices: null } };
   data.meta.ledger.extensions = {};
   data.prices = [];
-  dataModule.setData({ dashboard: data, review: asha.review, fuel: { meta: {}, entries: [] } });
+  dataModule.setData({ dashboard: data, fuel: { meta: {}, entries: [] } });
   const html = renderToStaticMarkup(createElement(Accounts));
   assert.match(html, /Showing recorded cost. No recorded prices available./);
   assert.match(html, /summary-total fund-headline">₹500.00/);
   assert.doesNotMatch(html, /Unrealised gain|Market value over time/);
   data.prices = structuredClone(asha.dashboard.prices);
-  dataModule.setData({ dashboard: data, review: asha.review, fuel: { meta: {}, entries: [] } });
+  dataModule.setData({ dashboard: data, fuel: { meta: {}, entries: [] } });
   const manualHtml = renderToStaticMarkup(createElement(Accounts));
   assert.match(manualHtml, /Unrealised gain|Market value over time/);
   assert.doesNotMatch(manualHtml, /No recorded prices available/);
   data.meta.ledger.modules.investments.prices = "mutual-fund-nav";
-  dataModule.setData({ dashboard: data, review: asha.review, fuel: { meta: {}, entries: [] } });
+  dataModule.setData({ dashboard: data, fuel: { meta: {}, entries: [] } });
   assert.equal(renderToStaticMarkup(createElement(Accounts)), manualHtml);
   const cash = Object.entries(data.meta.accounts).find(([, meta]) => meta.kind === "cash");
   data.meta.accounts = { [fund[0]]: fund[1], [cash[0]]: cash[1] };
   data.meta.ledger.modules.investments = false;
-  dataModule.setData({ dashboard: data, review: asha.review, fuel: { meta: {}, entries: [] } });
+  dataModule.setData({ dashboard: data, fuel: { meta: {}, entries: [] } });
   const offHtml = renderToStaticMarkup(createElement(Accounts));
   assert.match(offHtml, /<h2 tabindex="-1">Cash<\/h2>/);
   assert.doesNotMatch(offHtml, /Account not found|Demo Index/);
@@ -356,7 +356,7 @@ test("runtime loader fetches only dashboard eagerly and lazy-loads fuel per gene
 
       // Direct setData with populated fuel serves SSR/unit tests without fetching.
       requested.length = 0;
-      dataModule.setData({ dashboard: data, review: asha.review, fuel: asha.fuel });
+      dataModule.setData({ dashboard: data, fuel: asha.fuel });
       assert.equal(dataModule.isFuelLogLoaded(), true);
       assert.equal((await dataModule.loadFuelLog()).entries.length, asha.fuel.entries.length);
       assert.equal(requested.length, 0);

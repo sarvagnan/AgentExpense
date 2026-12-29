@@ -343,7 +343,7 @@ def review(
     message,
     *,
     operation,
-    marker=None,
+    marker,
     rule_sources=None,
     carry=(),
 ):
@@ -352,7 +352,7 @@ def review(
     `operation` is the batch's intake key; `marker` and `carry` are the weekly review's."""
     from review_write import audit_key, save_format3
 
-    if not verdicts and not (marker and carry):
+    if not verdicts and not carry:
         raise ValueError("No verdicts given")
     if not reviewer.strip():
         raise ValueError("The reviewer must be named")
@@ -373,24 +373,23 @@ def review(
             for item, key in zip(verdicts, keys)
         ],
     )
-    if marker:
-        command["batch"] = dict(
-            **{
-                k: v
-                for k, v in marker.items()
-                if k not in ("version", "id", "kind", "time", "status")
-            },
-            carry=[
-                dict(
-                    key=audit_key(row),
-                    review_issue_id=row["review_issue_id"],
-                    decide=row["decide"],
-                    prior_turns=row["prior_turns"],
-                )
-                for row in carry
-            ],
-            rule_sources=rule_sources or {},
-        )
+    command["batch"] = dict(
+        **{
+            k: v
+            for k, v in marker.items()
+            if k not in ("version", "id", "kind", "time", "status")
+        },
+        carry=[
+            dict(
+                key=audit_key(row),
+                review_issue_id=row["review_issue_id"],
+                decide=row["decide"],
+                prior_turns=row["prior_turns"],
+            )
+            for row in carry
+        ],
+        rule_sources=rule_sources or {},
+    )
 
     def state():
         candidates = {
@@ -422,7 +421,7 @@ def review(
         command,
         key=operation,
         operation=operation,
-        row=audit_key(marker) if marker else keys[0],
+        row=audit_key(marker),
         state=state,
         checks=(unseen,),
     )

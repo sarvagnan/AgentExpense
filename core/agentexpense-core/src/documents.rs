@@ -417,14 +417,6 @@ impl Account {
             _ => None,
         }
     }
-
-    pub fn aliases(&self) -> &[Alias] {
-        match self {
-            Self::Balance(meta) => &meta.aliases.0,
-            Self::Points(meta) => &meta.aliases.0,
-            _ => &[],
-        }
-    }
 }
 
 record!(Accounts {

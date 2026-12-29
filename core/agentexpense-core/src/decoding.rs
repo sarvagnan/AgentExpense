@@ -282,12 +282,7 @@ pub fn parse_json(source: &str, reject_duplicates: bool) -> Result<Value, FieldE
                                 ))
                                 .at(key));
                             }
-                            Entry::Occupied(mut member) => {
-                                member.insert(item);
-                            }
-                            Entry::Vacant(member) => {
-                                member.insert(item);
-                            }
+                            member => *member.or_insert(Value::Null) = item,
                         }
                         if input.take(b'}') {
                             break;

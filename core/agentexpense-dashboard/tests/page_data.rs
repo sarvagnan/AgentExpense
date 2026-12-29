@@ -18,7 +18,7 @@ fn page_data_matches_the_expected_files() {
     let application = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let fixture = application.join("fixtures/page-data");
     let output = output();
-    let built = agentexpense_dashboard::build(
+    agentexpense_dashboard::build(
         &fixture.join("ledger"),
         &output,
         &application,
@@ -44,12 +44,7 @@ fn page_data_matches_the_expected_files() {
             .position(|(a, b)| a != b);
         assert!(actual == expected, "{name} differs from line {line:?}");
     };
-    for name in [
-        "dashboard",
-        "pending-transactions",
-        "add-patterns",
-        "fuel-log",
-    ] {
+    for name in ["dashboard", "add-patterns", "fuel-log"] {
         let file = format!("{name}.json");
         let actual = fs::read_to_string(output.join("app/data").join(&file)).unwrap();
         same(name, &actual, &expected(&file));
@@ -58,6 +53,5 @@ fn page_data_matches_the_expected_files() {
         let file = format!("public/{name}.json");
         same(&file, &published(name), &expected(&file));
     }
-    assert_eq!(built.pending, 3);
     fs::remove_dir_all(output).unwrap();
 }

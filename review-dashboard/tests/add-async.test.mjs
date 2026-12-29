@@ -319,12 +319,11 @@ test("History suggestions arriving after navigation cannot replace the current A
     f.type("New meal");
     f.active(false);
     f.active(true);
-    requests[1].resolve({ patterns: { new: { count: 2 } } });
+    requests[1].resolve({ people: ["New Contact"] });
     await h.settle();
-    requests[0].resolve({ patterns: { old: { count: 1 } } });
+    requests[0].resolve({ people: ["Old Contact"] });
     await h.settle();
-    assert.equal(h.current.patterns.patterns.new.count, 2);
-    assert.equal(h.current.patterns.patterns.old, undefined);
+    assert.deepEqual(h.current.patterns.people, ["New Contact"]);
     assert.equal(h.current.form.text, "New meal");
   } finally {
     h.close();

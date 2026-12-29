@@ -1493,6 +1493,7 @@ class RuleTests(Fixture):
             self.assertEqual(result["action"], action)
             self.assertTrue(operate(self.settings, op_id, body)["replayed"])
             self.assertEqual(records(self.view)[-1]["rule_action"], action)
+            self.assertEqual(self.last_change().splitlines()[0], f"Rules: {action}")
             with self.assertRaisesRegex(ValueError, "different payload"):
                 operate(self.settings, op_id, {**body, "entry_id": "1" * 16})
         with self.assertRaisesRegex(ValueError, "changed"):

@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Context, EvidenceOperation, Plan, Receipt, Refusal, Snapshot, missing_facts, settings_plan,
+    Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts, or_none, settings_plan,
 };
 
-const RULES: &str = "data/forecast.json";
-const TRASH: &str = "data/trash.json";
+use super::add_edit::expense_path;
+use super::rules::truth;
+use crate::ledger::{FORECAST, TRASH};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
@@ -127,7 +128,6 @@ pub struct DeleteFacts {
     paired_rule: Option<Value>,
     paid_bill: Option<Value>,
     /// Where the rule returns when the owner chose this payment's due date.
-    #[serde(default)]
     due: Option<String>,
     estimate: Option<Estimate>,
     receipt_readings: Vec<Reading>,
@@ -354,13 +354,8 @@ fn plan_settings(
         ("client_time".into(), json!(context.client_time)),
         ("client_zone".into(), json!(context.client_zone)),
     ]);
-    let receipt = Receipt {
-        operation_id: context.operation_id.clone(),
-        request_hash: Some(request_hash),
-        result,
-    };
     Ok(settings_plan(
-        snapshot, manifest, audit, message, receipt, context,
+        snapshot, manifest, audit, message, result, context,
     ))
 }
 
@@ -488,12 +483,7 @@ fn plan_write(command: Command, mut snapshot: Snapshot, context: Context) -> Res
     plan.message = Some(message.join("\n"));
     plan.evidence = outcome.evidence;
     plan.runtime = outcome.runtime;
-    plan.receipt.request_hash = Some(request.request_hash);
     Ok(plan)
-}
-
-fn or_none(value: &str) -> &str {
-    if value.is_empty() { "none" } else { value }
 }
 
 fn text(value: &Value) -> Result<&str, Refusal> {
@@ -515,11 +505,6 @@ fn expense_year(path: &str) -> bool {
     path.starts_with("data/expenses/") && path.ends_with(".json")
 }
 
-fn year_path(entry: &Value) -> Result<String, Refusal> {
-    let year = text(&entry["date"])?.get(..4).ok_or_else(missing_facts)?;
-    Ok(format!("data/expenses/{year}.json"))
-}
-
 fn entries(documents: &Documents) -> impl Iterator<Item = &Value> {
     documents
         .iter()
@@ -537,7 +522,7 @@ fn entries_mut(documents: &mut Documents) -> impl Iterator<Item = &mut Value> {
 }
 
 fn rules(documents: &Documents) -> Result<&[Value], Refusal> {
-    list(documents.get(RULES).ok_or_else(missing_facts)?)
+    list(documents.get(FORECAST).ok_or_else(missing_facts)?)
 }
 
 fn rule_mut<'a>(
@@ -545,7 +530,7 @@ fn rule_mut<'a>(
     link: &Value,
 ) -> Result<Option<&'a mut Value>, Refusal> {
     Ok(
-        list_mut(documents.get_mut(RULES).ok_or_else(missing_facts)?)?
+        list_mut(documents.get_mut(FORECAST).ok_or_else(missing_facts)?)?
             .iter_mut()
             .find(|rule| !link.is_null() && rule["id"] == link["id"]),
     )
@@ -613,7 +598,7 @@ fn delete(
 
     let rows = list_mut(
         documents
-            .get_mut(&year_path(&entry)?)
+            .get_mut(&expense_path(text(&entry["date"])?)?)
             .ok_or_else(missing_facts)?,
     )?;
     let index = rows
@@ -868,7 +853,7 @@ fn restore(
     }
     let rows = list_mut(
         documents
-            .entry(year_path(entry)?)
+            .entry(expense_path(text(&entry["date"])?)?)
             .or_insert_with(|| json!([])),
     )?;
     let date = &entry["date"];
@@ -1108,7 +1093,7 @@ fn remove(
         });
     }
     if !entry_ids.is_empty() {
-        for rule in list_mut(documents.get_mut(RULES).ok_or_else(missing_facts)?)? {
+        for rule in list_mut(documents.get_mut(FORECAST).ok_or_else(missing_facts)?)? {
             for field in ["origin", "removal"] {
                 if !rule[field].is_null() {
                     list_mut(&mut rule[field]["entry-ids"])?
@@ -1171,8 +1156,8 @@ fn queue(
     }
     let state = text(&record["state"])?;
     if matches!(state, "applied" | "already_filed")
-        || state == "added" && !truthy(&record["statement_file"])
-        || truthy(&record["intake_complete"])
+        || state == "added" && !truth(&record["statement_file"])
+        || truth(&record["intake_complete"])
     {
         return Err(Refusal::new(
             "completed_queue_item",
@@ -1182,19 +1167,19 @@ fn queue(
     let restore = discard_until.is_none();
     let is_queue = kind == ItemKind::Queue;
     match kind {
-        ItemKind::Statement if truthy(&record["apply_started"]) || state == "applying" => {
+        ItemKind::Statement if truth(&record["apply_started"]) || state == "applying" => {
             return Err(Refusal::new(
                 "apply_started",
                 "The checked apply has started; wait for it to finish",
             ));
         }
-        ItemKind::Queue if !restore && truthy(&record["correction_save"]) => {
+        ItemKind::Queue if !restore && truth(&record["correction_save"]) => {
             return Err(Refusal::new(
                 "save_started",
                 "Save is in progress; check its result before discarding this item",
             ));
         }
-        ItemKind::Queue if state == "working" || truthy(&record["claim"]) => {
+        ItemKind::Queue if state == "working" || truth(&record["claim"]) => {
             return Err(Refusal::new(
                 "active_queue_item",
                 "Release the form or wait for the reading to finish",
@@ -1203,16 +1188,16 @@ fn queue(
         ItemKind::Entry => return Err(missing_facts()),
         _ => {}
     }
-    if restore != truthy(&record["trashed_at"]) {
+    if restore != truth(&record["trashed_at"]) {
         return Err(Refusal::new(
             "queue_location_changed",
             "The item is not in the expected location",
         ));
     }
 
-    let correction = is_queue && truthy(&record["correction"]);
+    let correction = is_queue && truth(&record["correction"]);
     // A correction asked for in words keeps its messages and the agent's last answer.
-    let words = is_queue && truthy(&record["words"]);
+    let words = is_queue && truth(&record["words"]);
     let answered = matches!(
         record["words"]["state"].as_str(),
         Some("changes" | "question" | "cannot")
@@ -1352,15 +1337,4 @@ fn queue(
         },
     });
     Ok(outcome)
-}
-
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(value) => value.as_f64() != Some(0.0),
-        Value::String(value) => !value.is_empty(),
-        Value::Array(value) => !value.is_empty(),
-        Value::Object(value) => !value.is_empty(),
-    }
 }

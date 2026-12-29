@@ -5,10 +5,9 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts};
+use super::{Context, EvidenceOperation, Plan, Refusal, Snapshot, missing_facts, or_none};
 
-const ACCOUNTS: &str = "data/accounts.json";
-const FORECAST: &str = "data/forecast.json";
+use crate::ledger::{ACCOUNTS, FORECAST};
 
 type Object = Map<String, Value>;
 
@@ -237,14 +236,14 @@ fn add_plan(add: Add, mut snapshot: Snapshot, context: Context) -> Result<Plan, 
         format!(
             "Agent doubts: {}",
             or_none(
-                state
+                &state
                     .doubts
                     .join("; ")
                     .replace('\n', "\\n")
                     .replace('\r', "\\r")
             )
         ),
-        format!("New accounts: {}", or_none(add.new_accounts.join(", "))),
+        format!("New accounts: {}", or_none(&add.new_accounts.join(", "))),
         format!("Draft: {}", context.operation_id),
         if let Some(usual) = audit.get("usual_payment").and_then(Value::as_object) {
             format!(
@@ -389,7 +388,7 @@ fn edit_plan(
         format!("Changed: {}", changes.join("; ")),
         format!("Reason: {}", json!(edit.reason)),
         format!("Rule: {rule_text}"),
-        format!("Evidence: {}", or_none(evidence.join(", "))),
+        format!("Evidence: {}", or_none(&evidence.join(", "))),
         format!("Draft: {}", context.operation_id),
         edit.trailer
             .filter(|trailer| !trailer.is_empty())
@@ -418,7 +417,7 @@ fn edit_plan(
     Ok(plan)
 }
 
-fn expense_path(date: &str) -> Result<String, Refusal> {
+pub(super) fn expense_path(date: &str) -> Result<String, Refusal> {
     let year = date.get(..4).ok_or_else(missing_facts)?;
     Ok(format!("data/expenses/{year}.json"))
 }
@@ -498,12 +497,4 @@ fn list<'a>(object: &'a Object, key: &str) -> Result<&'a [Value], Refusal> {
 
 fn json_text(value: Option<&Value>) -> Result<String, Refusal> {
     serde_json::to_string(value.unwrap_or(&Value::Null)).map_err(|_| missing_facts())
-}
-
-fn or_none(value: String) -> String {
-    if value.is_empty() {
-        "none".into()
-    } else {
-        value
-    }
 }

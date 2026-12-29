@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::accounts::{Book, has_segment};
 use crate::audit::Decisions;
-use crate::js::{Locale, sorted};
+use crate::js::sorted;
 use crate::json::{Json, Writer, key_order, number};
 use crate::rules::{Recurring, Varying, main_postings, payer};
 use crate::store::Store;
@@ -60,7 +60,6 @@ const PATTERNS: [(&str, &str, &[&str]); 5] = [
 
 pub struct Patterns<'a> {
     store: &'a Store<'a>,
-    patterns: IndexMap<&'static str, Pattern<'a>>,
     merchants: Vec<(String, Merchant<'a>)>,
     rules: Vec<RuleRow<'a>>,
 }
@@ -93,79 +92,22 @@ fn pattern_of(postings: &[Posting<'_>], book: &Book<'_>) -> Option<&'static str>
         .map(|(name, ..)| *name)
 }
 
-struct Pattern<'a> {
-    count: usize,
-    last: Vec<Recent<'a>>,
-    pays: Counter<'a>,
-    expenses: Counter<'a>,
-    names: Counter<'a>,
-}
-
-struct Recent<'a> {
-    transaction: &'a Transaction<'a>,
-    paid: Option<(&'a str, f64)>,
-    litres: Option<&'a str>,
-}
-
-/// How often each name occurs, in order of first use.
-#[derive(Default)]
-struct Counter<'a>(IndexMap<&'a str, usize>);
-
-impl<'a> Counter<'a> {
-    fn add(&mut self, name: &'a str) {
-        *self.0.entry(name).or_default() += 1;
-    }
-
-    fn ranked(&self, locale: &Locale) -> Vec<(&'a str, usize)> {
-        let mut names: Vec<_> = self.0.iter().map(|(name, count)| (*name, *count)).collect();
-        names.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| locale.compare(a.0, b.0)));
-        names
-    }
-}
-
 impl<'a> Patterns<'a> {
     pub fn new(store: &'a Store<'a>) -> Self {
-        let kinds: Vec<_> = store
-            .transactions
-            .iter()
-            .map(|transaction| pattern_of(&transaction.postings, &store.book))
-            .collect();
-        let mut patterns: IndexMap<_, Pattern<'_>> = IndexMap::new();
-        for (transaction, kind) in store.transactions.iter().zip(&kinds) {
-            if let Some(kind) = kind.filter(|kind| *kind != "fuel" || store.source.has_fuel()) {
-                patterns
-                    .entry(kind)
-                    .or_insert_with(|| Pattern {
-                        count: 0,
-                        last: Vec::new(),
-                        pays: Counter::default(),
-                        expenses: Counter::default(),
-                        names: Counter::default(),
-                    })
-                    .add(transaction, store);
-            }
-        }
         Self {
             store,
-            patterns,
-            merchants: merchants(store, &kinds),
+            merchants: merchants(store),
             rules: rules(store),
         }
     }
+}
 
-    /// The full document, or the browser's with each rule's latest payments only.
-    pub fn write(&self, writer: &mut Writer, slim: bool) {
+impl Json for Patterns<'_> {
+    fn write(&self, writer: &mut Writer) {
         let book = &self.store.book;
         writer.object(|writer| {
-            writer.key("patterns");
-            writer.object(|writer| {
-                for (name, pattern) in &self.patterns {
-                    writer.key(name);
-                    pattern.write(writer, self.store);
-                }
-            });
+            writer.field("patterns", serde_json::json!({}));
             writer.field("people", book.people());
-            writer.field("accounts", book.names());
             writer.field("payments", book.payments());
             writer.key("merchants");
             writer.object(|writer| {
@@ -178,22 +120,10 @@ impl<'a> Patterns<'a> {
             writer.array(|writer| {
                 for rule in &self.rules {
                     writer.element();
-                    rule.write(writer, slim);
+                    rule.write(writer);
                 }
             });
         });
-    }
-}
-
-/// `add-patterns.json` in full or for the browser.
-pub struct Form<'p, 'a> {
-    pub patterns: &'p Patterns<'a>,
-    pub slim: bool,
-}
-
-impl Json for Form<'_, '_> {
-    fn write(&self, writer: &mut Writer) {
-        self.patterns.write(writer, self.slim);
     }
 }
 
@@ -202,77 +132,6 @@ fn spent_on<'a>(postings: &'a [Posting<'a>]) -> Option<&'a str> {
         .iter()
         .find(|posting| !posting.points && posting.expense() && posting.amount > 0.0)
         .map(|posting| &*posting.account)
-}
-
-impl<'a> Pattern<'a> {
-    fn add(&mut self, transaction: &'a Transaction<'a>, store: &'a Store<'a>) {
-        let book = &store.book;
-        let payments = || {
-            transaction
-                .postings
-                .iter()
-                .filter(|posting| book.pays(&posting.account))
-        };
-        let own = |posting: &&Posting<'_>| book.kind(&posting.account) != Some("person");
-        let pay = payments()
-            .find(|posting| own(posting) && posting.amount < 0.0)
-            .or_else(|| payments().find(own))
-            .or_else(|| payments().next());
-        self.count += 1;
-        if let Some(pay) = pay {
-            self.pays.add(&pay.account);
-        }
-        if let Some(account) = spent_on(&transaction.postings) {
-            self.expenses.add(account);
-        }
-        self.names.add(&transaction.description);
-        self.last.push(Recent {
-            transaction,
-            paid: pay.map(|pay| {
-                let currency = book.currency(&pay.account).unwrap_or(pay.currency);
-                (currency, pay.amount.abs())
-            }),
-            litres: transaction.extensions["fuel"]["litres"].as_str(),
-        });
-    }
-
-    fn write(&self, writer: &mut Writer, store: &Store<'_>) {
-        let locale = store.locale();
-        let top = |counter: &Counter<'a>| counter.ranked(locale).first().copied();
-        let mut last: Vec<_> = self.last.iter().collect();
-        last.sort_by(|a, b| b.transaction.date.cmp(&a.transaction.date));
-        last.truncate(3);
-        let pay = top(&self.pays);
-        let expense = top(&self.expenses).map(|(account, _)| account);
-        writer.object(|writer| {
-            writer.field("count", self.count);
-            writer.field("last", last);
-            writer.field("usualPay", pay.map(|(account, _)| account));
-            writer.field("usualShare", pay.map_or(0, |(_, count)| count));
-            writer.field("usualExpense", expense);
-            writer.field(
-                "usualCategory",
-                expense.map(|account| store.book.category(account)),
-            );
-            let names = self.names.ranked(locale).into_iter().take(10);
-            writer.field("known", names.map(|(name, _)| name).collect::<Vec<_>>());
-        });
-    }
-}
-
-impl Json for Recent<'_> {
-    fn write(&self, writer: &mut Writer) {
-        writer.object(|writer| {
-            writer.field("date", &self.transaction.date);
-            writer.field("description", &self.transaction.description);
-            writer.field("currency", self.paid.map(|(currency, _)| currency));
-            let amount = self.paid.map(|(_, amount)| number(amount));
-            writer.field("amount", amount.unwrap_or_default());
-            if let Some(litres) = self.litres {
-                writer.field("litres", litres);
-            }
-        });
-    }
 }
 
 /// The latest payment to a name.
@@ -302,10 +161,7 @@ impl Merchant<'_> {
 }
 
 /// Entries name merchants before rules do, however new the rule, and the latest entry wins.
-fn merchants<'a>(
-    store: &'a Store<'a>,
-    kinds: &[Option<&'static str>],
-) -> Vec<(String, Merchant<'a>)> {
+fn merchants<'a>(store: &'a Store<'a>) -> Vec<(String, Merchant<'a>)> {
     let book = &store.book;
     let mut merchants = IndexMap::new();
     let mut add = |source, description: &'a str, date, postings: &'a [Posting<'a>], pattern| {
@@ -337,13 +193,13 @@ fn merchants<'a>(
             }
         }
     };
-    for (transaction, kind) in store.transactions.iter().zip(kinds).rev() {
+    for transaction in store.transactions.iter().rev() {
         add(
             "history",
             &transaction.description,
             &*transaction.date,
             &transaction.postings,
-            *kind,
+            pattern_of(&transaction.postings, book),
         );
     }
     for rule in store.rules.iter().filter(|rule| rule.active()) {
@@ -386,24 +242,17 @@ impl<'a> Paid<'a> {
     }
 }
 
-struct Link<'a>(&'a str, &'a str);
-
-impl Json for Link<'_> {
-    fn write(&self, writer: &mut Writer) {
-        writer.object(|writer| {
-            writer.field("id", self.0);
-            writer.field("occurrence", self.1);
-        });
-    }
-}
-
 impl Json for Paid<'_> {
     fn write(&self, writer: &mut Writer) {
         writer.object(|writer| {
             writer.field("id", &self.transaction.id);
             writer.field("date", &self.transaction.date);
             if let Some((id, occurrence)) = self.link {
-                writer.field("rule", Link(id, occurrence));
+                writer.key("rule");
+                writer.object(|writer| {
+                    writer.field("id", id);
+                    writer.field("occurrence", occurrence);
+                });
             }
         });
     }
@@ -514,7 +363,7 @@ impl<'a> Payments<'a> {
 }
 
 impl RuleRow<'_> {
-    fn write(&self, writer: &mut Writer, slim: bool) {
+    fn write(&self, writer: &mut Writer) {
         let rule = self.recurring.rule;
         let stored = serde_json::to_value(rule).expect("a rule is JSON");
         let mut last: Option<&Paid<'_>> = None;
@@ -528,14 +377,10 @@ impl RuleRow<'_> {
                 writer.field(key, value);
             }
             writer.field("next_due", &**rule.next_due());
-            writer.key("last_payment");
-            match last {
-                Some(paid) if !slim => paid.transaction.document(paid.link).write(writer),
-                last => last.write(writer),
-            }
+            writer.field("last_payment", last);
             writer.field("review", self.review);
             writer.field("review_state", self.state);
-            let trimmed = slim && self.paid.len() > 3;
+            let trimmed = self.paid.len() > 3;
             if trimmed {
                 let mut paid: Vec<_> = self.paid.iter().collect();
                 paid.sort_by(|a, b| a.transaction.date.cmp(&b.transaction.date));

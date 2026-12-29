@@ -12,7 +12,6 @@ import sys
 
 from settings import APPLICATION
 from store import entries, load
-from setup_writes import documents_at, plan_setup
 from currency_settings import update_settings
 from transactions import reject_invisible
 
@@ -74,18 +73,10 @@ def save_about(settings, name, currency):
         require_fresh(settings.ledger, documents)
         path = settings.ledger / "ledger.json"
         manifest = documents[path]
-        plan = plan_setup(
-            settings.ledger,
-            "about",
-            {path: manifest},
-            session=session,
-            name=name,
-            currency=currency,
-        )
-        changed = documents_at(settings.ledger, plan)
-        if not changed:
+        if manifest["name"] == name and manifest["defaultCurrency"] == currency:
             result["unchanged"] = True
-        return changed
+            return {}
+        return {path: {**manifest, "name": name, "defaultCurrency": currency}}
 
     return update_settings(
         settings, changes, result, "Set name and main currency in first run"

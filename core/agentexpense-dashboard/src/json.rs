@@ -54,7 +54,7 @@ impl Writer {
 
     /// A key whose value the caller writes next.
     pub fn key(&mut self, key: &str) {
-        self.separate();
+        self.element();
         self.string(key);
         self.out
             .extend_from_slice(if self.indented { b": " } else { b":" });
@@ -63,11 +63,6 @@ impl Writer {
     pub fn item(&mut self, value: impl Json) {
         self.element();
         value.write(self);
-    }
-
-    /// The place of an item the caller writes next.
-    pub fn element(&mut self) {
-        self.separate();
     }
 
     fn nested(&mut self, open: u8, close: u8, body: impl FnOnce(&mut Self)) {
@@ -83,7 +78,8 @@ impl Writer {
         self.out.push(close);
     }
 
-    fn separate(&mut self) {
+    /// The place of an item the caller writes next.
+    pub fn element(&mut self) {
         if !self.empty {
             self.out.push(b',');
         }

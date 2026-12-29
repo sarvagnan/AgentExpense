@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -87,10 +88,26 @@ def settings_for(root):
     )
 
 
-def die(case, mode, point, *paths):
-    """Run this file's write in a new process, which must die at `point`."""
+def apply_request(store, command, snapshot, context):
+    plan, refusal = rust_module().plan_write(command, snapshot, context)
+    if refusal:
+        raise ValueError(refusal["message"])
+    key = plan.inspect()["receipt"]["request_hash"]
+    if not key:
+        key = hashlib.sha256(
+            json.dumps(
+                command, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode()
+        ).hexdigest()
+    result, _ = plan.apply_format3(store, key)
+    result.pop("commit_id", None)
+    return result
+
+
+def die(case, script, mode, point, *paths):
+    """Run the operation in a new process, which must die at `point`."""
     child = subprocess.run(
-        [sys.executable, __file__, mode, point, *map(str, paths)],
+        [sys.executable, script, mode, point, *map(str, paths)],
         capture_output=True,
         text=True,
         timeout=120,
@@ -115,21 +132,21 @@ class InterruptedWrite(unittest.TestCase):
                     request = request_for(before)
                     payload = root.with_suffix(".json")
                     payload.write_text(json.dumps(request))
-                    die(self, "rename", point, root, payload)
+                    die(self, __file__, "rename", point, root, payload)
                     after = store.snapshot()
                     if point == "committed":
                         self.assertNotEqual(after[0]["ledger"], before[0]["ledger"])
                     else:
                         self.assertEqual(after, before)
                     expected = {"name": "Fictional ledger 1"}
-                    self.assertEqual(store.apply(*request), expected)
-                    self.assertEqual(store.apply(*request), expected)
+                    self.assertEqual(apply_request(store, *request), expected)
+                    self.assertEqual(apply_request(store, *request), expected)
                     other = deepcopy(request)
                     other[0]["command"]["name"] = "Other Ledger"
                     with self.assertRaisesRegex(ValueError, "different request"):
-                        store.apply(*other)
+                        apply_request(store, *other)
                     with self.assertRaises(self.core.WriteConflict):
-                        store.apply(*request_for(before, 2))
+                        apply_request(store, *request_for(before, 2))
                     store.validate()
                     versions, documents = store.snapshot()
                     self.assertEqual(documents[MANIFEST]["name"], expected["name"])
@@ -185,7 +202,7 @@ class StatementWrites(Fixture):
         for point in STATEMENT_POINTS:
             with self.subTest(point=point):
                 root = self.copy(point)
-                die(self, "statement", point, root)
+                die(self, __file__, "statement", point, root)
                 store = connect(root)
                 store.recover_evidence()
                 filed = root / "Bills/2026-01-28/Example.csv"
@@ -227,28 +244,34 @@ class StatementWrites(Fixture):
         before = store.snapshot()
 
         with self.assertRaises(self.core.WriteConflict):
-            store.apply(command, {**snapshot, "versions": {"ledger": "stale"}}, context)
+            apply_request(
+                store, command, {**snapshot, "versions": {"ledger": "stale"}}, context
+            )
         statement = {**snapshot["statements"], "reconciliation": earlier}
         with self.assertRaisesRegex(
             ValueError, "This reconciliation file already exists"
         ):
-            store.apply(command, {**snapshot, "statements": statement}, context)
+            apply_request(
+                store, command, {**snapshot, "statements": statement}, context
+            )
         self.assertFalse(target.exists())
 
         target.parent.mkdir(exist_ok=True)
         target.write_bytes(b"Fictional collision")
         with self.assertRaisesRegex(ValueError, "Evidence destination already exists"):
-            store.apply(*request)
+            apply_request(store, *request)
         self.assertEqual(target.read_bytes(), b"Fictional collision")
         self.assertEqual(store.snapshot(), before)
         target.unlink()
 
-        saved = store.apply(*request)
+        saved = apply_request(store, *request)
         self.assertEqual({key: result[key] for key in saved}, saved)
         self.assertEqual(target.read_bytes(), test_readers.CSV)
         statement = {**snapshot["statements"], "decisions": {}}
         with self.assertRaisesRegex(ValueError, "different request"):
-            store.apply(command, {**snapshot, "statements": statement}, context)
+            apply_request(
+                store, command, {**snapshot, "statements": statement}, context
+            )
 
     def test_overlapping_rows_keep_the_order_of_their_review_candidates(self):
         """Two entries fit both rows of a later statement. The entry of the rows' own day
@@ -315,8 +338,9 @@ if __name__ == "__main__":
     mode, point, folder, *payload = sys.argv[1:]
     root = Path(folder)
     if mode == "rename":
-        connect(root, callbacks=Compatibility(point)).apply(
-            *json.loads(Path(payload[0]).read_text())
+        apply_request(
+            connect(root, callbacks=Compatibility(point)),
+            *json.loads(Path(payload[0]).read_text()),
         )
     else:
         with patch.object(

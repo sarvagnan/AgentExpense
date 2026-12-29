@@ -54,7 +54,6 @@ fn agentexpense_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "SnapshotChanged",
         module.py().get_type::<snapshot::SnapshotChanged>(),
     )?;
-    module.add_function(wrap_pyfunction!(snapshot::review_reply, module)?)?;
     module.add_class::<snapshot::Snapshot>()?;
     include!("format3/register.rs")
 }
