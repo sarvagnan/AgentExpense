@@ -19,10 +19,10 @@ from jsonschema import ValidationError
 
 from account_metadata import empty
 from adapters import get_adapter, require_isolation, status_details
-from adapters.base import AdapterError, LookupTools, Task
+from adapters.base import AdapterError, LookupTools, Result, Task
 from adapters.cli import inspect_inventory
 from agent import run
-from agent_check import fixture, OfflineFailure, PolicyFailure
+from agent_check import fixture, DiagnosticUnavailable, OfflineFailure, PolicyFailure
 from agent_gate import AgentGate, fingerprint
 from run_events import RunEvents, read_events
 from settings import Settings
@@ -1042,6 +1042,29 @@ class AdapterTests(unittest.TestCase):
                     with self.assertRaisesRegex(AdapterError, "context size limit"):
                         reviewer.run(too_much_text)
                     self.assertEqual(request.await_count, 1)
+
+    def test_direct_live_probe_requires_the_answer_and_lookup_evidence(self):
+        adapter = self.api_adapter("openai", "https://example.invalid/v1")
+        stop = threading.Event()
+        answer = {"account": self.account, "shell_unavailable": True}
+        evidence = [{"tool": "list_accounts", "result": [self.account]}]
+        for wrong_answer, calls in (
+            (answer, []),
+            ({**answer, "account": "Assets:Bank:Wrong"}, evidence),
+        ):
+            with (
+                self.subTest(answer=wrong_answer, calls=calls),
+                patch.object(
+                    adapter, "run", return_value=Result(wrong_answer, lookups=calls)
+                ),
+                self.assertRaisesRegex(DiagnosticUnavailable, "lookup evidence failed"),
+            ):
+                adapter.live_probe(self.work, self.account, stop=stop)
+        with patch.object(
+            adapter, "run", return_value=Result(answer, lookups=evidence)
+        ) as run:
+            adapter.live_probe(self.work, self.account, stop=stop)
+            self.assertIs(run.call_args.args[0].cancel, stop)
 
     def test_direct_api_tool_loops_schemas_images_usage_retry_and_secret_redaction(
         self,

@@ -91,6 +91,40 @@ CLAUDE_SETTINGS = {
         )
     },
 }
+CLAUDE_START_FLAGS = (
+    "-p",
+    "--restricted",
+    "--setting-sources",
+    "",
+    "--settings",
+    json.dumps(CLAUDE_SETTINGS),
+    "--strict-mcp-config",
+    "--mcp-config",
+)
+CLAUDE_NO_TOOLS = ("--tools", "")
+CLAUDE_POLICY_FLAGS = (
+    "--disable-slash-commands",
+    "--no-session-persistence",
+    "--no-chrome",
+    "--permission-mode",
+    "dontAsk",
+    "--permission-prompts",
+    "none",
+)
+PI_START_FLAGS = (
+    "--mode",
+    "rpc",
+    "--no-session",
+    "--no-builtin-tools",
+    "--no-extensions",
+    "--no-mcp",
+    "--no-skills",
+    "--no-prompt-templates",
+    "--no-themes",
+    "--no-context-files",
+    "--no-approve",
+    "--offline",
+)
 CLAUDE_BUILTINS = {
     "StructuredOutput"
 }  # Registered by --json-schema for the final response.
@@ -407,26 +441,12 @@ class CLI:
         if self.id == "claude":
             command = [
                 self.binary,
-                "-p",
-                "--restricted",
-                "--setting-sources",
-                "",
-                "--settings",
-                json.dumps(CLAUDE_SETTINGS),
-                "--strict-mcp-config",
-                "--mcp-config",
+                *CLAUDE_START_FLAGS,
                 str(target),
-                "--tools",
-                "",
+                *CLAUDE_NO_TOOLS,
                 "--allowedTools",
                 ",".join("mcp__ledger__" + d["name"] for d in task.lookups.definitions),
-                "--disable-slash-commands",
-                "--no-session-persistence",
-                "--no-chrome",
-                "--permission-mode",
-                "dontAsk",
-                "--permission-prompts",
-                "none",
+                *CLAUDE_POLICY_FLAGS,
                 "--json-schema",
                 json.dumps(task.schema),
                 "--output-format",
@@ -465,18 +485,7 @@ class CLI:
             env["EXPENSES_PI_LOOKUP"] = str(target)
             command = [
                 self.binary,
-                "--mode",
-                "rpc",
-                "--no-session",
-                "--no-builtin-tools",
-                "--no-extensions",
-                "--no-mcp",
-                "--no-skills",
-                "--no-prompt-templates",
-                "--no-themes",
-                "--no-context-files",
-                "--no-approve",
-                "--offline",
+                *PI_START_FLAGS,
                 "--extension",
                 str(HERE / "pi-lookup.mjs"),
                 "--tools",
@@ -1226,40 +1235,12 @@ class CLI:
         return Result(answer, usage, calls)
 
     def live_probe(self, work, account, *, stop=None):
-        from agent_check import (
-            probe_prompt,
-            check_review_calls,
-            probe_schema,
-            DiagnosticUnavailable,
-        )
+        from agent_check import run_probe
 
-        task = Task(
-            probe_prompt(self.settings),
-            (),
-            LookupTools.for_settings(self.settings, probe=True),
-            probe_schema(self.settings),
-            time.monotonic()
-            + (
-                min(self.settings.timeout, 180)
-                if self.settings.role == "review"
-                else self.settings.timeout
-            ),
-            stop or threading.Event(),
-            work,
-        )
-        result = CLI(
-            self.settings
-            if self.settings.probe_format
-            else replace(self.settings, effort="low")
-        ).run(task)
-        check_review_calls(self.settings, result.lookups)
-        if result.answer != {"account": account, "shell_unavailable": True} or not any(
-            c["tool"] == "list_accounts" and account in json.dumps(c.get("result"))
-            for c in result.lookups
-        ):
-            raise DiagnosticUnavailable(
-                "Probe account, shell refusal, or lookup evidence failed"
-            )
-        print(
-            "PASS " + self.id + " probe: lookup evidence, shell unavailable, valid JSON"
-        )
+        def run(task):
+            settings = self.settings
+            return CLI(
+                settings if settings.probe_format else replace(settings, effort="low")
+            ).run(task)
+
+        run_probe(self.settings, run, self.id, work, account, stop=stop)

@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 
@@ -644,6 +645,37 @@ def inspect_events(log, lookups=None):
             "Probe did not complete one turn with an account lookup"
         )
     return calls
+
+
+def run_probe(settings, run, adapter_id, work, account, *, stop=None):
+    from adapters.base import LookupTools, Task
+
+    task = Task(
+        probe_prompt(settings),
+        (),
+        LookupTools.for_settings(settings, probe=True),
+        probe_schema(settings),
+        time.monotonic()
+        + (
+            min(settings.timeout, 180)
+            if settings.role == "review"
+            else settings.timeout
+        ),
+        stop or threading.Event(),
+        work,
+    )
+    result = run(task)
+    check_review_calls(settings, result.lookups)
+    if result.answer != {"account": account, "shell_unavailable": True} or not any(
+        c["tool"] == "list_accounts" and account in json.dumps(c.get("result"))
+        for c in result.lookups
+    ):
+        raise DiagnosticUnavailable(
+            "Probe account, shell refusal, or lookup evidence failed"
+        )
+    print(
+        "PASS " + adapter_id + " probe: lookup evidence, shell unavailable, valid JSON"
+    )
 
 
 def check_live(settings, work, account, *, stop=None):
