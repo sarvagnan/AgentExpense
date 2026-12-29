@@ -71,7 +71,8 @@ legacy month-card filenames remain readable.
    previous statement's period; they are not overlap. The row's own date still
    determines whether the ledger's opening balances cover it before `startDate`.
 3. Only after all checks pass does `statement_rules.py` propose matches and
-   classifications. After serials, an entry with the same signed amount in the
+   classifications. An entry's payments on the account are added up, because orders
+   saved together can share one charge. After serials, an entry with the same signed amount in the
    same account and currency settles when the dates make it clear: it is within
    two days and every other candidate, and every other row that could use it, is
    at least three days farther away. Close rows and entries with as many rows as

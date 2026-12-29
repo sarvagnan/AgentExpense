@@ -37,6 +37,12 @@ fn sum<'a>(amounts: impl Iterator<Item = &'a Decimal>) -> Decimal {
     amounts.fold(Decimal::default(), |total, amount| add(&total, amount))
 }
 
+/// The entry's total on the account: orders saved together can share one charge.
+fn paid(entry: &Entry, account: &str) -> Decimal {
+    let postings = entry.postings.0.iter().filter(|p| *p.account == *account);
+    sum(postings.map(|p| &p.amount.value))
+}
+
 fn signed(row: &StatementMember) -> Decimal {
     let amount = row.amount.value.clone().rounded(DEFAULT_PRECISION);
     if row.direction == Direction::Debit {
@@ -199,11 +205,6 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<(), S
                 "statement.end must identify exactly one card account",
             ));
         }
-        if card_postings.len() != 1 {
-            return Err(invalid(
-                "statement member must have exactly one card posting",
-            ));
-        }
         let key = (&*first.account, &**end);
         let Some(statement) = by_key.get(&key) else {
             return Err(format!(
@@ -263,17 +264,17 @@ fn full(candidate: &Documents, affected: Option<&HashSet<&str>>) -> Result<(), S
                     s.rows
                 ));
             }
-            let postings = rows
+            let mut postings = rows
                 .iter()
                 .flat_map(|e| &e.postings.0)
                 .filter(|p| *p.account == *account);
-            if postings.clone().any(|p| *p.commodity != *currency) {
+            if postings.any(|p| *p.commodity != *currency) {
                 return Err(format!("{end}: statement card postings must be {currency}"));
             }
-            let amounts = postings.map(|p| &p.amount.value);
+            let amounts: Vec<_> = rows.iter().map(|e| paid(e, account)).collect();
             let purchases =
-                sum(amounts.clone().filter(|a| a.is_negative())).minus(DEFAULT_PRECISION);
-            let credits = sum(amounts.filter(|a| a.is_positive()));
+                sum(amounts.iter().filter(|a| a.is_negative())).minus(DEFAULT_PRECISION);
+            let credits = sum(amounts.iter().filter(|a| a.is_positive()));
             for (label, actual, stated) in [
                 ("purchases", &purchases, &s.purchases),
                 ("credits", &credits, &s.credits),
@@ -518,14 +519,9 @@ fn bank(
             {
                 return Err("Billed card entry is already a member of another statement".into());
             }
-            let mut amounts = entry.postings.0.iter().filter(|p| *p.account == *account);
-            let first = amounts.next();
-            if amounts.next().is_some() {
-                return Err(format!(
-                    "{id}: reconciliation needs exactly one card posting"
-                ));
-            }
-            if first.is_none_or(|p| !p.amount.value.equals(&signed(row))) {
+            if !entry.postings.0.iter().any(|p| *p.account == *account)
+                || !paid(entry, account).equals(&signed(row))
+            {
                 return Err("Statement member amount/direction differs".into());
             }
             if !entry.evidence.iter().any(|source| **source == *s.source) {

@@ -12,6 +12,7 @@ from reconcile_statement import (
     FOREIGN_CLEAR,
     activity,
     card_amount,
+    card_payments,
     date_matches,
     foreign,
     match_question,
@@ -469,6 +470,10 @@ def conversion_allocation(entry, row, account):
     currency = next(
         p["commodity"] for p in entry["postings"] if p["account"] == account
     )
+    if len(card_payments(entry, account)) != 1:
+        raise ValueError(
+            "This entry has several card payments, so the billed amount can't replace one. Use Edit entry."
+        )
     old = card_amount(entry, account)
     original = foreign(entry, currency)
     if original is None:

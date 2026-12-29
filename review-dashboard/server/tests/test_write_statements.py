@@ -19,6 +19,8 @@ CARD = "Liabilities:W3:Juniper"
 BANK = "Assets:W3:Juniper"
 EXPENSE = "Expenses:W3:Juniper"
 KNOWN = "af" * 8
+OPENED = "ae" * 8
+EQUITY = "Equity:Opening Balances"
 START = "2027-01-01"
 END = "2027-01-28"
 CSV = b"Date,Description,Amount,Balance,Reference\n2027-01-02,Juniper Supply,-10.00,90.00,W3-1\n"
@@ -169,6 +171,49 @@ class StatementApply(WriteCase):
                 self.assertTrue(applied["files"][result["source"]])
                 (message,) = applied["messages"]
                 self.assertTrue(message.startswith("Reconcile Juniper statement"))
+
+    def test_one_charge_can_pay_for_orders_saved_together(self):
+        for family in ("card", "bank", "debt"):
+            with self.subTest(family=family):
+                self.case(family)
+                opening = "100.00" if family == "bank" else "0.00"
+                entries = [
+                    (OPENED, START, [(self.account, opening), (EQUITY, "-" + opening)]),
+                    (
+                        KNOWN,
+                        "2027-01-02",
+                        [(EXPENSE, "10.00")]
+                        + [(self.account, amount) for amount in ("-4.00", "-6.00")],
+                    ),
+                ]
+                dump(
+                    self.ledger / "data/expenses/2027.json",
+                    [
+                        empty_entry(
+                            self.ledger,
+                            id=identity,
+                            date=day,
+                            description="Juniper Supply",
+                            postings=[
+                                posting(account, amount, self.currency)
+                                for account, amount in postings
+                            ],
+                        )
+                        for identity, day, postings in entries
+                    ],
+                )
+                applied = self.write(self.apply)
+                self.assertEqual(applied["result"]["added"], 0)
+                self.assertIn(KNOWN, applied["result"]["entry_ids"])
+                (saved,) = [
+                    entry
+                    for entry in json.loads(applied["files"]["data/expenses/2027.json"])
+                    if entry["id"] == KNOWN
+                ]
+                self.assertEqual(
+                    [p["amount"] for p in saved["postings"]],
+                    ["10.00", "-4.00", "-6.00"],
+                )
 
     def test_card_apply_refusals_save_nothing(self):
         self.case("card")

@@ -78,10 +78,6 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
             raise ValueError(
                 f"{entry['id']}: statement.end must identify exactly one card account"
             )
-        if sum(p["account"] in card_accounts for p in entry["postings"]) != 1:
-            raise ValueError(
-                f"{entry['id']}: statement member must have exactly one card posting"
-            )
         key = (next(iter(card_accounts)), row["end"])
         if key not in by_key:
             raise ValueError(
@@ -144,7 +140,17 @@ def check_card_statements(documents: dict, root: Path = ROOT) -> dict:
             ]
             if any(p["commodity"] != currency for p in postings):
                 raise ValueError(f"{end}: statement card postings must be {currency}")
-            amounts = [Decimal(p["amount"]) for p in postings]
+            amounts = [
+                sum(
+                    (
+                        Decimal(p["amount"])
+                        for p in entry["postings"]
+                        if p["account"] == account
+                    ),
+                    Decimal(0),
+                )
+                for entry in rows
+            ]
             purchases = -sum((a for a in amounts if a < 0), Decimal(0))
             credits = sum((a for a in amounts if a > 0), Decimal(0))
             for label, actual in (("purchases", purchases), ("credits", credits)):
