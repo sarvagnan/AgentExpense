@@ -93,8 +93,7 @@ export function retainedSnapshot(names: string[]) {
     const key = `ledger-form-${dashboard.meta.ledger.id}-${name}`;
     flush(key);
     try {
-      const value = sessionStorage.getItem(key);
-      result[key] = value;
+      result[key] = sessionStorage.getItem(key);
     } catch {}
   }
   return result;

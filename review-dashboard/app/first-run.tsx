@@ -28,10 +28,7 @@ import "./styles/live.css";
 import "./styles/first-run.css";
 import { dashboard, dataVersion, reloadData, subscribeData } from "./data";
 import {
-  clearFirstRunDone,
-  firstRunDone,
   flagged,
-  needsFirstRun,
   plainReason,
   readStep,
   setFirstRunDone,
@@ -39,17 +36,9 @@ import {
   type FirstRunDone,
   type Step,
 } from "./first-run-state";
-export {
-  clearFirstRunDone,
-  firstRunDone,
-  needsFirstRun,
-  plainReason,
-  type FirstRunDone,
-  type Step,
-};
-import { Icon, dayLabel, money, useAppearance } from "./ui";
+import { ErrorText, Icon, dayLabel, money, AppearanceButton } from "./ui";
 import { CurrencyOptions } from "./settings-dialog";
-import { request } from "./live/api";
+import { json, request } from "./live/api";
 import { statementsApi, type StatementSession } from "./live/statements-api";
 import { statementNeedsAttention } from "./live/use-drafts";
 import { ledgerCheckApi, ledgerCheckBlock, useLedgerCheckStatus } from "./live/ledger-check";
@@ -75,18 +64,11 @@ export const POLL_MS = 1500;
 const POLLED = new Set(["reading", "agent_waiting", "applying"]);
 const SETTLED = new Set(["applied", "failed", "couldnt_read", "wrong_file", "already_filed"]);
 
-const post = (body: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-});
 let counter = 0,
   versions = 0;
 const nextKey = () => `row-${++counter}-${crypto.randomUUID()}`;
 // Every local change to a file gets a new version; a response started before it is dropped.
 const nextVersion = () => ++versions;
-const accountLabel = (account: string) =>
-  dashboard.meta.accounts[account]?.label || account.split(":").at(-1) || account;
 
 function useLedgerVersion() {
   return useSyncExternalStore(subscribeData, dataVersion, dataVersion);
@@ -130,7 +112,6 @@ export default function FirstRun({ onDone }: { onDone: (result: FirstRunDone) =>
       window.removeEventListener("resize", keep);
     };
   }, [step]);
-  const [appearance, setAppearance] = useAppearance();
   useEffect(() => {
     const pop = () => setStep(readStep() || "about");
     const announce = (event: Event) => setStatus((event as CustomEvent<string>).detail);
@@ -186,14 +167,7 @@ export default function FirstRun({ onDone }: { onDone: (result: FirstRunDone) =>
           </span>
           AgentExpense
         </span>
-        <button
-          type="button"
-          className="appearance"
-          onClick={() => setAppearance(appearance === "light" ? "dark" : "light")}
-        >
-          <Icon name={appearance === "light" ? "moon" : "sun"} />
-          {appearance === "light" ? "Dark" : "Light"} appearance
-        </button>
+        <AppearanceButton className="appearance" type="button" />
       </header>
       <main
         className={`setup-content ${step === "today" || step === "import" ? "wide" : ""}`}
@@ -246,7 +220,7 @@ function initialRows(): AccountRow[] {
     return declared.map(([account, meta]) => ({
       key: nextKey(),
       kind: meta.kind as Kind,
-      label: meta.label || accountLabel(account),
+      label: meta.label || account.split(":").at(-1) || account,
       balance: "",
       currency: meta.currency!,
       existing: true,
@@ -284,13 +258,6 @@ function About({
     [error, setError] = useCommittedError((write) => write.path === "setup/about");
   const latest = useRef({ name, currency });
   latest.current = { name, currency };
-  const active = useRef(true);
-  useEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
   useWriteCompletion(
     (write) => write.path === "setup/about",
     (write) => {
@@ -300,7 +267,6 @@ function About({
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     if (busy || !name.trim()) return;
-    const ticket = guard.begin();
     setBusy(true);
     setError("");
     try {
@@ -308,7 +274,7 @@ function About({
         await request(
           "setup/about",
           {
-            ...post({ name: name.trim(), currency }),
+            ...json("POST", { name: name.trim(), currency }),
             clearRetained: retainedSnapshot(["setup-name", "setup-currency"]),
           },
           120000,
@@ -317,7 +283,7 @@ function About({
         await reloadData().catch(() => undefined);
       }
       setBusy(false);
-      if (active.current && latest.current.name === name && latest.current.currency === currency)
+      if (guard.mounted() && latest.current.name === name && latest.current.currency === currency)
         onNext();
     } catch (e) {
       setBusy(false);
@@ -361,11 +327,7 @@ function About({
         </div>
       </section>
       <div className="action-error-slot">
-        {error && (
-          <p className="setup-error" role="alert">
-            {error}
-          </p>
-        )}
+        <ErrorText className="setup-error">{error}</ErrorText>
       </div>
       <ActionFeedback
         scope="setup"
@@ -377,7 +339,7 @@ function About({
             setError("");
             onSaved(body);
             if (
-              active.current &&
+              guard.mounted() &&
               latest.current.name === body.name &&
               latest.current.currency === body.currency
             )
@@ -459,42 +421,25 @@ export function Today({
 }) {
   const guard = useActionGuard();
   const [start, setStart] = useState(today());
+  const [attempt, setAttempt] = useRetainedState<{ signature: string; id: string } | null>(
+    "setup-opening-write",
+    null,
+  );
+  const isOpening = (write: { path: string; body: string }) =>
+    write.path === "setup/opening" && JSON.parse(write.body).operation_id === attempt?.id;
   const [busy, setBusy] = useState(false),
-    [error, setError] = useCommittedError(
-      (write) =>
-        write.path === "setup/opening" && JSON.parse(write.body).operation_id === attempt?.id,
-    );
-  const [committed, setCommitted] = useState(false),
-    [savedNote, setSavedNote] = useState(""),
-    [attempt, setAttempt] = useRetainedState<{ signature: string; id: string } | null>(
-      "setup-opening-write",
-      null,
-    );
+    [error, setError] = useCommittedError(isOpening),
+    [committed, setCommitted] = useState(false),
+    [savedNote, setSavedNote] = useState("");
   const writes = useSyncExternalStore(subscribeWrites, writeSnapshot, writeSnapshot),
-    openingWrite = writes.findLast((item) => {
-      try {
-        return item.path === "setup/opening" && JSON.parse(item.body).operation_id === attempt?.id;
-      } catch {
-        return false;
-      }
-    }),
+    openingWrite = writes.findLast(isOpening),
     waitingOpening = !!openingWrite && ["queued", "saving", "waiting"].includes(openingWrite.state);
-  useEffect(() => {
-    const saved = (event: Event) => {
-      const detail = (event as CustomEvent<{ path: string; body: string }>).detail;
-      if (
-        detail?.path === "setup/opening" &&
-        JSON.parse(detail.body).operation_id === attempt?.id
-      ) {
-        setCommitted(true);
-        setSavedNote(
-          "Your opening balances are saved. Any newer rows are still unsaved; Continue to your ledger.",
-        );
-      }
-    };
-    window.addEventListener("direct-write-saved", saved);
-    return () => window.removeEventListener("direct-write-saved", saved);
-  }, [attempt?.id]);
+  useWriteCompletion(isOpening, () => {
+    setCommitted(true);
+    setSavedNote(
+      "Your opening balances are saved. Any newer rows are still unsaved; Continue to your ledger.",
+    );
+  });
   const added = useRef<string | null>(null);
   // Rows nobody has typed in follow a main currency chosen in About you.
   useEffect(() => {
@@ -523,15 +468,8 @@ export function Today({
   const valid = checked.every(
     ({ row, amount }) => row.label.trim() && amount.value !== null && !duplicate(row),
   );
-  const latestRows = useRef(rows),
-    active = useRef(true);
+  const latestRows = useRef(rows);
   latestRows.current = rows;
-  useEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
   async function finish() {
     if (committed) {
       onDone({ path: "today" });
@@ -569,10 +507,10 @@ export function Today({
             ? attempt
             : { signature, id: crypto.randomUUID().replaceAll("-", "") };
       setAttempt(operation);
-      await request("setup/opening", post({ ...body, operation_id: operation.id }), 180000);
+      await request("setup/opening", json("POST", { ...body, operation_id: operation.id }), 180000);
       setCommitted(true);
       await reloadData().catch(() => undefined);
-      if (active.current && JSON.stringify(latestRows.current) === JSON.stringify(rows))
+      if (guard.mounted() && JSON.stringify(latestRows.current) === JSON.stringify(rows))
         onDone({ path: "today" });
       else setBusy(false);
     } catch (e) {
@@ -680,11 +618,7 @@ export function Today({
               </div>
               {KIND_HINT[row.kind] && <p className="setup-hint kind-hint">{KIND_HINT[row.kind]}</p>}
               {row.existing && <p className="setup-hint">Already in your ledger.</p>}
-              {amount.error && (
-                <p className="setup-error" role="alert">
-                  {amount.error}
-                </p>
-              )}
+              <ErrorText className="setup-error">{amount.error}</ErrorText>
               {duplicate(row) && (
                 <p className="setup-error">
                   Another account has this name. Give each a different name.
@@ -727,11 +661,7 @@ export function Today({
         </p>
       </fieldset>
       <div className="action-error-slot">
-        {error && (
-          <p className="setup-error" role="alert">
-            {error}
-          </p>
-        )}
+        <ErrorText className="setup-error">{error}</ErrorText>
       </div>
       <ActionFeedback notice={savedNote} scope="setup" path="setup/opening" />
       <Footer>
@@ -837,6 +767,15 @@ export function Import({
       return next;
     });
   }, []);
+  const mergeSessions = (sessions: StatementSession[]) => {
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    setRows((rows) =>
+      rows.map((row) => {
+        const session = row.id ? byId.get(row.id) : undefined;
+        return session ? { ...row, session, version: nextVersion() } : row;
+      }),
+    );
+  };
   const [visible, filesInteraction, releaseFiles] = useInteractionSnapshot(
     { rows, accounts: { ...dashboard.meta.accounts } },
     rows.length > 0,
@@ -857,19 +796,11 @@ export function Import({
     [canContinue, setCanContinue] = useState(false),
     [attemptLabel, setAttemptLabel] = useState("");
   const [importNotice, setImportNotice] = useState("");
-  useEffect(() => {
-    const complete = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{
-          path: string;
-          body: string;
-          result: { sessions: StatementSession[] };
-        }>
-      ).detail;
-      if (detail?.path !== "setup/import" || !mounted.current) return;
-      const ids = new Set<string>(JSON.parse(detail.body).sessions);
+  useWriteCompletion<{ sessions: StatementSession[] }>(
+    (write) => write.path === "setup/import",
+    ({ body, result }) => {
+      const ids = new Set<string>(JSON.parse(body).sessions);
       if (!rowsRef.current.some((row) => row.id && ids.has(row.id))) return;
-      const committed = new Map(detail.result.sessions.map((session) => [session.id, session]));
       const newer = rowsRef.current.some(
         (row) =>
           row.accountEditing ||
@@ -884,13 +815,7 @@ export function Import({
                 "currency_mismatch",
               ].includes(row.session?.state || ""))),
       );
-      setRows((rows) =>
-        rows.map((row) =>
-          row.id && committed.has(row.id)
-            ? { ...row, session: committed.get(row.id), version: nextVersion() }
-            : row,
-        ),
-      );
+      mergeSessions(result.sessions);
       setFinishError("");
       setFinishing(!newer);
       if (newer) {
@@ -899,10 +824,8 @@ export function Import({
           "Earlier files are imported. Newer files are kept in Queue; Continue to your ledger.",
         );
       }
-    };
-    window.addEventListener("direct-write-saved", complete);
-    return () => window.removeEventListener("direct-write-saved", complete);
-  }, [setRows]);
+    },
+  );
   const [dragging, setDragging] = useState(false),
     [tick, setTick] = useState(0);
   // hledger's second check: importing waits for the accounts an open problem involves (the server refuses too).
@@ -983,9 +906,7 @@ export function Import({
     releaseFiles();
     for (const file of files) {
       const key = nextKey(),
-        token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-          b.toString(16).padStart(2, "0"),
-        ).join("");
+        token = crypto.randomUUID().replaceAll("-", "");
       setRows((xs) => [...xs, { key, name: file.name, token, uploading: true, version: 0 }]);
       statementsApi.upload(file, token).then(
         (session) => {
@@ -1014,6 +935,12 @@ export function Import({
       ]);
     }
   }
+  const settleRow = (key: string, version: number, values: Partial<FileRow>) =>
+    setRows((rows) =>
+      rows.map((row) =>
+        row.key === key && row.version === version ? { ...row, ...values, busy: false } : row,
+      ),
+    );
   async function choose(row: FileRow, account: string) {
     const current = rowsRef.current.find((x) => x.key === row.key);
     if (!current || !account) return;
@@ -1027,24 +954,12 @@ export function Import({
     try {
       const session = await request<StatementSession>(
         `setup/statements/${current.id}/account`,
-        post({ account }),
+        json("POST", { account }),
         30000,
       );
-      setRows((xs) =>
-        xs.map((x) =>
-          x.key === row.key && x.version === version
-            ? { ...x, session, choice: undefined, busy: false, version: nextVersion() }
-            : x,
-        ),
-      );
+      settleRow(row.key, version, { session, choice: undefined, version: nextVersion() });
     } catch (e) {
-      setRows((xs) =>
-        xs.map((x) =>
-          x.key === row.key && x.version === version
-            ? { ...x, busy: false, error: (e as Error).message }
-            : x,
-        ),
-      );
+      settleRow(row.key, version, { error: (e as Error).message });
     }
   }
   async function createAccount(
@@ -1058,7 +973,7 @@ export function Import({
     const result = await request<{ account: string }>(
       "setup/accounts",
       {
-        ...post(spec),
+        ...json("POST", spec),
         writeOwner: owner,
         clearRetained: retainedSnapshot([`setup-account-${row.id || row.key}`]),
       },
@@ -1078,21 +993,9 @@ export function Import({
     const version = change(row.key, { busy: true, error: "" });
     try {
       const session = await statementsApi.unlock(row.id!, password);
-      setRows((xs) =>
-        xs.map((x) =>
-          x.key === row.key && x.version === version
-            ? { ...x, session, busy: false, version: nextVersion() }
-            : x,
-        ),
-      );
+      settleRow(row.key, version, { session, version: nextVersion() });
     } catch (e) {
-      setRows((xs) =>
-        xs.map((x) =>
-          x.key === row.key && x.version === version
-            ? { ...x, busy: false, error: (e as Error).message }
-            : x,
-        ),
-      );
+      settleRow(row.key, version, { error: (e as Error).message });
     }
   }
   const importResult = (rows: FileRow[]): FirstRunDone => ({
@@ -1126,17 +1029,10 @@ export function Import({
     try {
       const result = await request<{ sessions: StatementSession[] }>(
         "setup/import",
-        post({ sessions: ready.map((row) => row.id) }),
+        json("POST", { sessions: ready.map((row) => row.id) }),
         30000,
       );
-      const queued = new Map(result.sessions.map((session) => [session.id, session]));
-      setRows((xs) =>
-        xs.map((row) =>
-          row.id && queued.has(row.id)
-            ? { ...row, session: queued.get(row.id), version: nextVersion() }
-            : row,
-        ),
-      );
+      mergeSessions(result.sessions);
     } catch (e) {
       if (!mounted.current) return;
       setFinishError((e as Error).message);
@@ -1146,14 +1042,7 @@ export function Import({
           request<{ fresh: boolean }>("setup"),
         ]);
         if (!mounted.current) return;
-        const byId = new Map(latest.map((session) => [session.id, session]));
-        setRows((rows) =>
-          rows.map((row) =>
-            row.id && byId.has(row.id)
-              ? { ...row, session: byId.get(row.id), version: nextVersion() }
-              : row,
-          ),
-        );
+        mergeSessions(latest);
         if (!status.fresh) setCanContinue(true);
       } catch {
         /* The visible reason and server sessions remain available. */
@@ -1181,18 +1070,12 @@ export function Import({
     if (finishError && rows.some((row) => row.session?.state === "applied")) setCanContinue(true);
   }, [finishError, rows]);
   // Finish lands on Add once every queued statement has been saved or refused.
-  const saving = rows.filter(
-    (row) =>
-      (row.session && ["applying", "applied"].includes(row.session.state)) ||
-      (finishing && row.session?.state === "failed" && row.session.plan),
-  );
   useEffect(() => {
     if (!finishing) return;
     const inFlight = rows.some((row) => row.session?.state === "applying");
     if (inFlight) return;
-    const applied = rows.filter((row) => row.session?.state === "applied");
-    if (!applied.length) {
-      if (saving.length) {
+    if (!rows.some((row) => row.session?.state === "applied")) {
+      if (rows.some((row) => row.session?.state === "failed" && row.session.plan)) {
         setFinishing(false);
         setFinishError("No statement could be saved. Check each file’s message.");
       }
@@ -1202,22 +1085,7 @@ export function Import({
     void reloadData()
       .catch(() => undefined)
       .then(() => {
-        if (alive)
-          onDone({
-            path: "import",
-            entries: applied.reduce(
-              (sum, row) => sum + (row.session?.statement?.rows.length || 0),
-              0,
-            ),
-            review: applied.reduce((sum, row) => sum + pendingRows(row.session!), 0),
-            unsaved: rows.filter((row) => row.session?.state === "failed").length,
-            unread: rows.filter(
-              (row) =>
-                !!row.session &&
-                ["couldnt_read", "wrong_file"].includes(row.session.state) &&
-                statementNeedsAttention(row.session),
-            ).length,
-          });
+        if (alive) onDone(importResult(rows));
       });
     return () => {
       alive = false;
@@ -1315,11 +1183,7 @@ export function Import({
               }}
             />
           </div>
-          {listError && (
-            <p className="setup-error" role="alert">
-              {listError}
-            </p>
-          )}
+          <ErrorText className="setup-error">{listError}</ErrorText>
           {visible.rows.length > 0 && (
             <ul
               className="setup-files"
@@ -1378,11 +1242,7 @@ export function Import({
         </div>
       </section>
       <div className="action-error-slot">
-        {finishError && (
-          <p className="setup-error" role="alert">
-            {finishError}
-          </p>
-        )}
+        <ErrorText className="setup-error">{finishError}</ErrorText>
       </div>
       <ActionFeedback notice={importNotice} scope="setup" path="setup/import" />
       <Footer>
@@ -1438,16 +1298,9 @@ export function FileItem({
   const liveCurrency = fileCurrency(row),
     accounts = bankOrCard(headerAccounts),
     owner = useWriteOwner(`setup-account:${row.id || row.key}`);
-  const guard = useActionGuard(),
-    live = useRef(true),
-    currentRow = useRef(row);
+  const guard = useActionGuard();
+  const currentRow = useRef(row);
   currentRow.current = row;
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-    };
-  }, []);
   const [accountForm, setAccountForm, initializeAccountForm] = useRetainedState<{
     adding: boolean;
     kind: string;
@@ -1587,13 +1440,13 @@ export function FileItem({
         await reloadData().catch(() => undefined);
         if (
           result &&
-          live.current &&
+          guard.mounted() &&
           sameAccount(currentForm.current, spec) &&
           chosen(currentRow.current) === initialAccount
         )
           onChoose(result.account);
       } else await onCreate(spec, owner);
-      if (live.current) {
+      if (guard.mounted()) {
         const close = guard.unchanged(ticket) && sameAccount(currentForm.current, spec);
         if (close) releaseHeader();
         initializeAccountForm((current) => ({
@@ -1603,9 +1456,9 @@ export function FileItem({
         }));
       }
     } catch (e) {
-      if (live.current) setCreateError((e as Error).message);
+      if (guard.mounted()) setCreateError((e as Error).message);
     } finally {
-      if (live.current) setCreating(false);
+      if (guard.mounted()) setCreating(false);
     }
   }
   return (
@@ -1656,11 +1509,7 @@ export function FileItem({
             </select>
           </label>
         )}
-        {warning && (
-          <p className="currency-warning" role="alert">
-            {warning}
-          </p>
-        )}
+        <ErrorText className="currency-warning">{warning}</ErrorText>
         {s?.state === "locked" && (
           <form
             className="setup-password"
@@ -1744,11 +1593,7 @@ export function FileItem({
               </select>
             </label>
             <div className="action-error-slot">
-              {(currencyError || createError) && (
-                <p className="setup-error" role="alert">
-                  {currencyError || createError}
-                </p>
-              )}
+              <ErrorText className="setup-error">{currencyError || createError}</ErrorText>
             </div>
             <ActionFeedback
               owner={owner}

@@ -2,11 +2,11 @@ import "../styles/live.css";
 import { useActionGuard } from "./interaction";
 import { ActionFeedback } from "./pending-actions";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Icon, PageHeader, PanelHeader, Dialog, copyAndAnnounce, money } from "../ui";
+import { ErrorText, Icon, PageHeader, PanelHeader, Dialog, copyAndAnnounce, money } from "../ui";
 import { api, type Attachment } from "./api";
 import { FilePreview } from "./file-preview";
 import { dashboard } from "../data";
-import { formatTimestamp } from "../date-time";
+import { formatCalendarDate, localDate, formatTimestamp } from "../date-time";
 import type { LiveDrafts } from "./use-drafts";
 import { useComposer, type Composer } from "./composer";
 import { AddUnderstood } from "./add-understood";
@@ -108,11 +108,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
       : "";
   const empty = !form.text && !draft?.files.length && !pending.length;
   const blockedSave =
-    !empty && !builtin
-      ? blockedSaveText(live.agent, live.online)
-      : !empty && live.online === false
-        ? blockedSaveText(live.agent, false)
-        : null;
+    !empty && (!builtin || live.online === false) ? blockedSaveText(live.agent, live.online) : null;
   // A typed new account or another chosen account is being checked: say so, not the mismatch it resolves.
   const mismatch = files.find((f) => f.mismatch),
     mismatchChoice = mismatch ? form.fileChoices?.[mismatch.id] : undefined;
@@ -368,11 +364,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                   .map((f) => (
                     <li key={f.id}>
                       <FilePreview id={draft.id} file={f} />
-                      {removeErrors[f.id] && (
-                        <p className="live-error" role="alert">
-                          {removeErrors[f.id]}
-                        </p>
-                      )}
+                      <ErrorText className="live-error">{removeErrors[f.id]}</ErrorText>
                       <span className="file-remove" data-tooltip={`Remove ${f.original_name}`}>
                         <button
                           title={`Remove ${f.original_name}`}
@@ -494,11 +486,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
                     ? "Checks come before applying any rows."
                     : "Words or a file are enough to start."}
           </p>
-          {error && (
-            <p className="live-error" role="alert">
-              {error}
-            </p>
-          )}
+          <ErrorText className="live-error">{error}</ErrorText>
         </div>
         <button
           type="button"
@@ -582,9 +570,7 @@ function addExamples() {
     (m) => m.kind === "card" && m.currency === currency,
   );
   const bank = Object.values(dashboard.meta.accounts).find((m) => m.kind === "bank");
-  const month = new Intl.DateTimeFormat(dashboard.meta.ledger.locale || navigator.language, {
-    month: "long",
-  }).format(new Date());
+  const month = formatCalendarDate(localDate(), { month: "long" });
   return [
     `Copper Finch Café, ${money(18.6, currency)}, ${account?.label || "cash"}`,
     `Bus to work, ${money(2.75, currency)}, cash`,

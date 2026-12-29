@@ -6,7 +6,7 @@ import { RecordChanges, useChangeSet } from "./change-set";
 import { useWordsRequest, WordsField } from "./words-request";
 import { reviewPost } from "./review/weekly-api";
 import { formatTimestamp } from "./date-time";
-import { announce, plural } from "./ui";
+import { ErrorText, announce, plural } from "./ui";
 import "./styles/payment-match.css";
 import "./styles/live.css";
 
@@ -273,11 +273,7 @@ export function WordsDetail({
               <RecordChanges preview={preview} />
             </>
           )}
-          {(set.error || error) && (
-            <p className="live-error" role="alert">
-              {set.error || error}
-            </p>
-          )}
+          <ErrorText className="live-error">{set.error || error}</ErrorText>
           {!proposed && reply}
           {footer}
           {proposed && reply}

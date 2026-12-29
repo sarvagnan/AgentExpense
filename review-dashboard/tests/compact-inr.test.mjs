@@ -9,7 +9,7 @@ const server = await createTestServer({
 });
 after(() => server.close());
 const { compactMoney: compactInr, setMoneySettings } =
-  await server.ssrLoadModule("/app/formatting.ts");
+  await server.ssrLoadModule("/scripts/formatting.mjs");
 setMoneySettings({ locale: "en-IN", defaultCurrency: "INR" });
 
 test("negative compact amounts use a true minus before the rupee sign", () => {

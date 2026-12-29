@@ -1,5 +1,6 @@
+import { ErrorText } from "../ui";
 import { useEffect, useRef, useState } from "react";
-import { request } from "./api";
+import { json, request } from "./api";
 import type { AgentStatus } from "./agent-status";
 
 type SignInRun = {
@@ -22,11 +23,7 @@ export const signsInHere = (status?: AgentStatus) =>
 
 const ask = (body: { action: string; adapter?: string; code?: string }) =>
   // A POST even to read: only someone who may save can see the link and the code.
-  request<{ run: SignInRun | null }>("agent-sign-in", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  request<{ run: SignInRun | null }>("agent-sign-in", json("POST", body));
 
 /** Sign the agent in from this page. `again` replaces a sign-in that still works. */
 export function AgentSignIn({ status, again = false }: { status: AgentStatus; again?: boolean }) {
@@ -220,11 +217,7 @@ export function AgentSignIn({ status, again = false }: { status: AgentStatus; ag
           </button>
         </>
       )}
-      {error && (
-        <p className="live-error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorText className="live-error">{error}</ErrorText>
     </div>
   );
 }

@@ -207,10 +207,7 @@ export function PendingActions() {
           else sessionStorage.removeItem(prefix + "dirty");
         } catch {}
       }
-      if (
-        detail &&
-        !/^retention\/operations\/|^(drafts|statements)\/[^/]+(\/restore)?$/.test(detail.path)
-      )
+      if (detail && !/^retention\/operations\/|^(drafts|statements)\/[^/]+$/.test(detail.path))
         window.dispatchEvent(new Event("drafts-changed"));
       refreshSavedViews(detail?.result?.result ?? detail?.result, note);
     };

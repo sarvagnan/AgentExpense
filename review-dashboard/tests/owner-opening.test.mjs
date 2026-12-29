@@ -7,7 +7,7 @@ import { hookHarness, stubImports } from "./hook-harness.mjs";
 
 const amounts = hookHarness("../app/amount-input.ts", {
   "./data": { dashboard: { meta: { ledger: {} } } },
-  "./formatting": { minorUnits },
+  "../scripts/formatting.mjs": { minorUnits },
 }).exports;
 
 test("opening balance Settings previews and submits the ledger's localized amount", async () => {
@@ -31,6 +31,7 @@ test("opening balance Settings previews and submits the ledger's localized amoun
       "./review/api": { requestId: () => "fixture-request" },
       "./date-time": { today: () => view.start },
       "./live/api": {
+        json: (method, body) => ({ method, body: JSON.stringify(body) }),
         async request(_path, options) {
           const body = JSON.parse(options.body);
           if (body.action === "view") return view;

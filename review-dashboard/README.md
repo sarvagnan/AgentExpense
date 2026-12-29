@@ -1,6 +1,6 @@
 # AgentExpense dashboard
 
-A React/Vite dashboard for the JSON ledger, with Overview, Explorer, Journal, Accounts, Forecast, Review, Add, Queue and Statements. Each account keeps its own currency; totals and charts keep currencies separate. Fuel links, fund valuations and the example card statement reader are built in.
+A React/Vite dashboard for the SQLite ledger, with Overview, Explorer, Journal, Accounts, Forecast, Review, Add, Queue and Statements. Each account keeps its own currency; totals and charts keep currencies separate. Fuel links, fund valuations and the example card statement reader are built in.
 
 From the application root set `LEDGER_DIR` to an absolute ledger directory, then run `make dashboard`. The fictional `fixtures/ledgers/asha/` is the public example. JSON under `app/data/` and compressed payloads under `public/data/` are generated beneath `DASHBOARD_DATA_DIR` (default this dashboard directory). A private `app/data/.source-ledger.json` stamp records the resolved ledger path; a different source refuses before writing. Choose another output root or explicitly use `DASHBOARD_DATA_REPLACE=1` to replace data and stamp. The stamp stays out of browser assets and `/data/`. Relative output roots resolve from the caller before npm changes directory. Node follows the root `.node-version` through fnm; npm update notifications are disabled. Generated files are local; keep them out of version control. `npm --prefix review-dashboard test` runs Node unit and server-rendering checks with disposable application copies and no browser. See [tests/BROWSERS.md](tests/BROWSERS.md) for future browser coverage.
 
@@ -16,11 +16,11 @@ and redemptions contribute their recorded money value to spending.
 
 ## Routing and static builds
 
-Vite development uses `/`; production builds use `/expenses/`. `scripts/build-static-views.mjs` writes a directory index for every route because plain file servers have no SPA fallback. The browser loads the gzip JSON payloads itself; serve them as bytes without an extra Content-Encoding header. Build outputs are local artifacts. A [release](../docs/RELEASING.md#the-dashboard-page) ships its build, made with no ledger selected. The build copies data and links evidence only for a ledger with readable files; for a SQLite ledger the server provides both.
+Vite development uses `/`; production builds use `/expenses/`. `scripts/build-static-views.mjs` writes a directory index for every route because plain file servers have no SPA fallback. A [release](../docs/RELEASING.md#the-dashboard-page) ships its build. The server provides the generated payloads and ledger evidence at runtime.
 
 The sidebar and phone navigation return to the last place in Explorer, Atlas, Journal, Forecast, Accounts and Review without replaying one-time messages or opening forms. Live views such as Add, Queue and Trash open at their default addresses.
 
-The optional Python server serves the built dashboard, evidence and API; see [server/README.md](server/README.md). For local development, `EXPENSES_DEV=1 EXPENSES_PORT=8701` enables Vite's `/api/` proxy to a local server. Evidence may contain private data: use trusted access controls on any real deployment.
+The Python server serves the built dashboard, evidence and API; see [server/README.md](server/README.md). For local development, `EXPENSES_DEV=1 EXPENSES_PORT=8701` enables Vite's `/api/` proxy to a local server. Evidence may contain private data: use trusted access controls on any real deployment.
 
 ## Review storage
 

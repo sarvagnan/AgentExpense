@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { reloadData } from "../data";
 import { clientTime } from "../date-time";
 import { fetchAddPatterns } from "./add-patterns";
-import { readSnapshot, request, type SnapshotRead } from "./api";
+import { json, readSnapshot, request, type SnapshotRead } from "./api";
 import { draftsChanged } from "./use-drafts";
 export type RulePosting = {
   account: string;
@@ -237,9 +237,7 @@ export function useRuleOperation(
       const result = await request<{ data_stale?: boolean; data_pending?: boolean }>(
         "rules/operations/" + retry.current.id,
         {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(retry.current.body),
+          ...json("POST", retry.current.body),
           writeOwner: owner,
           writeHref,
           clearRetained,

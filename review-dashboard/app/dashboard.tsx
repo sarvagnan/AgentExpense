@@ -8,7 +8,7 @@ import { api as liveApi } from "./live/api";
 import { refreshUpdateStatus } from "./live/update-notice";
 import { hasExtension, moduleSettings } from "../scripts/ledger-modules.mjs";
 import { ExtensionFacts } from "./extensions";
-import { money as amountMoney, axisMoney } from "./formatting";
+import { money as amountMoney, axisMoney } from "../scripts/formatting.mjs";
 import { today, calendarMonths, formatTimestamp } from "./date-time";
 import {
   lazy,
@@ -27,7 +27,7 @@ import {
 import { createPortal } from "react-dom";
 import { dashboard as data, reloadData, type DashboardData } from "./data";
 import { useReview } from "./review/api";
-import { clearFirstRunDone } from "./first-run-state";
+import { setFirstRunDone } from "./first-run-state";
 import { useAnswerGuard } from "./live/answers";
 import { useLiveFocus } from "./live/focus";
 import { LedgerCheckBanner } from "./live/ledger-check-banner";
@@ -92,6 +92,7 @@ import {
   modalOpen,
   trapModalTab,
   useScrollMemory,
+  AppearanceButton,
   useAppearance,
   evidenceHref,
   isFileReference,
@@ -172,9 +173,7 @@ const isValidJournalSort = (value: string) =>
 
 const MONEY_IN = new Set(["Income", "Refund", "Reimbursement"]);
 /** Expenses show plain; money coming in shows "+"; transfers and reimbursable purchases move money without spending it. */
-export function signedAmount(
-  transaction: Pick<Transaction, "kind" | "amount"> & Partial<Pick<Transaction, "currency">>,
-) {
+function signedAmount(transaction: Pick<Transaction, "kind" | "amount" | "currency">) {
   return `${MONEY_IN.has(transaction.kind) ? "+" : ""}${commodityAmount(transaction.amount, transaction.currency)}`;
 }
 const amountClass = (transaction: Pick<Transaction, "kind">) =>
@@ -228,14 +227,8 @@ const journalMonthKeys = (snapshot: DashboardData = data) =>
   getMonthLookups(snapshot).journalMonthKeys;
 const spendingMonths = (snapshot: DashboardData = data) => getMonthLookups(snapshot).spendingMonths;
 const describe = (item: { description: string }) => item.description;
-const formatEntryText = (
-  item: Transaction,
-  amount: string,
-  paymentFull: string,
-  fromFull: string,
-  toFull: string,
-) =>
-  `${item.description}. ${item.category}. ${item.displayType}. ${amount}. Payment account: ${paymentFull}. From ${fromFull}. To ${toFull}. ${item.status === "Pending" ? "Unclassified" : "Cleared"}`;
+const formatEntryText = (item: Transaction, amount: string, paymentFull: string) =>
+  `${item.description}. ${item.category}. ${item.displayType}. ${amount}. Payment account: ${paymentFull}. From ${routeSide(item, -1).full}. To ${routeSide(item, 1).full}. ${item.status === "Pending" ? "Unclassified" : "Cleared"}`;
 /** The ledger's own ID. An entry in two currencies shows as two rows. */
 const storeEntryId = (item: Transaction) => item.storeId || item.id.split("-")[0];
 const searchText = (item: Transaction) =>
@@ -255,7 +248,7 @@ export function navigate(path: string) {
 export function entryMenu(
   item: Transaction,
   showDetails: () => void,
-  other: "explorer" | "journal" | null,
+  other: "explorer" | "journal",
   month: string,
 ): MenuItem[] {
   const evidence = item.sources.find(isFileReference);
@@ -271,14 +264,10 @@ export function entryMenu(
       action: () => window.open(href!, "_blank", "noopener"),
       disabled: !href,
     },
-    ...(other
-      ? [
-          {
-            label: other === "journal" ? "Show in Journal" : "Show in Explorer",
-            action: () => navigate(`${other}/?month=${month}&entry=${item.id}`),
-          },
-        ]
-      : []),
+    {
+      label: other === "journal" ? "Show in Journal" : "Show in Explorer",
+      action: () => navigate(`${other}/?month=${month}&entry=${item.id}`),
+    },
     "separator",
     { label: "Copy Entry Link", action: () => copyAndAnnounce(entryUrl(item.id), "entry link") },
     { label: "Copy Description", action: () => copyAndAnnounce(item.description, "description") },
@@ -632,7 +621,6 @@ const Sidebar = memo(function Sidebar({
           <Fragment key={view.id}>
             {index === 3 && <hr />}
             <a
-              key={view.id}
               href={`${import.meta.env.BASE_URL}${view.href}${view.carriesMonth ? query : ""}`}
               aria-current={view.id === active ? "page" : undefined}
               title={view.label}
@@ -1248,8 +1236,7 @@ const SpendingCalendar = memo(function SpendingCalendar({
         {Array.from({ length: lead }, (_, index) => (
           <span key={`lead-${index}`} />
         ))}
-        {Array.from({ length: days }, (_, index) => {
-          const date = index + 1;
+        {dates.map((date) => {
           const amount = amounts.get(date) || 0;
           return (
             <button
@@ -1313,20 +1300,7 @@ const CategoryComparison = memo(function CategoryComparison({
         return (
           <div key={item.category} className="category-row">
             <span className="category-name">{item.category}</span>
-            <span className="category-bars" aria-hidden="true">
-              <i
-                className={`bar-current${item.amount < 0 ? " net-refund" : ""}`}
-                style={{
-                  width: `${item.amount ? Math.max(1, (Math.abs(item.amount) / max) * 100) : 0}%`,
-                }}
-              />
-              {previous && (
-                <i
-                  className={`bar-previous${old < 0 ? " net-refund" : ""}`}
-                  style={{ width: `${old ? Math.max(1, (Math.abs(old) / max) * 100) : 0}%` }}
-                />
-              )}
-            </span>
+            <CategoryBars amount={item.amount} previous={previous ? old : null} max={max} />
             <span className={`category-amount${item.amount < 0 ? " credit" : ""}`}>
               {money(item.amount)}
             </span>
@@ -1345,6 +1319,32 @@ const CategoryComparison = memo(function CategoryComparison({
     </div>
   );
 });
+
+function CategoryBars({
+  amount,
+  previous,
+  max,
+}: {
+  amount: number;
+  previous: number | null;
+  max: number;
+}) {
+  const width = (value: number) => `${value ? Math.max(1, (Math.abs(value) / max) * 100) : 0}%`;
+  return (
+    <span className="category-bars" aria-hidden="true">
+      <i
+        className={`bar-current${amount < 0 ? " net-refund" : ""}`}
+        style={{ width: width(amount) }}
+      />
+      {previous !== null && (
+        <i
+          className={`bar-previous${previous < 0 ? " net-refund" : ""}`}
+          style={{ width: width(previous) }}
+        />
+      )}
+    </span>
+  );
+}
 
 /** Compare categories within each native currency; never rank amounts across currencies. */
 const MixedCategories = memo(function MixedCategories({ currents }: { currents: Month[] }) {
@@ -1378,22 +1378,11 @@ const MixedCategories = memo(function MixedCategories({ currents }: { currents: 
                   key={month.currency}
                 >
                   <span>{month.currency}</span>
-                  <span className="category-bars" aria-hidden="true">
-                    <i
-                      className={`bar-current${row.amount < 0 ? " net-refund" : ""}`}
-                      style={{
-                        width: `${row.amount ? Math.max(1, (Math.abs(row.amount) / maxima.get(month.currency)!) * 100) : 0}%`,
-                      }}
-                    />
-                    {month.comparison && (
-                      <i
-                        className={`bar-previous${old < 0 ? " net-refund" : ""}`}
-                        style={{
-                          width: `${old ? Math.max(1, (Math.abs(old) / maxima.get(month.currency)!) * 100) : 0}%`,
-                        }}
-                      />
-                    )}
-                  </span>
+                  <CategoryBars
+                    amount={row.amount}
+                    previous={month.comparison ? old : null}
+                    max={maxima.get(month.currency)!}
+                  />
                   <span>{money(row.amount, month.currency)}</span>
                   {month.comparison && (
                     <span className="category-change">
@@ -1849,15 +1838,7 @@ export const Explorer = memo(function Explorer({
                   {filtered.map((item) => {
                     const payment = paymentSide(item);
                     const amount = signedAmount(item);
-                    const from = routeSide(item, -1);
-                    const to = routeSide(item, 1);
-                    const entryText = formatEntryText(
-                      item,
-                      amount,
-                      payment.full,
-                      from.full,
-                      to.full,
-                    );
+                    const entryText = formatEntryText(item, amount, payment.full);
                     const storeId = storeEntryId(item);
                     const text = (
                       <>
@@ -2693,9 +2674,8 @@ export const Journal = memo(function Journal({
       }
       list.push(item);
     }
-    const days = [...byDate.keys()].sort((a, b) =>
-      order === "newest" ? (a === b ? 0 : b < a ? -1 : 1) : a === b ? 0 : a < b ? -1 : 1,
-    );
+    const days = [...byDate.keys()].sort();
+    if (order === "newest") days.reverse();
     const factor = sortDirection === "asc" ? 1 : -1;
     return days.map((date) => {
       const entries = byDate
@@ -2857,13 +2837,7 @@ export const Journal = memo(function Journal({
                       const to = routeSide(item, 1);
                       const payment = paymentSide(item);
                       const amount = signedAmount(item);
-                      const entryText = formatEntryText(
-                        item,
-                        amount,
-                        payment.full,
-                        from.full,
-                        to.full,
-                      );
+                      const entryText = formatEntryText(item, amount, payment.full);
                       return (
                         <tr
                           key={item.id}
@@ -3087,11 +3061,10 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
       document.removeEventListener("pointerdown", outside);
     };
   }, [more]);
-  const [appearance, setAppearance] = useAppearance();
   useEffect(() => setMore(false), [view]);
   // The first-run confirmation belongs to the first visit to Add only.
   useEffect(() => {
-    if (view !== "add") clearFirstRunDone();
+    if (view !== "add") setFirstRunDone(null);
   }, [view]);
   useWindowActivity();
   useEffect(() => {
@@ -3350,14 +3323,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
             </nav>
             {/* Quiet rows in the links' style; Settings and Close views stay the sheet's two buttons. */}
             <div className="phone-more-rows">
-              <button
-                type="button"
-                className="appearance"
-                onClick={() => setAppearance(appearance === "light" ? "dark" : "light")}
-              >
-                <Icon name={appearance === "light" ? "moon" : "sun"} />
-                {appearance === "light" ? "Dark" : "Light"} appearance
-              </button>
+              <AppearanceButton className="appearance" type="button" />
               <a
                 className="sheet-row"
                 aria-current={view === "trash" ? "page" : undefined}

@@ -479,6 +479,7 @@ test("guess card renders payment choices, duplicate entry link, missing payer an
       result: {
         audit_id: "1".repeat(32),
         description: "Willow club",
+        rule: { id: rule().id },
         next_due: "2026-12-15",
         can_undo: false,
       },

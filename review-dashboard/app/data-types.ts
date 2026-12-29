@@ -28,7 +28,6 @@ export type ExtensionValue = string | number | boolean | null;
 export type ExtensionGroups = Record<string, Record<string, ExtensionValue> | null>;
 // Runtime payload contracts must remain stable when a selected ledger has empty arrays.
 export type Provenance = {
-  auditId: string;
   text: string;
   time: string;
   savedAt: string | null;
@@ -42,7 +41,6 @@ export type DashboardTransaction = {
   provenance: Provenance | null;
   sequence: number;
   date: string;
-  originalDate: string;
   month: string;
   status: string;
   description: string;
@@ -56,12 +54,9 @@ export type DashboardTransaction = {
   paymentAccount: string;
   paymentLabel: string;
   reimbursementGroup: string;
-  reimbursementLabel: string;
   reimbursementParty: string;
-  reimbursementAmount: number;
   sources: string[];
   source: string;
-  sourceKind: string;
   sourceReference: string;
   classification: string;
   originalAmount: string;
@@ -86,17 +81,11 @@ export type DashboardData = {
     generatedAt: string;
     today: string;
     defaultMonth: string;
-    firstMonth: string;
-    lastMonth: string;
-    transactionCount: number;
   };
   months: {
     month: string;
     currency: string;
     total: number;
-    income: number;
-    investments: number;
-    recurring: number;
     count: number;
     pending: number;
     categories: { category: string; amount: number }[];
@@ -113,7 +102,6 @@ export type DashboardData = {
   forecasts: DashboardData["forecast"][];
   forecast: {
     currency: string;
-    asOf: string;
     currentMonth: string;
     daysPassed: number;
     variableAfterDay: number;

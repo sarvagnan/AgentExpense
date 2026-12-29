@@ -20,7 +20,9 @@ function savedDraftHarness(api, onAction = async () => {}) {
       : Array.isArray(n)
         ? n.flatMap(nodes)
         : [n, ...nodes(n.props?.children)];
-  const element = (type, props) => ({ type, props });
+  const ErrorText = ({ children, ...props }) =>
+    children ? { type: "p", props: { ...props, role: "alert", children } } : null;
+  const element = (type, props) => (type === ErrorText ? ErrorText(props) : { type, props });
   const patterns = { patterns: {}, people: [], accounts: [] };
   const extensions = { fuel: {} };
   Object.assign(deps, {
@@ -28,7 +30,7 @@ function savedDraftHarness(api, onAction = async () => {}) {
     "../data": {
       dashboard: { meta: { ledger: { extensions, defaultCurrency: "INR" }, accounts: {} } },
     },
-    "../ui": { money: (value) => String(value), plural: () => "", announce() {} },
+    "../ui": { ErrorText, money: (value) => String(value), plural: () => "", announce() {} },
     "../date-time": { formatTimestamp: () => "", formatCalendarDate: (value) => value },
     "./add-patterns": { fetchAddPatterns: async () => patterns },
     "./answers": { useAnswer: () => ({ flush: async () => {}, clear() {} }) },

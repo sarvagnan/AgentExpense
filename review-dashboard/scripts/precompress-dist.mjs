@@ -25,10 +25,7 @@ export function precompressFile(filePath) {
   if (gz.length < raw.length) writeFileSync(`${filePath}.gz`, gz);
 }
 
-/**
- * Recursively pre-compress build outputs under `rootDir`, skipping symlinks.
- * @param {string} rootDir
- */
+/** Skips symlinks. @param {string} rootDir */
 export function precompressDirectory(rootDir) {
   for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
     const fullPath = path.join(rootDir, entry.name);

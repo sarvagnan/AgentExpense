@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { minorUnits } from "../formatting";
-import { money } from "../ui";
+import { minorUnits } from "../../scripts/formatting.mjs";
+import { ErrorText, money } from "../ui";
 import { api, type Draft } from "./api";
 import { currenciesLinked, positiveDecimal } from "./currency-math";
 
@@ -124,11 +124,7 @@ export default function CurrencyForm({
           ? "The transfer keeps both amounts, each in its own account’s currency."
           : "A card statement will later replace an estimate with the amount actually charged."}
       </p>
-      {error && (
-        <p className="live-error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorText className="live-error">{error}</ErrorText>
       <footer className="detail-footer">
         {discard}
         <button className="button primary" disabled={blocked || busy || !valid}>

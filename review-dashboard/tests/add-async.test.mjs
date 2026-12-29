@@ -18,6 +18,15 @@ class ApiError extends Error {
     this.refusal = body?.detail;
   }
 }
+const json = (method, body) => ({
+  method,
+  ...(body === undefined
+    ? {}
+    : {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+});
 function composerFixture(overrides = {}) {
   let saved = overrides.initial || null,
     record = { id, text: "", state: "editing", files: [], declined_rules: [] };
@@ -38,6 +47,7 @@ function composerFixture(overrides = {}) {
     save: async () => ({ ...record, state: "queued" }),
     remove: async () => {
       record = { ...record, files: [] };
+      return { ...record };
     },
     cancelUpload: async () => ({ ...record }),
     ...overrides.api,
@@ -55,6 +65,7 @@ function composerFixture(overrides = {}) {
     "../../scripts/account-metadata.mjs": { paymentAccounts: () => ({}) },
     "../ui": { announce() {} },
     "./api": {
+      json,
       api,
       ApiError,
       isRemovalPending: () => false,
@@ -62,6 +73,7 @@ function composerFixture(overrides = {}) {
       request: async () => ({}),
       upload: async () => {
         record = { ...record, files: [file] };
+        return { ...record };
       },
       ...overrides.transport,
     },
@@ -368,6 +380,7 @@ test("Just added ignores held lookups after a newer visit or removal", async () 
     "../data": { dashboard: { transactions: [] } },
     "../ui": { announce() {} },
     "./api": {
+      json,
       isRemoved: () => removed,
       api: {
         get: () => {
@@ -467,6 +480,7 @@ test("Just added rule actions keep operation identity while held and reject dupl
       "../date-time": { clientTime: () => ({}) },
       "./use-drafts": { draftsChanged() {} },
       "./api": {
+        json,
         request: (path, options) => {
           const hold = deferred();
           requests.push({ path, options, ...hold });
@@ -642,15 +656,10 @@ test("useRules requests compact rules with If-None-Match and reuses cached data 
 
 test("fetchAddPatterns deduplicates per data generation, invalidates on publish and retries errors", async () => {
   let version = 1;
-  const listeners = new Set();
   const pending = [];
   const h = hookHarness("../app/live/add-patterns.ts", {
     "../data": {
       dataVersion: () => version,
-      subscribeData: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
       fetchGzipJson: (name) => {
         assert.equal(name, "add-patterns");
         const hold = deferred();
@@ -671,7 +680,6 @@ test("fetchAddPatterns deduplicates per data generation, invalidates on publish 
     assert.equal(pending.length, 1);
 
     version = 2;
-    for (const listener of listeners) listener();
     const failing = h.exports.fetchAddPatterns();
     assert.equal(pending.length, 2, "Publishing a new generation invalidates the cache");
     pending[1].reject(new Error("Temporary network error"));
@@ -860,6 +868,7 @@ test("Empty Add input skips POST /api/add/interpret and settles locally", async 
   const h = hookHarness("../app/live/add-intake.ts", {
     "../data": {},
     "./api": {
+      json,
       request: (path, options) => {
         requests.push({ path, options });
         return Promise.resolve({ kind: "expense" });

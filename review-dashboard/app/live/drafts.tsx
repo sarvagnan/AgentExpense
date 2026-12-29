@@ -1,3 +1,4 @@
+import type { FormEvent } from "react";
 import "../styles/live.css";
 import {
   FindingText,
@@ -22,6 +23,7 @@ import { buildDraftPieces, mentionsPoints, type PatternData } from "./builder";
 import { isPointsCurrency } from "../../scripts/account-metadata.mjs";
 import { commodityAmount, isCurrency } from "../../scripts/formatting.mjs";
 import {
+  ErrorText,
   Dialog,
   Icon,
   PageHeader,
@@ -33,7 +35,7 @@ import {
   dayLabel,
 } from "../ui";
 import { formatCalendarDate, formatTimestamp } from "../date-time";
-import { api, ApiError, type Draft } from "./api";
+import { api, ApiError, isRemoved, type Draft } from "./api";
 import { AgentNotice, agentBlocked, ReviewerRetry, FallbackNotice } from "./agent-status";
 import { AgentProgress } from "./agent-progress";
 import { BalanceNotice } from "./balance-refusal";
@@ -49,7 +51,6 @@ import { StatementHandover } from "./statement-handover";
 import { LABELS, SOURCES } from "./builder";
 import { type LiveDrafts } from "./use-drafts";
 import { useInteractionSnapshot } from "./interaction";
-import { isRemoved } from "./api";
 import { LedgerCheckDetail, LEDGER_CHECK_HREF } from "./ledger-check";
 import { FixInWordsButton, WordsDetail } from "../fix-in-words";
 const NO_RECORDS: string[] = [];
@@ -391,6 +392,26 @@ export function DraftDetail({
       {d.ledger_fix ? "Discard proposal" : "Discard"}
     </button>
   );
+  const feedback = (
+    <>
+      <div className="action-error-slot">
+        <ErrorText className="live-error">{error}</ErrorText>
+      </div>
+      <ActionFeedback
+        notice={discardNotice}
+        scope={["entry", "retention"]}
+        match={(item) => item.path === `drafts/${d.id}` || item.path.startsWith(`drafts/${d.id}/`)}
+      />
+    </>
+  );
+  const sendAnswer = (event: FormEvent) => {
+    event.preventDefault();
+    void act(async () => {
+      await answer.flush();
+      await api.answer(d.id, answer.text);
+      answer.clear();
+    }, "Answer sent.");
+  };
   // A correction saved before this page opened it: nothing left to edit.
   if (d.correction && openedAs === "added")
     return (
@@ -474,20 +495,7 @@ export function DraftDetail({
               {discard}
               <span />
             </div>
-            <div className="action-error-slot">
-              {error && (
-                <p className="live-error" role="alert">
-                  {error}
-                </p>
-              )}
-            </div>
-            <ActionFeedback
-              notice={discardNotice}
-              scope={["entry", "retention"]}
-              match={(item) =>
-                item.path === `drafts/${d.id}` || item.path.startsWith(`drafts/${d.id}/`)
-              }
-            />
+            {feedback}
           </section>
         </div>
       </article>
@@ -738,44 +746,16 @@ export function DraftDetail({
               </div>
               <details className="answer-differently">
                 <summary>Answer the agent instead</summary>
-                <form
-                  className="draft-question"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void act(async () => {
-                      await answer.flush();
-                      await api.answer(d.id, answer.text);
-                      answer.clear();
-                    }, "Answer sent.");
-                  }}
-                >
+                <form className="draft-question" onSubmit={sendAnswer}>
                   <label>
                     <span className="field-label">Your answer</span>
-                    <>
-                      {paymentQuestion ? (
-                        <select
-                          className="field"
-                          value={answer.text}
-                          onChange={(e) => answer.set(e.target.value)}
-                          disabled={busy}
-                        >
-                          <option value="">Choose an account</option>
-                          {payerOptions.map(([a, m]) => (
-                            <option key={a} value={a}>
-                              {m.label || a.split(":").at(-1)} ({m.currency})
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <textarea
-                          className="field"
-                          rows={3}
-                          value={answer.text}
-                          onChange={(e) => answer.set(e.target.value)}
-                          disabled={busy}
-                        />
-                      )}
-                    </>
+                    <textarea
+                      className="field"
+                      rows={3}
+                      value={answer.text}
+                      onChange={(e) => answer.set(e.target.value)}
+                      disabled={busy}
+                    />
                   </label>
                   <p className="live-hint">
                     {answer.text
@@ -821,17 +801,7 @@ export function DraftDetail({
               </div>
             </div>
           ) : d.state === "question" ? (
-            <form
-              className="draft-question"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void act(async () => {
-                  await answer.flush();
-                  await api.answer(d.id, answer.text);
-                  answer.clear();
-                }, "Answer sent.");
-              }}
-            >
+            <form className="draft-question" onSubmit={sendAnswer}>
               {d.prepared_choices?.length && !d.hand_form ? (
                 <section aria-label="Prepared entries">
                   <strong>{question?.question}</strong>
@@ -898,31 +868,29 @@ export function DraftDetail({
                     ? "Send a different answer to the agent"
                     : question?.question || "The agent needs more information."}
                 </strong>
-                <>
-                  {paymentQuestion ? (
-                    <select
-                      className="field"
-                      value={answer.text}
-                      onChange={(e) => answer.set(e.target.value)}
-                      disabled={busy}
-                    >
-                      <option value="">Choose an account</option>
-                      {payerOptions.map(([a, m]) => (
-                        <option key={a} value={a}>
-                          {m.label || a.split(":").at(-1)} ({m.currency})
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <textarea
-                      className="field"
-                      rows={3}
-                      value={answer.text}
-                      onChange={(e) => answer.set(e.target.value)}
-                      disabled={busy}
-                    />
-                  )}
-                </>
+                {paymentQuestion ? (
+                  <select
+                    className="field"
+                    value={answer.text}
+                    onChange={(e) => answer.set(e.target.value)}
+                    disabled={busy}
+                  >
+                    <option value="">Choose an account</option>
+                    {payerOptions.map(([a, m]) => (
+                      <option key={a} value={a}>
+                        {m.label || a.split(":").at(-1)} ({m.currency})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <textarea
+                    className="field"
+                    rows={3}
+                    value={answer.text}
+                    onChange={(e) => answer.set(e.target.value)}
+                    disabled={busy}
+                  />
+                )}
               </label>
               <p className="live-hint">
                 {answer.text
@@ -1025,20 +993,7 @@ export function DraftDetail({
           {d.state === "working" && progressPoll && (
             <AgentProgress path={`drafts/${d.id}`} poll={progressPoll} />
           )}
-          <div className="action-error-slot">
-            {error && (
-              <p className="live-error" role="alert">
-                {error}
-              </p>
-            )}
-          </div>
-          <ActionFeedback
-            notice={discardNotice}
-            scope={["entry", "retention"]}
-            match={(item) =>
-              item.path === `drafts/${d.id}` || item.path.startsWith(`drafts/${d.id}/`)
-            }
-          />
+          {feedback}
         </section>
         <section className="draft-words">
           <h3>Your words</h3>
@@ -1594,14 +1549,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                         rank = group.items
                           .slice(0, i)
                           .filter((item) => item.state === "queued").length,
-                        ordinal =
-                          rank === 0
-                            ? "Next"
-                            : rank === 1
-                              ? "2nd"
-                              : rank === 2
-                                ? "3rd"
-                                : `${rank + 1}th`,
+                        ordinal = ["Next", "2nd", "3rd"][rank] ?? `${rank + 1}th`,
                         tag =
                           d.ledger_fix?.state === "resolved"
                             ? "Resolved"

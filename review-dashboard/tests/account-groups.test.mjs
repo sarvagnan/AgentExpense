@@ -147,6 +147,20 @@ test("opening and closing totals and in/out for the period, per currency", () =>
   );
 });
 
+test("a commodity named like an object's own property is counted", () => {
+  for (const currency of ["constructor", "__proto__"]) {
+    const account = "Assets:Bank:Alder";
+    const group = view("Banks", {
+      entries: [
+        entry("opening", "2026-10-02", [account, 10, currency], ["Equity:Opening", -10, currency]),
+      ],
+    });
+    assert.equal(group.totals.length, 1);
+    assert.deepEqual([group.totals[0].currency, group.totals[0].closing], [currency, 10]);
+    assert.deepEqual(Object.entries(group.activity[0].changes), [[currency, 10]]);
+  }
+});
+
 test("last used, last settled, last confirmed balance and last statement", () => {
   assert.equal(view("Prepaid").accounts[0].lastUsed, "2026-10-11");
   assert.equal(

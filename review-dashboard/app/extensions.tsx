@@ -15,8 +15,7 @@ const definitions = (): ExtensionDefinition[] => dashboard.meta.extensions || []
 export const nameLabel = (name: string) =>
   name.charAt(0).toUpperCase() + name.slice(1).replaceAll("-", " ");
 
-export function valueText(field: ExtensionField, value: ExtensionValue): string {
-  if (value === null || value === undefined) return "";
+function valueText(field: ExtensionField, value: ExtensionValue): string {
   if (field.type === "yes-no") return value ? "Yes" : "No";
   if (field.type === "date" && typeof value === "string") return dayLabel(value);
   return String(value);
@@ -67,14 +66,12 @@ function Control({
   field,
   value,
   onChange,
-  disabled,
   attributes,
 }: {
   id: string;
   field: ExtensionField;
   value: ExtensionValue;
   onChange: (value: ExtensionValue) => void;
-  disabled?: boolean;
   attributes?: AriaAttributes;
 }) {
   const text =
@@ -86,73 +83,43 @@ function Control({
           : "no"
         : String(value);
   const set = (next: string) => onChange(parseValue(field, next));
-  if (field.type === "yes-no")
+  if (field.type === "yes-no" || field.type === "choice") {
+    const choices =
+      field.type === "yes-no"
+        ? [
+            ["yes", "Yes"],
+            ["no", "No"],
+          ]
+        : (field.values || []).map((option) => [option, option]);
     return (
       <select
         {...attributes}
         id={id}
         className="field"
         value={text}
-        disabled={disabled}
-        onChange={(e) => set(e.target.value)}
+        onChange={(event) => set(event.target.value)}
       >
         <option value="">Not given</option>
-        <option value="yes">Yes</option>
-        <option value="no">No</option>
-      </select>
-    );
-  if (field.type === "choice")
-    return (
-      <select
-        {...attributes}
-        id={id}
-        className="field"
-        value={text}
-        disabled={disabled}
-        onChange={(e) => set(e.target.value)}
-      >
-        <option value="">Not given</option>
-        {(field.values || []).map((option) => (
+        {choices.map(([option, label]) => (
           <option key={option} value={option}>
-            {option}
+            {label}
           </option>
         ))}
       </select>
     );
-  if (field.type === "date")
-    return (
-      <input
-        {...attributes}
-        id={id}
-        type="date"
-        className="field"
-        value={text}
-        disabled={disabled}
-        onChange={(e) => set(e.target.value)}
-      />
-    );
-  if (field.type === "whole-number")
-    return (
-      <input
-        {...attributes}
-        id={id}
-        className="field"
-        inputMode="numeric"
-        pattern="[0-9]*"
-        value={text}
-        disabled={disabled}
-        onChange={(e) => set(e.target.value.trim())}
-      />
-    );
+  }
+  const whole = field.type === "whole-number";
+  const decimal = field.type === "decimal";
   return (
     <input
       {...attributes}
       id={id}
+      type={field.type === "date" ? "date" : undefined}
       className="field"
-      inputMode={field.type === "decimal" ? "decimal" : undefined}
+      inputMode={whole ? "numeric" : decimal ? "decimal" : undefined}
+      pattern={whole ? "[0-9]*" : undefined}
       value={text}
-      disabled={disabled}
-      onChange={(e) => set(field.type === "decimal" ? e.target.value.trim() : e.target.value)}
+      onChange={(event) => set(whole || decimal ? event.target.value.trim() : event.target.value)}
     />
   );
 }
@@ -162,14 +129,12 @@ export function ExtensionFields({
   idPrefix,
   value,
   onChange,
-  disabled,
   fieldAttrs,
   fieldError,
 }: {
   idPrefix: string;
   value: ExtensionGroups;
   onChange: (value: ExtensionGroups) => void;
-  disabled?: boolean;
   fieldAttrs?: (path: string) => AriaAttributes;
   fieldError?: (path: string) => ReactNode;
 }) {
@@ -207,7 +172,6 @@ export function ExtensionFields({
                     id={id}
                     field={field}
                     value={group?.[key] ?? null}
-                    disabled={disabled}
                     onChange={(next) => update(key, next)}
                   />
                   <small className="live-hint">{field.description}</small>

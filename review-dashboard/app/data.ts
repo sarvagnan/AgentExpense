@@ -1,7 +1,7 @@
 import { hasExtension } from "../scripts/ledger-modules.mjs";
 import { setCurrentAccounts } from "../scripts/account-metadata.mjs";
 import { unpackDashboard } from "../scripts/dashboard-wire.mjs";
-import { setMoneySettings } from "./formatting";
+import { setMoneySettings } from "../scripts/formatting.mjs";
 import { setDateLocale } from "./date-time";
 import { waitForDataProgress } from "./live/api";
 // Ledger data is fetched at runtime from public/data/*.json.gz, outside the JS bundle.
@@ -231,17 +231,8 @@ export const isFuelLogLoaded = () =>
   !hasExtension(dashboard?.meta?.ledger, "fuel") ||
   (fuelLoadedSnapshot === snapshotId && fuelLoadedGeneration === publishedGeneration);
 
-export async function loadFuelLog(signal?: AbortSignal): Promise<FuelData> {
-  if (!hasExtension(dashboard?.meta?.ledger, "fuel")) {
-    fuel = emptyFuel();
-    fuelLoadedSnapshot = snapshotId;
-    fuelLoadedGeneration = publishedGeneration;
-    return fuel;
-  }
-  if (fuelLoadedSnapshot === snapshotId && fuelLoadedGeneration === publishedGeneration) {
-    return fuel;
-  }
-  signal?.throwIfAborted();
+export async function loadFuelLog(): Promise<FuelData> {
+  if (isFuelLogLoaded()) return fuel;
   const targetSnapshot = snapshotId;
   const generation = publishedGeneration;
   let shared = fuelInFlight;
@@ -267,22 +258,7 @@ export async function loadFuelLog(signal?: AbortSignal): Promise<FuelData> {
     shared = { snapshot: targetSnapshot, generation, promise };
     fuelInFlight = shared;
   }
-  if (!signal) return shared.promise;
-  return new Promise<FuelData>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) return abort();
-    signal.addEventListener("abort", abort, { once: true });
-    shared.promise.then(
-      (value) => {
-        signal.removeEventListener("abort", abort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      },
-    );
-  });
+  return shared.promise;
 }
 
 export function setData(next: { dashboard: DashboardData; fuel?: FuelData }) {
@@ -298,8 +274,7 @@ export function setData(next: { dashboard: DashboardData; fuel?: FuelData }) {
   setCurrentAccounts(dashboard.meta?.accounts);
   setDateLocale(dashboard.meta?.ledger?.locale);
   setMoneySettings(dashboard.meta?.ledger, dashboard.meta?.currencyMinorUnits);
-  version++;
-  listeners.forEach((listener) => listener());
+  notifyStatus();
 }
 
 export async function fetchGzipJson<T>(

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { dashboard } from "../data";
 import { formatCalendarDate } from "../date-time";
 import { money } from "../ui";
 export type BalanceRefusal = {
@@ -46,9 +45,7 @@ export function BalanceNotice({
   refusal: BalanceRefusal;
   children?: ReactNode;
 }) {
-  const month = new Intl.DateTimeFormat(dashboard.meta.ledger.locale || navigator.language, {
-    month: "long",
-  }).format(new Date(r.date + "T12:00:00"));
+  const month = formatCalendarDate(r.date, { month: "long" });
   return (
     <aside
       className="live-notice failure balance-refusal"

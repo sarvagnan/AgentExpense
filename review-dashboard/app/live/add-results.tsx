@@ -427,15 +427,11 @@ function ResultRow({
         <ForecastMatches payment={r.entry_id} />
       )}
       {d.receipt_reading && <ReceiptReading draft={d} onAction={live.refresh} compact />}
-      {d.receipt_reading?.state !== "question" && (
-        <RuleSaved draft={d} online={live.online} compact />
-      )}
+      {d.receipt_reading?.state !== "question" && <RuleSaved draft={d} online={live.online} />}
       {status !== "Failed" && status !== "Not an expense" && r?.explanation && (
-        <>
-          <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>
-            {more ? "Less" : "More"}
-          </button>
-        </>
+        <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>
+          {more ? "Less" : "More"}
+        </button>
       )}
       {more && <p className="result-detail">{status === "Failed" ? d.error : r?.explanation}</p>}
       {error && <p className="live-error">{error}</p>}

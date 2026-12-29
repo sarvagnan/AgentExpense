@@ -285,7 +285,7 @@ test("balanceAccounts, accountActivity, and groupView produce identical results 
     },
   ];
 
-  // Reverse/shuffle order to exercise both the fast pre-sorted path and unsorted fallback
+  // Reverse/shuffle order to check that both calculations preserve ledger order
   const shuffled = [sorted[5], sorted[2], sorted[4], sorted[0], sorted[3], sorted[1]];
 
   assert.deepStrictEqual(

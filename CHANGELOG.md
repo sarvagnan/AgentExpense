@@ -15,9 +15,12 @@ that fails and keep its output.
 ### Changed
 
 - CI and browser test containers now use Python 3.15.3 and uv 0.14.0. Every CI job reads the uv version from one place, so the weekly upgrade moves them together.
+- The first-run import counts a statement that went back to you for review as unsaved.
 
 ### Removed
 
+- The **Check references** button in the weekly review. **Edit entry** beside it opens the same field.
+- The built page no longer holds copies of the ledger's data and workbooks. It reads them from the running server.
 - The unused `POST /api/statements/{id}/keep` route. A discarded statement stays in Trash for the shared time limit.
 - About 5,200 lines of code, styles, tests and saved prompts that nothing used.
 - The pending Review data file, which no page reads. The next dashboard refresh deletes older copies. The Add suggestions file no longer repeats the ledger’s history.

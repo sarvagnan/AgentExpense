@@ -22,7 +22,11 @@ const isValidSection = (v: string) => v === "overview" || v === "rules";
 const isValidVariable = (value: string) => value === "on" || value === "off";
 const isValidTableSort = (value: string) =>
   /^(month|recorded|committed|variable|total)-(asc|desc)$/.test(value);
-import { moneyWhole as formatWhole, axisMoney as formatAxis, compactMoney } from "./formatting";
+import {
+  moneyWhole as formatWhole,
+  axisMoney as formatAxis,
+  compactMoney,
+} from "../scripts/formatting.mjs";
 import { comparisonWindows, defaultComparisonWindow, niceScale, placeLabels } from "./chart-scale";
 import {
   cumulative,
@@ -62,8 +66,7 @@ const slotName = (slot: number) => String.fromCharCode(65 + slot);
 const FOCUS = "var(--series-focus)";
 
 type Portion = DashboardData["forecast"]["variable"]["portions"][number];
-const portionLabel = (portion: Portion, days = 31) =>
-  `${portion.from}–${Math.min(portion.to, days)}`;
+const portionLabel = (portion: Portion) => `${portion.from}–${portion.to}`;
 
 const Forecast = memo(function Forecast({
   online,
@@ -243,24 +246,13 @@ const ForecastChart = memo(function ForecastChart({
   }, [hasHistory]);
 
   const geometry = useMemo(() => {
-    let minVal = Infinity;
-    let maxVal = -Infinity;
-    for (const line of visibleLines) {
-      for (const point of line.points) {
-        if (point.value < minVal) minVal = point.value;
-        if (point.value > maxVal) maxVal = point.value;
-      }
-    }
-    for (const point of focusRecorded) {
-      if (point.value < minVal) minVal = point.value;
-      if (point.value > maxVal) maxVal = point.value;
-    }
-    for (const point of focusForecast) {
-      if (point.value < minVal) minVal = point.value;
-      if (point.value > maxVal) maxVal = point.value;
-    }
+    const values = [
+      ...visibleLines.flatMap((line) => line.points.map((point) => point.value)),
+      ...focusRecorded.map((point) => point.value),
+      ...focusForecast.map((point) => point.value),
+    ];
     // A nice-number axis from this currency's own data, never a fixed step.
-    const { low, top, ticks } = niceScale(minVal, maxVal, 6);
+    const { low, top, ticks } = niceScale(Math.min(...values), Math.max(...values), 6);
     const compactChart = chartWidth < 520;
     const W = chartWidth;
     const H = 340;
@@ -1222,31 +1214,25 @@ const CurrencyForecast = memo(function CurrencyForecast({
     [comparedParam],
   );
   const setAssigned = useCallback(
-    (
-      update:
-        | Record<string, number>
-        | ((current: Record<string, number>) => Record<string, number>),
-    ) => {
-      const next = typeof update === "function" ? update(assigned) : update;
+    (next: Record<string, number>) => {
       const slots = Array.from({ length: 5 }, () => "");
       for (const [month, slot] of Object.entries(next)) slots[slot] = month;
       while (slots.length && !slots.at(-1)) slots.pop();
       setComparedParam(slots.join(",") || "none");
     },
-    [assigned, setComparedParam],
+    [setComparedParam],
   );
   const toggle = useCallback(
-    (month: string) =>
-      setAssigned((current) => {
-        const next = { ...current };
-        if (month in next) delete next[month];
-        else {
-          const free = SLOTS.findIndex((_, slot) => !Object.values(next).includes(slot));
-          if (free >= 0) next[month] = free;
-        }
-        return next;
-      }),
-    [setAssigned],
+    (month: string) => {
+      const next = { ...assigned };
+      if (month in next) delete next[month];
+      else {
+        const free = SLOTS.findIndex((_, slot) => !Object.values(next).includes(slot));
+        if (free >= 0) next[month] = free;
+      }
+      setAssigned(next);
+    },
+    [assigned, setAssigned],
   );
   const clearAssigned = useCallback(() => setAssigned({}), [setAssigned]);
   const showLatest = useCallback(

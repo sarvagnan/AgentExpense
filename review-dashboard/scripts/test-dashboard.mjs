@@ -1,7 +1,6 @@
 import { useProjectNode } from "../../scripts/node-toolchain.mjs";
 useProjectNode();
-import { ensureTestRoot } from "../../scripts/test-run.mjs";
-ensureTestRoot();
+import "../../scripts/test-run.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { applicationRoot, ledgerRoot } from "../../scripts/project-paths.mjs";

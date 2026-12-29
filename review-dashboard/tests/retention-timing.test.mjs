@@ -204,6 +204,15 @@ function component(file, name, dependencies = {}) {
     },
   };
 }
+const json = (method, body) => ({
+  method,
+  ...(body === undefined
+    ? {}
+    : {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+});
 const weeklyStatus = { enabled: false, day: "Monday" };
 const item = {
   id: "a".repeat(32),
@@ -226,6 +235,7 @@ test("Trash late list cannot resurrect a restored item", async () => {
   const old = deferred();
   const h = component("../app/live/retention.tsx", "default", {
     "./api": {
+      json,
       request: async (path) =>
         path === "trash" ? (++read === 2 ? old.promise : { items: read === 1 ? [item] : [] }) : {},
     },
@@ -254,6 +264,7 @@ test("Trash Restore retries retain operation identity after a lost committed res
   const operations = [];
   const h = component("../app/live/retention.tsx", "default", {
     "./api": {
+      json,
       request: async (path) => {
         if (path === "trash") return { items: listed };
         operations.push(path);
@@ -287,7 +298,7 @@ test("A committed retention result with stale dashboard data waits for an idempo
     reads = 0,
     changed = 0;
   const h = component("../app/live/retention-notice.tsx", "default", {
-    "./api": { request: async () => (stale ? { data_stale: true } : {}) },
+    "./api": { json, request: async () => (stale ? { data_stale: true } : {}) },
     "../date-time": { clientTime: () => ({}) },
     "../data": {
       reloadData: async () => {
@@ -333,6 +344,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
       reloadData: async () => {},
     },
     "./live/api": {
+      json,
       request: async (path) => {
         if (path === "settings/retention") return limits;
         if (path === "review/weekly?limit=1") return weeklyStatus;

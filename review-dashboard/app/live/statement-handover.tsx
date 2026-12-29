@@ -1,3 +1,4 @@
+import { ErrorText } from "../ui";
 import { useState } from "react";
 import { statementsApi, statementHref } from "./statements-api";
 /** Handover is a write; the resulting session is a real browser destination. */
@@ -21,11 +22,7 @@ export function StatementHandover({ draftId }: { draftId: string }) {
         {busy ? "Opening Queue…" : "Reconcile in Queue"}
       </button>
       <p className="live-hint">The file moves to a statement session.</p>
-      {error && (
-        <p className="live-error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorText className="live-error">{error}</ErrorText>
     </div>
   );
 }

@@ -52,6 +52,8 @@ async function navigation(start) {
       "./live/pending-actions": {},
       "./dashboard": { __esModule: true, default: () => null },
       "./ui": {
+        plainClick: ({ button, metaKey, ctrlKey, shiftKey, altKey }) =>
+          button === 0 && !metaKey && !ctrlKey && !shiftKey && !altKey,
         sessionRead: (key) => storage.get(key) ?? null,
         sessionWrite: (key, value) => storage.set(key, value),
         useAppearance() {},

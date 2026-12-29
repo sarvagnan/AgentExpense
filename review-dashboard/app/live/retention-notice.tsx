@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { clientTime } from "../date-time";
-import { Icon } from "../ui";
-import { request } from "./api";
+import { ErrorText, Icon } from "../ui";
+import { json, request } from "./api";
 import type { WriteOwner } from "./direct-writes";
 import { useCommittedError, useWriteCompletion } from "./write-completion";
 
@@ -41,9 +41,7 @@ export async function retentionOperation(
   const result = await request<RetentionResult>(
     `retention/operations/${id}`,
     {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(operations.get(id)),
+      ...json("POST", operations.get(id)),
       writeOwner: owner,
     },
     120000,
@@ -56,16 +54,13 @@ export async function retentionOperation(
 }
 
 // The notice outlives the page that showed it (Explorer → Journal), so its state lives here.
-let notice: RetentionResult | null = null,
-  listening = false;
+let notice: RetentionResult | null = null;
 const listeners = new Set<() => void>();
 const setNotice = (next: RetentionResult | null) => {
   notice = next;
   listeners.forEach((listener) => listener());
 };
-function listen() {
-  if (listening || typeof window === "undefined") return;
-  listening = true;
+if (typeof window !== "undefined") {
   window.addEventListener("entry-trashed", (event) =>
     setNotice((event as CustomEvent<RetentionResult>).detail),
   );
@@ -74,7 +69,6 @@ function listen() {
     if (notice?.item_id && ids.includes(notice.item_id)) setNotice(null);
   });
 }
-listen();
 
 export function RetentionNotice() {
   const op = useRef<string | null>(null);
@@ -90,7 +84,6 @@ export function RetentionNotice() {
     },
   );
   useEffect(() => {
-    listen();
     const update = () => {
       setCurrent(notice);
       setError("");
@@ -133,11 +126,7 @@ export function RetentionNotice() {
           <a href={`${import.meta.env.BASE_URL}trash/?item=${current.item_id}`}>Open Trash</a>
         </div>
         <div className="action-error-slot">
-          {error && (
-            <p role="alert" className="live-error">
-              {error}
-            </p>
-          )}
+          <ErrorText className="live-error">{error}</ErrorText>
         </div>
       </div>
     </div>

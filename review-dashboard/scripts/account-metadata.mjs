@@ -53,8 +53,6 @@ export const accountLabel = (account, accounts = EMPTY_ACCOUNTS) => {
   return label;
 };
 
-export const accountKind = (account, accounts = EMPTY_ACCOUNTS) => accounts[account]?.kind;
-
 export function expenseCategory(account, accounts = EMPTY_ACCOUNTS) {
   const entry = cacheFor(accounts);
   const cached = entry.categories.get(account);
@@ -77,28 +75,6 @@ export function expenseCategory(account, accounts = EMPTY_ACCOUNTS) {
   if (entry.categories.size < 4096) entry.categories.set(account, result);
   return result;
 }
-
-const segmentCache = new Map();
-const lowerSegments = (account) => {
-  let segments = segmentCache.get(account);
-  if (!segments) {
-    if (segmentCache.size >= 4096) segmentCache.clear();
-    segments = account.toLowerCase().split(":");
-    segmentCache.set(account, segments);
-  }
-  return segments;
-};
-
-export const hasSegment = (account, words) => {
-  const segments = lowerSegments(account);
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i];
-    for (let j = 0; j < words.length; j++) {
-      if (segment === words[j].toLowerCase()) return true;
-    }
-  }
-  return false;
-};
 
 /** @returns {Record<string, any>} */
 export const paymentAccounts = (accounts = EMPTY_ACCOUNTS) => {

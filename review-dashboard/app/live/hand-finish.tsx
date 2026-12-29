@@ -1,13 +1,13 @@
-import { discardEdit } from "./edit-recovery";
+import { discardEdit, editRecoveryNames } from "./edit-recovery";
 import { subscribeWrites, writeSnapshot, dismissWrite, retryWrite } from "./direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-state";
 import { ActionFeedback, PendingLabel } from "./pending-actions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BalanceNotice, balanceSource, type BalanceRefusal } from "./balance-refusal";
 import { formatCalendarDate } from "../date-time";
-import { ApiError } from "./api";
+import { json, ApiError } from "./api";
 import { dashboard } from "../data";
-import { Dialog, Icon, plural, copyAndAnnounce, dayLabel } from "../ui";
+import { ErrorText, Dialog, Icon, plural, copyAndAnnounce, dayLabel } from "../ui";
 import { AccountField } from "./account-field";
 import { ExtensionFields } from "../extensions";
 import { SuggestionBanner } from "../review/suggestion-diff";
@@ -236,10 +236,9 @@ export default function HandFinish({
       reason: "",
       files: [] as Draft["files"],
     });
-  const operation = useRef(draft.id),
-    uncertainCorrection = useRef<string | null>(null);
+  const uncertainCorrection = useRef<string | null>(null);
   const writePath = correction
-    ? `entries/${correction.entry_id}/corrections/${operation.current}`
+    ? `entries/${correction.entry_id}/corrections/${draft.id}`
     : `drafts/${draft.id}/hand-add`;
   const pendingSave = useCallback(
     () =>
@@ -357,9 +356,7 @@ export default function HandFinish({
           token.current = result.claim_token;
           void api
             .release(draft.id, result.claim_token)
-            .then(() => {
-              if (ownsGeneration()) clearClaim();
-            })
+            .then(clearClaim)
             .catch(() => {});
           return;
         }
@@ -375,21 +372,18 @@ export default function HandFinish({
       .catch((e) => {
         if (active.current && ownsGeneration()) setError(e.message);
       });
+    const canRelease = () =>
+      !saved.current &&
+      !submitting.current &&
+      !cancelling.current &&
+      !discarding.current &&
+      !pendingSave() &&
+      token.current;
     const leave = () => {
       stopAutosave();
-      if (
-        !saved.current &&
-        !submitting.current &&
-        !cancelling.current &&
-        !discarding.current &&
-        !pendingSave() &&
-        token.current &&
-        ownsGeneration()
-      ) {
+      if (canRelease() && ownsGeneration()) {
         void fetch(apiUrl(`drafts/${draft.id}/release`), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ claim_token: token.current, proposal: latest.current }),
+          ...json("POST", { claim_token: token.current, proposal: latest.current }),
           keepalive: true,
         }).catch(() => {});
       }
@@ -400,14 +394,7 @@ export default function HandFinish({
       active.current = false;
       stopAutosave();
       window.removeEventListener("pagehide", leave);
-      if (
-        !saved.current &&
-        !submitting.current &&
-        !cancelling.current &&
-        !discarding.current &&
-        !pendingSave() &&
-        token.current
-      )
+      if (canRelease())
         void chain.current
           .catch(() => {})
           .then(() => {
@@ -553,13 +540,13 @@ export default function HandFinish({
       submitting.current = true;
       stopAutosave();
       offeredSave.current = { form: submitted, extras: submittedExtras };
-      const names = ["form", "sources", "reason", "version"].map((field) => recovery + "-" + field);
+      const names = editRecoveryNames(draft.id);
       const options = { clearRetained: retainedSnapshot(names) };
       if (correction) {
         uncertainCorrection.current = JSON.stringify({ form: submitted, sources, reason });
         await api.correct(
           correction.entry_id,
-          operation.current,
+          draft.id,
           {
             version: baseVersion || correction.version,
             proposal: { ...submitted, "new-accounts": result.new_accounts },
@@ -616,14 +603,7 @@ export default function HandFinish({
   useEffect(() => {
     const complete = (event: Event) => {
       const detail = (event as CustomEvent<{ path: string; result: CorrectionResult }>).detail;
-      if (
-        detail?.path !==
-          (correction
-            ? `entries/${correction.entry_id}/corrections/${operation.current}`
-            : `drafts/${draft.id}/hand-add`) ||
-        saved.current
-      )
-        return;
+      if (detail?.path !== writePath || saved.current) return;
       saved.current = true;
       uncertainCorrection.current = null;
       clearClaim();
@@ -632,14 +612,10 @@ export default function HandFinish({
     };
     window.addEventListener("direct-write-saved", complete);
     return () => window.removeEventListener("direct-write-saved", complete);
-  }, [draft.id, correction, clearClaim, onCorrected]);
+  }, [writePath, correction, clearClaim, onCorrected]);
   async function back() {
-    clearRetained(["form", "sources", "reason", "version"].map((field) => recovery + "-" + field));
-    if (submitting.current || pendingSave()) {
-      await onDone();
-      return;
-    }
-    if (saved.current) {
+    clearRetained(editRecoveryNames(draft.id));
+    if (submitting.current || pendingSave() || saved.current) {
       await onDone();
       return;
     }
@@ -669,7 +645,7 @@ export default function HandFinish({
       !token.current
     )
       return;
-    const names = ["form", "sources", "reason", "version"].map((field) => recovery + "-" + field),
+    const names = editRecoveryNames(draft.id),
       retained = retainedSnapshot(names);
     cancelling.current = true;
     stopAutosave();
@@ -899,11 +875,7 @@ export default function HandFinish({
 
         {!correction && (
           <div className="action-error-slot">
-            {error && (
-              <p role="alert" className="live-error">
-                {error}
-              </p>
-            )}
+            <ErrorText className="live-error">{error}</ErrorText>
           </div>
         )}
         {!form || !entry ? (
@@ -982,6 +954,11 @@ export default function HandFinish({
                 foreign-currency posting.
               </p>
               {entry.postings.map((p, i) => {
+                const editPosting = (patch: Partial<typeof p>) => {
+                  const postings = entry.postings.slice();
+                  postings[i] = { ...p, ...patch };
+                  return { ...form, entry: { ...entry, postings } };
+                };
                 const path = `entry.postings.${i}`;
                 const failed = issue?.field?.startsWith(path + ".") ? issue.field : null;
                 return (
@@ -1001,17 +978,7 @@ export default function HandFinish({
                         (!!correction?.locked && !!dashboard.meta.accounts[p.account]?.kind) ||
                         locks.some((l) => l.posting === i)
                       }
-                      onChange={(account) =>
-                        change({
-                          ...form,
-                          entry: {
-                            ...entry,
-                            postings: entry.postings.map((row, n) =>
-                              n === i ? { ...row, account } : row,
-                            ),
-                          },
-                        })
-                      }
+                      onChange={(account) => change(editPosting({ account }))}
                     />
                     {(["amount", "commodity"] as const).map((key) => {
                       const field = path + "." + key,
@@ -1027,10 +994,7 @@ export default function HandFinish({
                             inputMode={key === "amount" ? "decimal" : undefined}
                             value={p[key]}
                             onChange={(e) => {
-                              const postings = entry.postings.map((row, n) =>
-                                n === i ? { ...row, [key]: e.target.value } : row,
-                              );
-                              const next = { ...form, entry: { ...entry, postings } };
+                              const next = editPosting({ [key]: e.target.value });
                               const metadata = form["account-metadata"]?.[p.account];
                               if (key === "commodity" && metadata?.kind === "points")
                                 next["account-metadata"] = {
@@ -1070,20 +1034,11 @@ export default function HandFinish({
                         disabled={!!correction?.locked || locks.some((l) => l.posting === i)}
                         checked={!!p.cost}
                         onChange={(e) =>
-                          change({
-                            ...form,
-                            entry: {
-                              ...entry,
-                              postings: entry.postings.map((row, n) =>
-                                n === i
-                                  ? {
-                                      ...row,
-                                      cost: e.target.checked ? { amount: "", commodity: "" } : null,
-                                    }
-                                  : row,
-                              ),
-                            },
-                          })
+                          change(
+                            editPosting({
+                              cost: e.target.checked ? { amount: "", commodity: "" } : null,
+                            }),
+                          )
                         }
                       />
                       Total cost
@@ -1102,17 +1057,7 @@ export default function HandFinish({
                               className="field"
                               value={p.cost![key]}
                               onChange={(e) =>
-                                change({
-                                  ...form,
-                                  entry: {
-                                    ...entry,
-                                    postings: entry.postings.map((row, n) =>
-                                      n === i
-                                        ? { ...row, cost: { ...row.cost!, [key]: e.target.value } }
-                                        : row,
-                                    ),
-                                  },
-                                })
+                                change(editPosting({ cost: { ...p.cost!, [key]: e.target.value } }))
                               }
                               required
                             />
@@ -1486,11 +1431,7 @@ export default function HandFinish({
             <p role="status" aria-live="polite">
               {unknownCorrection ? unknownSaveText : ""}
             </p>
-            {error && (
-              <p role="alert" className="live-error">
-                {error}
-              </p>
-            )}
+            <ErrorText className="live-error">{error}</ErrorText>
           </div>
         )}
         {refusal && (
@@ -1556,11 +1497,7 @@ export default function HandFinish({
           notice={checkingSave ? "Accepted. Checking…" : undefined}
           retryAllowed={!changedUncertain && !busy && (matchesOfferedSave || !offeredSave.current)}
           scope="entry"
-          path={
-            correction
-              ? `entries/${correction.entry_id}/corrections/${operation.current}`
-              : `drafts/${draft.id}/hand-add`
-          }
+          path={writePath}
         />
         {!form && (
           <button className="button" onClick={() => void onDone()}>

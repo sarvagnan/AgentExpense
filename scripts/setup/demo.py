@@ -249,7 +249,6 @@ class Demo:
             self.run(
                 ["npm", "--prefix", str(self.dashboard), "run", "build"], "build.log"
             )
-        # The static views read the readable files, so the ledger moves into SQLite last.
         self.run(
             [
                 sys.executable,

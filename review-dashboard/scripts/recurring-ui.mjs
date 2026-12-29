@@ -152,16 +152,7 @@ export function stripAmountDates(text, locale = "en", calendar) {
     ),
     " ",
   );
-  const names = (
-    calendar?.months ||
-    Array.from({ length: 12 }, (_, i) =>
-      ["long", "short"].map((month) =>
-        new Intl.DateTimeFormat(locale, { month, timeZone: "UTC" })
-          .format(new Date(Date.UTC(2026, i, 1)))
-          .replace(/\.$/, ""),
-      ),
-    ).flat()
-  )
+  const names = calendar.months
     .sort((a, b) => b.length - a.length)
     .map(escape)
     .join("|");
@@ -179,11 +170,8 @@ export function amountSeparators(
   locale = "en",
   calendar = calendars[locale.split("-")[0]] || calendars.en,
 ) {
-  const parts = new Intl.NumberFormat(locale).formatToParts(1234.5);
-  return {
-    decimal: calendar?.decimal || parts.find((part) => part.type === "decimal")?.value,
-    group: calendar?.group ?? parts.find((part) => part.type === "group")?.value,
-  };
+  const { decimal, group } = calendar;
+  return { decimal, group };
 }
 export function textAmounts(text, locale = "en", calendar) {
   calendar ||= calendars[locale.split("-")[0]] || calendars.en;
@@ -439,15 +427,10 @@ function indexVaryingTransactions(transactions, accounts) {
 }
 
 function cachedVaryingIndex(transactions, accounts) {
-  const key = accounts && typeof accounts === "object" ? accounts : EMPTY_ACCOUNTS;
-  let byList = varyingIndexCache.get(key);
-  if (!byList) {
-    byList = new WeakMap();
-    varyingIndexCache.set(key, byList);
-  }
+  const byList = entryCacheFor(varyingIndexCache, accounts);
   let index = byList.get(transactions);
   if (!index || index.length !== transactions.length) {
-    index = indexVaryingTransactions(transactions, key);
+    index = indexVaryingTransactions(transactions, accounts);
     byList.set(transactions, index);
   }
   return index;

@@ -1,4 +1,4 @@
-import { useCommittedError } from "./live/write-completion";
+import { useCommittedError, useWriteCompletion, writeOwnedBy } from "./live/write-completion";
 import { useActionGuard } from "./live/interaction";
 import { retryWrite, writeSnapshot, type WriteOwner } from "./live/direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./live/retained-state";
@@ -8,16 +8,16 @@ import currencies from "../../schema/currencies.json";
 import { isCurrency } from "../scripts/formatting.mjs";
 import { dashboard, dataStatus } from "./data";
 import {
+  ErrorText,
   Dialog,
-  Icon,
   announce,
   money,
   plural,
-  useAppearance,
+  AppearanceButton,
   useDocumentScrollLock,
   useQueryState,
 } from "./ui";
-import { request } from "./live/api";
+import { json, request } from "./live/api";
 import "./styles/live.css";
 import { retentionOperation, type Limits } from "./live/retention-notice";
 import { agentIdentity, type AgentStatus } from "./live/agent-status";
@@ -26,7 +26,7 @@ async function saveSetting(path: string, body: unknown, owner: WriteOwner) {
   await request(
     path,
     {
-      ...post(body),
+      ...json("POST", body),
       writeOwner: owner,
       clearRetained: retainedSnapshot(
         path === "settings/name"
@@ -40,11 +40,6 @@ async function saveSetting(path: string, body: unknown, owner: WriteOwner) {
   );
 }
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const post = (body: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-});
 export function CurrencyOptions({ current }: { current: string }) {
   return (
     <>
@@ -188,7 +183,7 @@ export function BasicSettings({
     let alive = true;
     setEffects(null);
     setPreviewError("");
-    void request<Effects>("settings/retention-preview", post(limits)).then(
+    void request<Effects>("settings/retention-preview", json("POST", limits)).then(
       (value) => {
         if (alive) setEffects(value);
       },
@@ -200,7 +195,6 @@ export function BasicSettings({
       alive = false;
     };
   }, [limits, changed, previewRevision]);
-  const [appearance, setAppearance] = useAppearance();
   const [busy, setBusy] = useState(false),
     [error, setError] = useCommittedError(
       (write) =>
@@ -223,35 +217,27 @@ export function BasicSettings({
         : `${otherAccounts.map(([path, meta]) => `${meta.label || path.split(":").at(-1)} (${meta.currency})`).join(", ")} keep their own currencies.`;
   const latest = useRef({ name, currency, limits, schedule });
   latest.current = { name, currency, limits, schedule };
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    const saved = (event: Event) => {
-      const detail = (event as CustomEvent<{ path: string; body: string; previousReason: string }>)
-        .detail;
-      if (!detail) return;
-      const body = JSON.parse(detail.body || "{}");
-      if (detail.path === "settings/name" && latest.current.name.trim() === body.name)
+  useWriteCompletion(
+    ({ path }) =>
+      path === "settings/name" ||
+      path === "settings/default-currency" ||
+      path.startsWith("retention/operations/"),
+    ({ path, body: text }) => {
+      const body = JSON.parse(text || "{}");
+      if (path === "settings/name" && latest.current.name.trim() === body.name)
         setDirty((value) => ({ ...value, name: false }));
-      if (detail.path === "settings/default-currency" && latest.current.currency === body.currency)
+      if (path === "settings/default-currency" && latest.current.currency === body.currency)
         setDirty((value) => ({ ...value, currency: false }));
       if (
-        detail.path.startsWith("retention/operations/") &&
+        path.startsWith("retention/operations/") &&
         body.action === "settings" &&
         JSON.stringify(latest.current.limits) === JSON.stringify(body.limits)
       ) {
         savedLimits(body.limits);
         setDirty((value) => ({ ...value, limits: false }));
       }
-    };
-    window.addEventListener("direct-write-saved", saved);
-    return () => window.removeEventListener("direct-write-saved", saved);
-  }, []);
+    },
+  );
   async function save(confirmed?: string) {
     if (!canSave) return;
     if (token && confirmed !== token) {
@@ -266,22 +252,11 @@ export function BasicSettings({
     try {
       const writes: Promise<void>[] = [];
       if (area === "ledger" && dirty.name)
-        writes.push(
-          saveSetting("settings/name", { name: name.trim() }, owner).then(() => {
-            if (mounted.current && latest.current.name === name)
-              setDirty((value) => ({ ...value, name: false }));
-          }),
-        );
+        writes.push(saveSetting("settings/name", { name: name.trim() }, owner));
       if (area === "ledger" && dirty.currency)
-        writes.push(
-          saveSetting("settings/default-currency", { currency }, owner).then(() => {
-            if (mounted.current && latest.current.currency === currency)
-              setDirty((value) => ({ ...value, currency: false }));
-          }),
-        );
+        writes.push(saveSetting("settings/default-currency", { currency }, owner));
       if (area === "retention" && (changed || dirty.limits)) {
-        const limitsKey = JSON.stringify(limits),
-          signature = JSON.stringify([limits, confirmed]);
+        const signature = JSON.stringify([limits, confirmed]);
         if (limitRetry.current?.signature !== signature) {
           const kept = writeSnapshot()
             .filter(
@@ -310,8 +285,6 @@ export function BasicSettings({
             owner,
           ).then(() => {
             savedLimits(limits);
-            if (mounted.current && JSON.stringify(latest.current.limits) === limitsKey)
-              setDirty((value) => ({ ...value, limits: false }));
             if (limitRetry.current?.signature === signature) limitRetry.current = null;
           }),
         );
@@ -330,7 +303,7 @@ export function BasicSettings({
       }
       await Promise.all(writes);
       announce("Settings saved.");
-      if (mounted.current && JSON.stringify(latest.current) === submitted) {
+      if (guard.mounted() && JSON.stringify(latest.current) === submitted) {
         onDirty(false);
         if (guard.unchanged(ticket)) {
           clearSettingsDraft();
@@ -484,35 +457,20 @@ export function BasicSettings({
                 onToggle: () => setShown(shown === key ? "" : key),
               }),
             )}
-            {previewError && (
-              <p className="live-error" role="alert">
-                {previewError}
-              </p>
-            )}
+            <ErrorText className="live-error">{previewError}</ErrorText>
             <p className="live-hint">Time limits are shared by every device using this ledger.</p>
           </section>
         )}
         {area === "ledger" && (
           <section className="settings-section">
-            <button
-              type="button"
-              className="button appearance"
-              onClick={() => setAppearance(appearance === "light" ? "dark" : "light")}
-            >
-              <Icon name={appearance === "light" ? "moon" : "sun"} />
-              {appearance === "light" ? "Dark" : "Light"} appearance
-            </button>
+            <AppearanceButton className="button appearance" type="button" />
             <p className="live-hint">
               Appearance changes immediately in this browser. Other settings are shared.
             </p>
           </section>
         )}
         <div className="action-error-slot">
-          {error && (
-            <p className="live-error" role="alert">
-              {error}
-            </p>
-          )}
+          <ErrorText className="live-error">{error}</ErrorText>
         </div>
       </div>
       <ActionFeedback
@@ -714,31 +672,23 @@ export function AccountCurrency({ account, onClose }: { account: string; onClose
       (write) => write.path === "accounts/currency" && JSON.parse(write.body).account === account,
     ),
     [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const saved = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{ id: string; path: string; body: string; previousReason: string }>
-      ).detail;
-      if (detail?.path !== "accounts/currency") return;
-      const job = writeSnapshot().find((item) => item.id === detail.id),
-        body = JSON.parse(detail.body);
-      if (
-        body.account !== account ||
-        (job?.owner?.id !== owner.id && !job?.owners?.some((value) => value.id === owner.id))
-      )
-        return;
-      setDetails((value) => (value ? { ...value, currency: body.currency } : value));
+  useWriteCompletion(
+    (write) =>
+      write.path === "accounts/currency" &&
+      JSON.parse(write.body).account === account &&
+      writeOwnedBy(write, owner),
+    (write) => {
+      const { currency: savedCurrency } = JSON.parse(write.body);
+      setDetails((value) => (value ? { ...value, currency: savedCurrency } : value));
       if (selectedAccount.split("|")[0] === account)
         setSelectedAccount(
-          body.currency === dashboard.meta.ledger.defaultCurrency
+          savedCurrency === dashboard.meta.ledger.defaultCurrency
             ? account
-            : `${account}|${body.currency}`,
+            : `${account}|${savedCurrency}`,
           "replace",
         );
-    };
-    window.addEventListener("direct-write-saved", saved);
-    return () => window.removeEventListener("direct-write-saved", saved);
-  }, [account, owner.id, selectedAccount]);
+    },
+  );
   useEffect(() => {
     const controller = new AbortController();
     void request<AccountDetails>(`accounts/details?account=${encodeURIComponent(account)}`, {
@@ -774,7 +724,6 @@ export function AccountCurrency({ account, onClose }: { account: string; onClose
     setError("");
     try {
       await saveSetting("accounts/currency", { account, currency }, owner);
-      setDetails((value) => (value ? { ...value, currency } : value));
       if (selectedAccount.split("|")[0] === account)
         setSelectedAccount(
           currency === dashboard.meta.ledger.defaultCurrency ? account : `${account}|${currency}`,
@@ -788,7 +737,6 @@ export function AccountCurrency({ account, onClose }: { account: string; onClose
       setBusy(false);
     }
   }
-  const close = () => onClose();
   return (
     <form
       className="settings-form"
@@ -853,11 +801,7 @@ export function AccountCurrency({ account, onClose }: { account: string; onClose
           </>
         )}
         <div className="action-error-slot">
-          {error && (
-            <p className="live-error" role="alert">
-              {error}
-            </p>
-          )}
+          <ErrorText className="live-error">{error}</ErrorText>
         </div>
       </div>
       <ActionFeedback
@@ -868,7 +812,7 @@ export function AccountCurrency({ account, onClose }: { account: string; onClose
         onRetry={(item) => void retryWrite(item.id)}
       />
       <footer className="dialog-footer">
-        <button type="button" className="button" onClick={close}>
+        <button type="button" className="button" onClick={() => onClose()}>
           {details?.currencyEditable ? "Cancel" : "Done"}
         </button>
         {details?.currencyEditable && (

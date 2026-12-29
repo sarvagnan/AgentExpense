@@ -1,5 +1,4 @@
-import * as React from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reloadData, observeDataStatus, savedViewRevision } from "../data";
 import {
   api,
@@ -16,8 +15,6 @@ import type { AgentStatus } from "./agent-status";
 import { statementsApi, type StatementQueueItem } from "./statements-api";
 import type { LedgerCheckStatus } from "./ledger-check";
 
-const useStableMemo: typeof React.useMemo =
-  typeof React.useMemo === "function" ? React.useMemo : (factory) => factory();
 const payloadSignature = (value: unknown) =>
   value === undefined ? "undefined" : JSON.stringify(value);
 const INITIAL_AGENT: AgentStatus = { state: "checking", reason: null };
@@ -45,6 +42,7 @@ export const isRunning = (d: Draft) =>
   d.state === "working";
 export const newestFirst = (drafts: Draft[]) =>
   [...drafts].sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+const RUNNING_POLL_MS = 3000;
 const reviewWaiting = (review?: ReviewQueue) =>
   review?.items.some((item) => item.followup === "waiting");
 /** The background ledger check counts as running work: its result shows within three seconds. */
@@ -58,7 +56,7 @@ export const pollDelay = (
   drafts.some(isRunning) ||
   statements.some((s) => ["reading", "applying", "agent_waiting"].includes(s.state)) ||
   !!ledgerCheck?.checking
-    ? 3000
+    ? RUNNING_POLL_MS
     : 30000;
 /** The optional check never breaks the poll: an error keeps its last status (none at first). */
 const NO_CHECK: LedgerCheckStatus = { available: false, checking: false, item: null };
@@ -207,7 +205,6 @@ export function useDrafts(ready = true) {
               setStatements(nextStatements);
             }
           }
-          if (!mounted.current || token !== runToken.current) return;
           setOnline((prev) => (prev === true ? prev : true));
           setError((prev) => (prev === "" ? prev : ""));
           latest.current = next;
@@ -297,11 +294,7 @@ export function useDrafts(ready = true) {
       retry.current = undefined;
     };
   }, [abortActive, runRefresh]);
-  const running =
-    !!reviewWaiting(review) ||
-    drafts.some(isRunning) ||
-    statements.some((s) => ["reading", "applying", "agent_waiting"].includes(s.state)) ||
-    !!ledgerCheck?.checking;
+  const running = pollDelay(drafts, statements, ledgerCheck, review) === RUNNING_POLL_MS;
   useEffect(() => {
     if (!ready) return;
     let timer: ReturnType<typeof setTimeout>;
@@ -386,7 +379,7 @@ export function useDrafts(ready = true) {
     },
     [refresh],
   );
-  return useStableMemo(
+  return useMemo(
     () => ({
       agent,
       review,

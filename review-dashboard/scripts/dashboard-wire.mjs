@@ -5,7 +5,7 @@ import {
   chargedExpenses,
   pointsOnly,
 } from "./currency.mjs";
-import { accountLabel, accountKind, expenseCategory, hasSegment } from "./account-metadata.mjs";
+import { accountLabel, expenseCategory } from "./account-metadata.mjs";
 import { previousMonth } from "./month-summary.mjs";
 import { hasExtension } from "./ledger-modules.mjs";
 
@@ -15,14 +15,9 @@ const EMPTY_SOURCES = Object.freeze([]);
 
 function sourceKindFromFirst(source) {
   if (!source) return "Derived";
-  if (source.startsWith("Bills/")) {
-    if (source.charCodeAt(source.length - 3) === 46 && /\.md$/i.test(source)) {
-      return "User confirmed";
-    }
-    if (/user-(?:provided|confirmed)/i.test(source)) return "User confirmed";
-    return "Receipt";
-  }
-  return /user-(?:provided|confirmed)/i.test(source) ? "User confirmed" : "Derived";
+  if (/user-(?:provided|confirmed)/i.test(source)) return "User confirmed";
+  if (!source.startsWith("Bills/")) return "Derived";
+  return /\.md$/i.test(source) ? "User confirmed" : "Receipt";
 }
 
 const round2 = (value) => {
@@ -42,32 +37,13 @@ const round2 = (value) => {
   return rounded === 0 ? 0 : rounded;
 };
 
-function defaultExtensionNames(meta) {
-  const list = meta?.extensions;
-  if (!Array.isArray(list) || !list.length) return [];
-  const names = [];
-  for (let i = 0; i < list.length; i++) {
-    const name = list[i]?.name;
-    if (typeof name === "string") names.push(name);
-  }
-  return names;
-}
-
-function makeDefaultExtensions(names) {
-  if (names.length === 0) return {};
-  if (names.length === 1 && names[0] === "fuel") return { fuel: null };
-  const result = {};
-  for (let i = 0; i < names.length; i++) result[names[i]] = null;
-  return result;
-}
-
 function buildContext(meta, accountTable, recurringAccounts) {
-  const accounts = meta?.accounts || {};
-  const manifest = meta?.ledger || {};
-  const defaultCurrency = manifest.defaultCurrency || "";
-  const extNames = defaultExtensionNames(meta);
-  const defaultExtensions = Object.freeze(makeDefaultExtensions(extNames));
-  const hasFuel = hasExtension(manifest, "fuel");
+  const { accounts, ledger, extensions } = meta;
+  const defaultCurrency = ledger.defaultCurrency;
+  const empty = {};
+  for (const { name } of extensions) empty[name] = null;
+  const defaultExtensions = Object.freeze(empty);
+  const hasFuel = hasExtension(ledger, "fuel");
 
   const shortCache = new Map();
   const shortAccount = (account) => {
@@ -79,16 +55,6 @@ function buildContext(meta, accountTable, recurringAccounts) {
       shortCache.set(account, label);
     }
     return label;
-  };
-
-  const categoryCache = new Map();
-  const getCategory = (account) => {
-    let cat = categoryCache.get(account);
-    if (cat === undefined) {
-      cat = expenseCategory(account, accounts);
-      categoryCache.set(account, cat);
-    }
-    return cat;
   };
 
   const count = accountTable.length;
@@ -104,7 +70,7 @@ function buildContext(meta, accountTable, recurringAccounts) {
 
   for (let i = 0; i < count; i++) {
     const acct = accountTable[i];
-    const kind = accountKind(acct, accounts);
+    const kind = accounts[acct]?.kind;
     acctLabels.push(shortAccount(acct));
     acctKinds.push(kind);
     acctCurrencies.push(accounts[acct]?.currency || defaultCurrency);
@@ -124,19 +90,16 @@ function buildContext(meta, accountTable, recurringAccounts) {
         ? 1
         : 0;
     acctIsRecurring[i] = recurringAccounts.has(acct) ? 1 : 0;
-    acctCategories.push(isExp ? getCategory(acct) : "");
+    acctCategories.push(isExp ? expenseCategory(acct, accounts) : "");
   }
 
   return {
     accounts,
-    manifest,
     defaultCurrency,
     accountTable,
-    extNames,
     defaultExtensions,
     hasFuel,
     shortAccount,
-    getCategory,
     recurringAccounts,
     acctLabels,
     acctKinds,
@@ -162,7 +125,7 @@ function computeFuelLog(hasFuel, extensions, postings, classification, source) {
       ? Number(extensions.fuel["trip-km"])
       : null,
     confirmed:
-      postings.some((posting) => hasSegment(posting.account, ["Fuel"])) &&
+      postings.some((posting) => posting.account.toLowerCase().split(":").includes("fuel")) &&
       (/user-confirmed.*match from fuel log/.test(classification || "") ||
         (source === "user-provided fuel log" &&
           /user-confirmed fuel expense/.test(classification || ""))),
@@ -170,7 +133,7 @@ function computeFuelLog(hasFuel, extensions, postings, classification, source) {
 }
 
 function hydratePostings(rawPostings, ctx) {
-  const { accountTable, defaultCurrency, shortAccount, acctLabels } = ctx;
+  const { accountTable, defaultCurrency, acctLabels } = ctx;
   if (rawPostings.length === 3 && typeof rawPostings[0] === "number") {
     const idx0 = rawPostings[0];
     const idx1 = rawPostings[1];
@@ -191,33 +154,13 @@ function hydratePostings(rawPostings, ctx) {
       },
     ];
   }
-  const result = [];
-  for (let i = 0; i < rawPostings.length; i++) {
-    const tuple = rawPostings[i];
-    const rawAcct = tuple[0];
-    const isIdx = typeof rawAcct === "number";
-    const account = isIdx ? accountTable[rawAcct] : rawAcct;
-    const label = isIdx ? acctLabels[rawAcct] : shortAccount(account);
-    const amount = tuple[1];
-    const currency = tuple.length >= 3 && tuple[2] !== undefined ? tuple[2] : defaultCurrency;
-    if (tuple.length >= 4 && tuple[3]) {
-      result.push({
-        account,
-        amount,
-        currency,
-        ...tuple[3],
-        label,
-      });
-    } else {
-      result.push({
-        account,
-        amount,
-        currency,
-        label,
-      });
-    }
-  }
-  return result;
+  return rawPostings.map(([index, amount, currency = defaultCurrency, extras]) => ({
+    account: accountTable[index],
+    amount,
+    currency,
+    ...extras,
+    label: acctLabels[index],
+  }));
 }
 
 function makeRecord(
@@ -252,42 +195,7 @@ function makeRecord(
   postings,
   extensions,
 ) {
-  if (storeId) {
-    return {
-      id,
-      storeId,
-      provenance,
-      sequence,
-      currency,
-      date,
-      originalDate: date,
-      month,
-      status,
-      description,
-      kind,
-      displayType,
-      amount,
-      signedExpense,
-      category,
-      ledgerAccount,
-      paymentAccount,
-      paymentLabel,
-      reimbursementGroup,
-      reimbursementLabel,
-      reimbursementParty,
-      reimbursementAmount,
-      sources,
-      source,
-      sourceKind,
-      sourceReference,
-      classification,
-      originalAmount,
-      fuelLog,
-      postings,
-      extensions,
-    };
-  }
-  return {
+  const record = {
     id,
     provenance,
     sequence,
@@ -319,6 +227,8 @@ function makeRecord(
     postings,
     extensions,
   };
+  if (storeId) record.storeId = storeId;
+  return record;
 }
 
 function hydrateTransaction(packed, sequence, ctx, recurringOut) {
@@ -578,7 +488,7 @@ function hydrateTransaction(packed, sequence, ctx, recurringOut) {
     }
   }
 
-  const { accounts, defaultCurrency, shortAccount, getCategory, recurringAccounts } = ctx;
+  const { accounts, defaultCurrency, shortAccount, recurringAccounts } = ctx;
   const postings = hydratePostings(rawPostings, ctx);
   const txLike = { id, postings, sources };
   const paymentPosting = selectPayment(txLike, accounts);
@@ -734,7 +644,7 @@ function hydrateTransaction(packed, sequence, ctx, recurringOut) {
     kind === "Points"
       ? "Points"
       : expensePostings.length
-        ? getCategory(expensePostings[0].account)
+        ? expenseCategory(expensePostings[0].account, accounts)
         : incomePostings.length
           ? "Income"
           : investmentPostings.length

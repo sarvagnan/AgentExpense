@@ -16,28 +16,9 @@ let cachedLakhLocale;
 
 const COMPACT_CURRENCY_OPTIONS = { notation: "compact", minimumFractionDigits: 0 };
 
-function optionsKey(options) {
-  let key = "";
-  const keys = Object.keys(options);
-  if (keys.length === 0) return "";
-  if (keys.length > 1) keys.sort();
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (i) key += "|";
-    key += `${k}:${options[k]}`;
-  }
-  return key;
-}
-
 export const minorUnits = (currency) => minorUnitTable[currency] ?? 2;
 export const currencyNumberFormat = (currency, digits = minorUnits(currency), options) => {
-  const optKey =
-    options === undefined
-      ? ""
-      : options === COMPACT_CURRENCY_OPTIONS
-        ? "compact:0"
-        : optionsKey(options);
-  const key = optKey ? `${currency}\0${digits}\0${optKey}` : `${currency}\0${digits}`;
+  const key = `${currency}\0${digits}\0${options?.notation ?? ""}`;
   let formatter = currencyFormats.get(key);
   if (formatter === undefined) {
     formatter = new Intl.NumberFormat(locale, {

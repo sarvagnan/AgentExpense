@@ -1,4 +1,5 @@
 import {
+  json,
   request,
   conditionalList,
   keepPendingItems,
@@ -153,12 +154,6 @@ export type StatementList = {
   filed: Summary[];
   accounts: string[];
 };
-const json = (method: string, body?: unknown): RequestInit => ({
-  method,
-  ...(body === undefined
-    ? {}
-    : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-});
 const readList = conditionalList<StatementList>("statements");
 // Older servers ignore the view. Drop their rows and plans before caching or
 // comparing the poll, including when a tab spans an upgrade or rollback.
@@ -179,7 +174,7 @@ const readQueue = conditionalList<{ sessions: StatementQueueItem[] }>(
   "statements?view=queue-v1",
   false,
   ({ sessions }) => ({
-    sessions: sessions.filter((s) => !s.discarded_until).map(statementCaption),
+    sessions: sessions.map(statementCaption),
   }),
 );
 export const statementsApi = {

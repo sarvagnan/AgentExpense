@@ -19,7 +19,6 @@ import { commodityAmount } from "../../scripts/formatting.mjs";
 import { formatTimestamp } from "../date-time";
 import {
   fetchReviewDetails,
-  postReview,
   requestId,
   type Decision,
   type NoteEdit,
@@ -34,6 +33,7 @@ import {
 import "../styles/live.css";
 import "../styles/server-review.css";
 import { ReviewEvents } from "./weekly-history";
+import { reviewPost } from "./weekly-api";
 import { WeeklyReview } from "./weekly";
 import type { LiveDrafts } from "../live/use-drafts";
 import { hasExtension } from "../../scripts/ledger-modules.mjs";
@@ -184,30 +184,21 @@ export default function Review({
     <section className="page server-review" ref={page}>
       <PageHeader title="Review" />
       <nav className="review-sections" aria-label="Review sections">
-        <button
-          type="button"
-          className="button"
-          aria-current={active === "entries" ? "page" : undefined}
-          onClick={() => setSection("entries")}
-        >
-          Entries for review
-        </button>
-        <button
-          type="button"
-          className="button"
-          aria-current={active === "weekly" ? "page" : undefined}
-          onClick={() => setSection("weekly")}
-        >
-          Weekly review
-        </button>
-        <button
-          type="button"
-          className="button"
-          aria-current={active === "history" ? "page" : undefined}
-          onClick={() => setSection("history")}
-        >
-          Change history
-        </button>
+        {[
+          ["entries", "Entries for review"],
+          ["weekly", "Weekly review"],
+          ["history", "Change history"],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className="button"
+            aria-current={active === id ? "page" : undefined}
+            onClick={() => setSection(id)}
+          >
+            {label}
+          </button>
+        ))}
       </nav>
       {active === "weekly" ? (
         <WeeklyReview agent={agent} foreground={foreground} />
@@ -410,7 +401,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const stagePreview = async (payload: Export) => {
     setBusy(true);
     try {
-      const result = await postReview<Preview>("import-preview", payload);
+      const result = await reviewPost<Preview>("review/import-preview", payload);
       setPreview({ payload, result });
       setNotice("");
     } catch (e) {
@@ -450,6 +441,13 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     latestSelected = useRef(selected);
   latestDrafts.current = drafts;
   latestSelected.current = selected;
+  const removeDraft = (id: string) => {
+    const next = { ...latestDrafts.current };
+    delete next[id];
+    latestDrafts.current = next;
+    setDrafts(next);
+    persist(keys.drafts, next);
+  };
   const latestOutbox = useRef(outbox);
   latestOutbox.current = outbox;
   const running = useRef(false);
@@ -552,7 +550,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     persist(outboxKey, action);
     try {
       const result = (
-        retry ? await retryWrite(retry.id) : await postReview("actions", action)
+        retry ? await retryWrite(retry.id) : await reviewPost("review/actions", action)
       ) as ActionResult;
       if (!result) return;
       setOutbox(null);
@@ -584,10 +582,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                     ?.after_version || submitted.version,
               },
             });
-          const next = { ...latestDrafts.current };
-          delete next[action.entry_id];
-          setDrafts(next);
-          persist(keys.drafts, next);
+          removeDraft(action.entry_id);
           if (guard.unchanged(ticket) && latestSelected.current?.id === action.entry_id) {
             focusAfterConfirm.current = action.action === "confirm-pending";
             setSelected(null);
@@ -642,7 +637,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     });
 
   const savedDecision = selected ? data?.decisions[selected.id] : undefined;
-  const draft = selected
+  const draft: Draft = selected
     ? drafts[selected.id] ||
       (acknowledgedDraft?.id === selected.id ? acknowledgedDraft.value : null) ||
       (selected.pendingReason
@@ -659,10 +654,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       ...drafts,
       [selected.id]: {
         ...draft,
-        version:
-          drafts[selected.id]?.version ||
-          (acknowledgedDraft?.id === selected.id ? acknowledgedDraft.value.version : undefined) ||
-          selected.version,
+        version: draft.version || selected.version,
         ...patch,
       },
     };
@@ -679,10 +671,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         : { action }),
       entry_id: selected.id,
       versions: {
-        [selected.id]:
-          drafts[selected.id]?.version ||
-          (acknowledgedDraft?.id === selected.id ? acknowledgedDraft.value.version : undefined) ||
-          selected.version,
+        [selected.id]: draft.version || selected.version,
       },
       decision: {
         status: action === "resolve" ? "resolved" : "followup",
@@ -808,7 +797,6 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         <input
           type="checkbox"
           checked={allSelected}
-          disabled={!pendingItems.length}
           onChange={() =>
             setSelection(
               allSelected
@@ -950,16 +938,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                     Resume edits
                   </button>
                 )}
-                <button
-                  className="button plain"
-                  disabled={busy}
-                  onClick={() => {
-                    const next = { ...drafts };
-                    delete next[id];
-                    setDrafts(next);
-                    persist(keys.drafts, next);
-                  }}
-                >
+                <button className="button plain" disabled={busy} onClick={() => removeDraft(id)}>
                   Discard edits
                 </button>
               </div>
@@ -1476,10 +1455,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
               scope="review"
               match={(item) => {
                 const action = JSON.parse(item.body);
-                return (
-                  action.request_id === outbox?.request_id &&
-                  (!selected || action.entry_id === selected.id)
-                );
+                return action.request_id === outbox?.request_id && action.entry_id === selected.id;
               }}
               onRetry={(item) => void run(JSON.parse(item.body), item)}
             />
@@ -1492,12 +1468,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                   type="button"
                   className="button plain"
                   disabled={busy || !drafts[selected.id]}
-                  onClick={() => {
-                    const next = { ...drafts };
-                    delete next[selected.id];
-                    setDrafts(next);
-                    persist(keys.drafts, next);
-                  }}
+                  onClick={() => removeDraft(selected.id)}
                 >
                   <PendingLabel
                     pending={false}

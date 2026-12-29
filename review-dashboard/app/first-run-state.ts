@@ -17,9 +17,6 @@ export const firstRunDone = () => done;
 export const setFirstRunDone = (value: FirstRunDone | null) => {
   done = value;
 };
-export const clearFirstRunDone = () => {
-  done = null;
-};
 
 export function flagged() {
   try {

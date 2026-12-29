@@ -15,7 +15,7 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import type { View } from "./dashboard";
-import { announce, sessionRead, sessionWrite, useAppearance } from "./ui";
+import { plainClick, announce, sessionRead, sessionWrite, useAppearance } from "./ui";
 import { dashboard, loadData } from "./data";
 import { needsFirstRun } from "./first-run-state";
 import "./globals.css";
@@ -175,15 +175,7 @@ function App() {
     };
     remember();
     const handleNavigation = (event: MouseEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      )
-        return;
+      if (event.defaultPrevented || !plainClick(event)) return;
       const target = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (
         !(target instanceof HTMLAnchorElement) ||
@@ -193,8 +185,6 @@ function App() {
         return;
 
       const url = new URL(target.href, window.location.href);
-      if (url.pathname.replace(/\/$/, "") === `${basePath}/drafts`)
-        url.pathname = `${basePath}/queue/`;
       const path = url.pathname.replace(/\/$/, "") || "/";
       if (url.origin !== window.location.origin || !routes[path]) return;
 

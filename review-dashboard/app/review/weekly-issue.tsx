@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { api, request, upload } from "../live/api";
 import { rulesApi, type Rule } from "../live/rules-api";
 import { RuleEditor } from "../rule-editor";
-import { accountLabel, dayLabel, moneyTotal, plural } from "../ui";
+import { ErrorText, accountLabel, dayLabel, moneyTotal, plural } from "../ui";
 import { clientTime, formatTimestamp } from "../date-time";
 import { ActionFeedback, useWriteOwner } from "../live/pending-actions";
 import { subscribeWrites, writeSnapshot } from "../live/direct-writes";
@@ -311,11 +311,7 @@ export function ReviewIssue({
               </p>
             )}
           </div>
-          {bulkError && (
-            <p className="live-error" role="alert">
-              {bulkError}
-            </p>
-          )}
+          <ErrorText className="live-error">{bulkError}</ErrorText>
         </div>
       )}
       {[...seen.current].map(([key, previous]) => (
@@ -1125,11 +1121,7 @@ function ReviewFinding({
             ) : (
               !changeSet.error && <p role="status">Checking the changes…</p>
             )}
-            {changeSet.error && (
-              <p className="live-error" role="alert">
-                {changeSet.error}
-              </p>
-            )}
+            <ErrorText className="live-error">{changeSet.error}</ErrorText>
           </>
         )}
         {finding &&
@@ -1189,11 +1181,7 @@ function ReviewFinding({
             Open Rules
           </a>
         )}
-        {error && (
-          <p className="live-error" role="alert">
-            {error}
-          </p>
-        )}
+        <ErrorText className="live-error">{error}</ErrorText>
         {form && (
           <form
             className="weekly-activity"
@@ -1357,11 +1345,6 @@ function ReviewFinding({
                 <a className="button" href={editHref + "&focus=notes"}>
                   Edit notes
                 </a>
-                {current.legacy_receipt_reference && (
-                  <a className="button" href={editHref + "&focus=references"}>
-                    Check references
-                  </a>
-                )}
               </>
             )}
             {open && !form && !waiting && current.followup !== "failed" && (
