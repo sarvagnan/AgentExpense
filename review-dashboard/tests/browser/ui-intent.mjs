@@ -145,6 +145,11 @@ export async function runUiIntent({
   assert.ok(!new URL(page.url()).searchParams.has("draft"));
   await open();
   await form.getByLabel("Description", { exact: true }).fill("Willow reload recovery");
+  await page.addInitScript((correctionUrl) => {
+    if (location.href !== correctionUrl) return;
+    const read = performance.getEntriesByType.bind(performance);
+    performance.getEntriesByType = (type) => (type === "navigation" ? [] : read(type));
+  }, page.url());
   await page.reload();
   await expect(page.getByRole("heading", { name: "Queue", exact: true })).toBeVisible();
   await expect(form).toHaveCount(0);

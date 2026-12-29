@@ -90,8 +90,8 @@ const fullSuites = [
   profiled(runFirstRun),
 ];
 
-const focusedSuites = {
-  "account-groups": { runs: [profiled(runAccountGroups)], trace: true },
+export const focusedSuites = {
+  "account-groups": { runs: [profiled(runAccountGroups)], trace: true, recordErrors: true },
   "account-totals": { runs: [runAccountTotals] },
   add: { runs: [runAttachments, profiled(runAdd)], trace: true },
   "area-c": { shell: true, runs: areaC, trace: true, recordErrors: true },
@@ -118,7 +118,7 @@ const focusedSuites = {
   "fix-in-words": { runs: [runFixInWords, runOwnerTools], recordErrors: true },
   immediate: { runs: [runImmediateActions], saveCheckpoint: false },
   "investment-rules": { runs: [runInvestmentRules] },
-  "ledger-check": { runs: [profiled(runLedgerCheck)] },
+  "ledger-check": { runs: [profiled(runLedgerCheck)], recordErrors: true },
   "light-save": { runs: [runLightSave], saveCheckpoint: false },
   "owner-settings": { runs: [runOwnerSettings] },
   "post-add": {
@@ -1422,6 +1422,7 @@ export async function runSuite({
               );
             assert.equal(await page.locator('.trend-currency[data-currency="GBP"] svg').count(), 1);
             assert.equal(await page.locator('.trend-currency[data-currency="EUR"] svg').count(), 1);
+            assert.equal(await page.locator(".trend-currency").count(), 2);
             assert.equal(await page.locator(".trend-currency svg").count(), 2);
             assert.equal(
               await page.locator(".explorer-aside .calendar").count(),

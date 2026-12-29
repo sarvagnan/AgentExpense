@@ -44,6 +44,7 @@ test("formatting caches invalidate completely on setMoneySettings", (t) => {
 
   // Switch to en-US / USD with custom minor units table
   setMoneySettings({ locale: "en-US", defaultCurrency: "USD" }, { USD: 3, EUR: 0 });
+  assert.equal(currencyNumberFormat("USD").resolvedOptions().minimumFractionDigits, 3);
   assert.equal(money(12.345, "USD"), "$12.345");
   assert.equal(money(12.34, "EUR"), "€12");
   assert.equal(compactMoney(150000, "USD"), "$150K");

@@ -2402,8 +2402,9 @@ def canned_hledger(kind, journal, text, account=None, entry_id=None):
 @app.post("/__test/ledger-check")
 def ledger_check_control(body: dict):
     """mode: real (hledger itself), pass, or fail (kind, account, entry, data: the JSON check
-    refuses it too, once: fail only the commit checked now). hold: the next check waits for
-    mode release. fix: the fake agent proposes the target entry with a note added."""
+    refuses it too, once: fail only the commit checked now). hold (pass/fail only): the
+    next check waits for mode release. fix: the fake agent proposes the target entry
+    with a note added."""
     import second_check
 
     check = app.state.ledger_check
@@ -2426,7 +2427,7 @@ def ledger_check_control(body: dict):
         "parse",
     )
     failing_commit = revision(settings.ledger) if body.get("once") else None
-    hold = threading.Event() if body.get("hold") else None
+    hold = threading.Event() if mode != "real" and body.get("hold") else None
     ledger_check_state.update(mode=mode, release=hold)
     target = body.get("entry")
     if mode == "fail" and body.get("fix"):

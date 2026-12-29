@@ -382,7 +382,9 @@ async function checkRules({
     [lantern.postings[0].cost.amount, lantern.postings[1].amount],
     ["13.00", "-13.00"],
   );
-  await page.getByRole("button", { name: "New rule", exact: true }).click();
+  const newRuleButton = page.getByRole("button", { name: "New rule", exact: true });
+  await expect(newRuleButton.locator("svg.icon")).toBeVisible();
+  await newRuleButton.click();
   const newRule = page.getByRole("dialog", { name: "New rule", exact: true });
   await newRule.getByLabel("Description", { exact: true }).fill("Kestrel club");
   await newRule.getByLabel("Amount", { exact: true }).fill("16.25");
