@@ -12,6 +12,14 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Fixed
+
+- The weekly Python and uv upgrade check builds the Rust core before its suites, which need it since every test ledger is SQLite.
+
+### Upgrade notes
+
+1. No application or ledger changes are required.
+
 ## [0.4.4] - 2026-12-28
 
 ### Changed

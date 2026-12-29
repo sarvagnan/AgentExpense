@@ -115,6 +115,9 @@ jobs:
         uses: ./.github/actions/setup
         with:
           install-python: "false"
+      - name: Build the Rust core with the candidate Python
+        if: steps.candidate.outputs.changed == 'true'
+        uses: ./.github/actions/core
       - name: Run the offline suites
         if: steps.candidate.outputs.changed == 'true'
         env:
