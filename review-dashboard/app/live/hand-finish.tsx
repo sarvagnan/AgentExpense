@@ -1,5 +1,5 @@
 import { useWriteCompletion } from "./write-completion";
-import { discardEdit, editRecoveryNames } from "./edit-recovery";
+import { clearEditRecovery, discardEdit, editRecoveryNames } from "./edit-recovery";
 import { subscribeWrites, writeSnapshot, dismissWrite, retryWrite } from "./direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-state";
 import { ActionFeedback, PendingLabel } from "./pending-actions";
@@ -348,7 +348,7 @@ export default function HandFinish({
       .claim(draft.id, claimToken, previousToken)
       .then((result) => {
         // Left before the claim arrived: cleanup had no token to release, so give it back now.
-        if (!ownsGeneration()) {
+        if (generation.current !== claimToken || !ownsGeneration()) {
           // A reordered request may have won after its successor was refused.
           // Releasing only this token (with no form) cannot affect a successor.
           void api.release(draft.id, result.claim_token).catch(() => {});
@@ -372,7 +372,8 @@ export default function HandFinish({
         if (active.current) initializeForm({ ...value });
       })
       .catch((e) => {
-        if (active.current && ownsGeneration()) setError(e.message);
+        if (active.current && generation.current === claimToken && ownsGeneration())
+          setError(e.message);
       });
     const canRelease = () =>
       !saved.current &&
@@ -613,18 +614,24 @@ export default function HandFinish({
     },
   );
   async function back() {
-    clearRetained(editRecoveryNames(draft.id));
+    const names = editRecoveryNames(draft.id);
     if (submitting.current || pendingSave() || saved.current) {
+      clearRetained(names);
       await onDone();
       return;
     }
     stopAutosave();
     setBusy(true);
     try {
-      await persist(true);
+      await chain.current.catch(() => {});
+      if (!active.current) return;
+      // Without a claim nothing can be saved, so edits recovered from this browser stay.
       if (token.current) {
+        const retained = retainedSnapshot(names);
+        await persist(true);
         await api.release(draft.id, token.current, latest.current || undefined);
         saved.current = true;
+        clearEditRecovery(draft.id, retained);
         clearClaim();
       }
       if (active.current) await onDone();

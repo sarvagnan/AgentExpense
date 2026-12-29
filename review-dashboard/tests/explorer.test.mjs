@@ -8,7 +8,7 @@ import { loadPublishedData } from "./load-data.mjs";
 
 const server = await createServer();
 try {
-  await loadPublishedData(server);
+  const published = await loadPublishedData(server);
   const { default: Dashboard, Explorer } = await server.ssrLoadModule("/app/dashboard.tsx");
   const data = JSON.parse(await readFile(dashboardDataPath("app/data/dashboard.json")));
   const html = renderToStaticMarkup(createElement(Dashboard, { view: "explorer" }));
@@ -61,6 +61,30 @@ try {
       "Every row opens from the keyboard",
     );
     assert.match(markup, /aria-sort="descending"/);
+  }
+  // A link opens its entry before any spending: beside the month's entries, or without a summary.
+  const { setData } = await server.ssrLoadModule("/app/data.ts");
+  const linked = data.transactions.find(
+    (t) => !t.postings.some((posting) => posting.account === "Equity:Opening Balances"),
+  );
+  const { dashboard, fuel } = published;
+  for (const [months, shown] of linked
+    ? [
+        [dashboard.months.map((month) => ({ ...month, count: 0 })), /<tbody>/],
+        [dashboard.months.filter((month) => month.month !== linked.month), /Nothing recorded/],
+      ]
+    : []) {
+    setData({ dashboard: { ...dashboard, months }, fuel });
+    globalThis.window = { history: {}, location: { search: `?entry=${linked.id}` } };
+    try {
+      const markup = renderToStaticMarkup(
+        createElement(Explorer, { month: linked.month, setMonth: () => {} }),
+      );
+      assert.match(markup, shown);
+      assert.match(markup, /id="transaction-inspector"/);
+    } finally {
+      delete globalThis.window;
+    }
   }
   console.log("Explorer rendered transactions for " + data.months.length + " months.");
 } finally {

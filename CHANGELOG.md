@@ -52,8 +52,8 @@ that fails and keep its output.
 - **Time limits** no longer starts lower than the other Settings pages, Journal's headings stand over their columns at medium widths, and high-contrast mode marks the current phone tab.
 - Agents reached through two connections show which one is paused or standing in.
 - **Ask the agent to fix it** shows the provider's message when it refuses the answer format.
-- Explorer lists a month's entries before the first spending is recorded, so a link to a payment opens it.
-- **Back to Queue** pressed right after a correction opens waits for the server instead of showing an error, and also leaves an entry that another page is editing.
+- Explorer lists a month's entries before the first spending is recorded, and a link to a payment opens it in any month.
+- **Back to Queue** pressed right after a correction opens waits for the server instead of showing an error, and also leaves an entry that another page is editing. Edits the server didn't get stay in the browser.
 - The history command runs directly, commands for JSON files say so on a SQLite ledger, and a private check that times out shows all of its output.
 - The weekly Python and uv upgrade check builds the Rust core before its suites, which need it since every test ledger is SQLite.
 

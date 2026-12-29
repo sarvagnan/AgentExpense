@@ -273,10 +273,9 @@ test("Pick-list Not this stays dismissed when the held authoritative match arriv
   }
 });
 
-function handHarness(correction = false) {
+function handHarness(correction = false, stored = new Map()) {
   const calls = [],
-    holds = {},
-    stored = new Map();
+    holds = {};
   const hold = (name) => {
     const d = deferred();
     (holds[name] ??= []).push(d);
@@ -510,8 +509,23 @@ test("Leaving the hand form before its claim arrives gives the late claim back",
   }
 });
 
-test("Back to Queue before a correction's claim arrives waits for it and releases with its token", async () => {
-  const g = handHarness(true);
+// Edits this browser kept from an earlier visit show before the claim arrives.
+const recoveredReason = `ledger-form-fixture-hand-${"d".repeat(32)}-reason`;
+const recovered = () =>
+  new Map([
+    [
+      recoveredReason.replace("reason", "form"),
+      JSON.stringify({
+        entry: { date: "2026-11-05", description: "Kept", postings: [], notes: [] },
+        "new-accounts": [],
+        "attachment-names": [],
+      }),
+    ],
+    [recoveredReason, JSON.stringify("Kept reason")],
+  ]);
+
+test("Back to Queue before a correction's claim arrives saves recovered edits with its token", async () => {
+  const g = handHarness(true, recovered());
   try {
     g.button("Back to Queue").props.onClick();
     await g.h.settle();
@@ -521,27 +535,37 @@ test("Back to Queue before a correction's claim arrives waits for it and release
     );
     g.holds.claim[0].resolve({ claim_token: "token", form: g.form, original_form: g.form });
     await g.h.settle();
-    assert.deepEqual(g.calls.at(-1), ["release", "d".repeat(32), "token", "2026-11-02"]);
+    const [name, , token, date, , reason] = g.calls.at(-1);
+    assert.deepEqual([name, token, date, reason], ["form", "token", "2026-11-05", "Kept reason"]);
+    assert.ok(
+      g.stored.has(recoveredReason),
+      "The browser's copy stays until the save is confirmed",
+    );
+    g.holds.form[0].resolve({});
+    await g.h.settle();
+    assert.deepEqual(g.calls.at(-1), ["release", "d".repeat(32), "token", "2026-11-05"]);
     g.holds.release[0].resolve({});
     await g.h.settle();
     assert.equal(g.done, 1);
+    assert.equal(g.stored.size, 0);
   } finally {
     g.h.close();
   }
 });
 
-test("Back to Queue leaves a correction that another page is finishing", async () => {
-  const g = handHarness(true);
+test("Back to Queue leaves a correction that another page is finishing and keeps recovered edits", async () => {
+  const g = handHarness(true, recovered());
   try {
-    g.holds.claim[0].reject(new Error("Another page is finishing this item"));
-    await g.h.settle();
     g.button("Back to Queue").props.onClick();
+    await g.h.settle();
+    g.holds.claim[0].reject(new Error("Another page is finishing this item"));
     await g.h.settle();
     assert.deepEqual(
       g.calls.map((c) => c[0]),
       ["claim"],
     );
     assert.equal(g.done, 1);
+    assert.equal(JSON.parse(g.stored.get(recoveredReason)), "Kept reason");
   } finally {
     g.h.close();
   }
