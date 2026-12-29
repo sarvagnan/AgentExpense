@@ -46,10 +46,6 @@
   font: var(--text-title);
   letter-spacing: -0.01em;
 }
-/* The heading takes focus on each step for screen readers; it is not a control. */
-.setup-content h1:focus-visible {
-  outline: none;
-}
 .setup-intro {
   max-width: 62ch;
   margin-bottom: 24px;
@@ -72,9 +68,6 @@
 }
 .setup-form label {
   display: block;
-}
-.setup-form .field {
-  width: 100%;
 }
 .setup-help {
   display: block;
@@ -125,7 +118,6 @@
   border-radius: var(--radius-panel);
   background: var(--surface);
   color: var(--text);
-  font: inherit;
   text-align: left;
 }
 @media (hover: hover) {
@@ -174,9 +166,6 @@
 .account-fields label {
   min-width: 0;
 }
-.account-fields .field {
-  width: 100%;
-}
 .setup-account .setup-hint {
   margin-top: 8px;
   color: var(--text-secondary);
@@ -199,10 +188,6 @@
 }
 .setup-add-account {
   margin-top: 12px;
-}
-.setup-add-account .icon {
-  width: 15px;
-  height: 15px;
 }
 .setup-more-kinds {
   margin-top: 12px;
@@ -305,9 +290,6 @@
   max-width: 320px;
   margin-top: 12px;
 }
-.import-account .field {
-  width: 100%;
-}
 .currency-warning {
   margin-top: 10px;
   color: var(--negative);
@@ -337,9 +319,6 @@
   grid-column: 1 / -1;
   font: var(--text-body-strong);
 }
-.setup-new-account .field {
-  width: 100%;
-}
 .setup-new-account > .action-error-slot,
 .setup-new-account > .action-feedback {
   grid-column: 1 / -1;
@@ -360,9 +339,6 @@
 }
 .setup-password label {
   flex: 1 1 200px;
-}
-.setup-password .field {
-  width: 100%;
 }
 .import-summary {
   display: flex;
@@ -397,7 +373,6 @@
 }
 .file-more p {
   margin-top: 4px;
-  overflow-wrap: anywhere;
 }
 
 @media (max-width: 760px) {
@@ -411,8 +386,7 @@
     min-height: 44px;
     font: var(--text-caption);
   }
-  .setup-content,
-  .setup-content.wide {
+  .setup-content {
     margin-top: 36px;
   }
   .setup-content .panel-body {

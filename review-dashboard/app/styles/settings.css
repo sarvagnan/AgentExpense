@@ -100,7 +100,6 @@
 .settings-search input {
   min-width: 0;
   width: 100%;
-  font: inherit;
   color: var(--text);
   background: none;
   border: none;
@@ -160,9 +159,6 @@
   font: var(--text-title);
   letter-spacing: -0.4px;
   margin: 0 0 20px;
-}
-.settings-editor h1:focus {
-  outline: none;
 }
 .settings-tasks {
   display: flex;
@@ -229,7 +225,6 @@
 }
 .release-notes p {
   margin-top: 6px;
-  overflow-wrap: anywhere;
 }
 .release-notes p[data-item] {
   padding-left: 14px;
@@ -250,7 +245,6 @@
   min-width: 0;
 }
 .settings-editor .field {
-  width: 100%;
   min-width: 0;
   max-width: 100%;
 }
@@ -346,7 +340,6 @@
 .settings-editor .model-choice select {
   max-width: 65%;
   margin: 0;
-  font-weight: 400;
 }
 .settings-editor .settings-form .limit-effect {
   min-width: 0;
@@ -424,9 +417,6 @@
 .settings-editor .settings-form > .action-feedback:empty {
   display: none;
 }
-.settings-editor .settings-form .action-error-slot:empty {
-  display: none;
-}
 
 .fallback-options {
   display: grid;
@@ -458,7 +448,6 @@
 }
 .model-refresh p {
   flex: 1 1 240px;
-  margin: 0;
 }
 .fallback-row .model-choice {
   padding: 4px 0;
@@ -468,13 +457,11 @@
 .fallback-row div,
 .model-choice select {
   min-width: 0;
-  overflow-wrap: anywhere;
 }
 .full-check pre {
   max-height: 240px;
   overflow: auto;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 .full-check li small {
   display: block;
@@ -489,8 +476,6 @@
   padding: 0;
 }
 .line-changes li {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   margin-block: 4px;
 }
 .line-changes span {

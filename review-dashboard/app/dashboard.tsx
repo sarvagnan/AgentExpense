@@ -1705,7 +1705,7 @@ export const Explorer = memo(function Explorer({
             <Icon name="chevron-up-down" />
           </button>
         </section>
-        <div className="explorer-body with-aside">
+        <div className="explorer-body">
           <section className="panel entries-panel">
             <PanelHeader
               title="Ledger entries"
@@ -2803,7 +2803,7 @@ export const Journal = memo(function Journal({
             scope={monthShort(month)}
           />
         </PageHeader>
-        <div className="journal-layout with-summary">
+        <div className="journal-layout">
           <section className="panel journal-book" aria-label={`Journal for ${monthLong(month)}`}>
             <EntryTableScroll setCursor={nav.setCursor}>
               <table className="data-table journal-table" role="table">

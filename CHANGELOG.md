@@ -28,6 +28,7 @@ that fails and keep its output.
 
 ### Fixed
 
+- On phones, the **Review apply** button of a statement no longer covers the navigation while you scroll.
 - An opening balance typed with a decimal comma, such as `12,50`, no longer saves as 1,250.00. Settings reads amounts the way your locale writes them, and the command line refuses a comma that isn't a thousands separator.
 - A usual payment split over several accounts can be recorded with any changed amount. The largest share takes the rounding difference, and an amount too small to split is refused.
 - Changing the words of a fuel draft in Queue keeps its litres and amount.

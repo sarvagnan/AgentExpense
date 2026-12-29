@@ -1,12 +1,9 @@
 /* Explorer */
 .explorer-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 340px;
   gap: var(--space-4);
   align-items: start;
-}
-.explorer-body.with-aside {
-  grid-template-columns: minmax(0, 1fr) 340px;
 }
 .explorer-aside {
   position: sticky;
@@ -29,7 +26,6 @@
 .explorer-aside .category-row {
   grid-template-columns: minmax(0, 1fr) auto 56px;
   row-gap: 3px;
-  min-height: 0;
   padding: 5px 0;
 }
 .explorer-aside .category-name {
@@ -54,7 +50,6 @@
   flex: none;
 }
 .page-tools select.field {
-  width: auto;
   min-width: 150px;
 }
 
@@ -76,7 +71,6 @@
   min-height: 28px;
   display: grid;
   align-content: space-between;
-  gap: 0;
   padding: 2px 3px;
   border: 1px solid transparent;
   border-radius: var(--radius-inner);
@@ -161,10 +155,8 @@
 }
 .category-row {
   display: grid;
-  grid-template-columns: minmax(90px, 140px) minmax(60px, 1fr) auto 64px;
   gap: var(--space-3);
   align-items: center;
-  min-height: 26px;
 }
 .category-name {
   overflow: hidden;
@@ -216,9 +208,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.entries-table td.col-payment {
-  white-space: nowrap;
-}
 .payment-name {
   display: block;
   overflow: hidden;
@@ -241,7 +230,7 @@
   }
 }
 @media (max-width: 1280px) {
-  .explorer-body.with-aside {
+  .explorer-body {
     grid-template-columns: minmax(0, 1fr);
   }
   .explorer-aside {
@@ -272,11 +261,6 @@
 }
 @media (max-width: 760px) {
   .entries-table .col-payment {
-    display: none;
-  }
-}
-@media (max-width: 640px) {
-  .entries-table .col-category {
     display: none;
   }
 }
@@ -311,8 +295,8 @@
 }
 .atlas-card {
   display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
+  gap: 4px;
+  padding: 6px var(--space-3);
   border: 1px solid transparent;
   border-radius: var(--radius-panel);
   background: var(--surface);
@@ -437,10 +421,6 @@
   color: var(--text-secondary);
   font: var(--text-caption);
 }
-.mini-bars i,
-.day-chart-bars i {
-  position: relative;
-}
 .net-zero {
   position: absolute;
   left: 0;
@@ -542,12 +522,9 @@
 /* Journal */
 .journal-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 300px;
   gap: var(--space-4);
   align-items: start;
-}
-.journal-layout.with-summary {
-  grid-template-columns: minmax(0, 1fr) 300px;
 }
 .journal-table {
   table-layout: fixed;
@@ -555,11 +532,7 @@
 .journal-day-row th {
   height: auto;
   padding: 14px var(--space-4) 6px;
-  border-bottom: 1px solid var(--separator);
-  background: var(--surface);
   color: var(--text);
-  font: var(--text-body-strong);
-  text-align: left;
 }
 .journal-day-row th > span {
   display: inline-block;
@@ -571,7 +544,6 @@
 }
 .journal-day-total strong {
   color: var(--text);
-  font-weight: 600;
 }
 .journal-table tbody:last-child tr:last-child td {
   border-bottom: 0;
@@ -650,14 +622,8 @@
   border-radius: 2px;
   background: var(--series-focus);
 }
-.journal-summary .facts {
-  padding: 0;
-}
-.journal-summary .facts dd {
-  text-align: right;
-}
 @media (max-width: 1180px) {
-  .journal-layout.with-summary {
+  .journal-layout {
     grid-template-columns: minmax(0, 1fr);
   }
   .journal-summary {
@@ -672,13 +638,6 @@
   }
 }
 
-/* Review */
-.review {
-  display: flex;
-  flex-direction: column;
-  height: 100vh;
-  padding-bottom: var(--space-3);
-}
 .compact-field {
   display: inline-flex;
   align-items: center;
@@ -691,11 +650,6 @@
 }
 .dialog .table-scroll {
   max-height: 520px;
-}
-@media (max-width: 960px) {
-  .review {
-    height: auto;
-  }
 }
 
 /* Forecast */
@@ -730,7 +684,6 @@
   color: var(--text-secondary);
 }
 .add-month {
-  width: auto;
   min-width: 150px;
 }
 .month-check {
@@ -785,15 +738,7 @@
   padding: 0 8px;
   border: 1px solid var(--separator);
   border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--text-secondary);
   font: var(--text-callout);
-}
-@media (hover: hover) {
-  .month-toggle:hover:not(:disabled) {
-    border-color: var(--control-border);
-    color: var(--text);
-  }
 }
 .month-toggle[aria-pressed="true"] {
   border-color: var(--control-border);
@@ -873,9 +818,6 @@
   display: block;
   color: var(--text-secondary);
 }
-.chart-tooltip strong {
-  font-weight: 600;
-}
 .chart-tooltip span {
   color: var(--text-secondary);
 }
@@ -910,13 +852,11 @@
 }
 .forecast-table {
   table-layout: fixed;
+  min-width: 900px;
 }
 .forecast-table tbody tr.forecast td,
 .forecast-table tbody tr.current td {
   color: var(--text-secondary);
-}
-.forecast-table tbody tr td:first-child .row-title {
-  color: var(--text);
 }
 .forecast-variable-key {
   display: inline-block;
@@ -964,9 +904,6 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.forecast-table {
-  min-width: 900px;
-}
 .forecast-table .month-check .row-title,
 .forecast-table .month-forecast .row-title,
 .forecast-table .month-forecast .row-sub {
@@ -1008,42 +945,34 @@
 .account-list-search .search-field {
   min-width: 0;
 }
-.account-list h3 {
-  display: flex;
-  justify-content: space-between;
-  padding: var(--space-3) var(--space-4) 4px;
-  color: var(--text-secondary);
-  font: var(--text-callout);
-  font-weight: 600;
-}
-.account-list h3 span {
-  font-weight: 400;
-}
 .account-row {
-  width: calc(100% - 16px);
-  min-height: 32px;
+  width: 100%;
+  height: var(--account-row-height);
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-2);
   align-items: center;
-  margin: 0 var(--space-2);
-  padding: 5px var(--space-2);
+  padding: 0 var(--space-3);
   border: 0;
-  border-radius: var(--radius-control);
+  border-bottom: 1px solid var(--separator);
   background: transparent;
   color: var(--text);
   font: var(--text-body);
   text-align: left;
+  white-space: nowrap;
+}
+.account-row > .account-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 @media (hover: hover) {
   .account-row:hover {
     background: var(--surface-raised);
   }
 }
-/* A selected row keeps its selection tint under the pointer. */
-.account-row[aria-current="true"]:hover {
-  background: var(--selection-fill-inactive);
-}
+/* Keep the selection tint on the current row under the pointer. */
 .account-row[aria-current="true"] {
   background: var(--selection-fill-inactive);
   font-weight: 600;
@@ -1054,12 +983,6 @@
 .account-row .num {
   text-align: right;
   white-space: nowrap;
-}
-.account-row .row-sub {
-  font-weight: 400;
-}
-.panel-header p code {
-  font: var(--text-code);
 }
 .account-chart {
   container-type: inline-size;
@@ -1106,10 +1029,6 @@
 .activity-table {
   table-layout: fixed;
 }
-.activity-table .row-title,
-.activity-table .row-sub {
-  max-width: 100%;
-}
 @media (max-width: 900px) {
   .accounts-workspace {
     grid-template-columns: minmax(0, 1fr);
@@ -1120,13 +1039,6 @@
   }
 }
 
-.evidence-name {
-  overflow-wrap: anywhere;
-}
-.atlas-card {
-  padding-block: 6px;
-  gap: 4px;
-}
 .atlas-detail.panel {
   border: 0;
   border-radius: 0;
@@ -1137,60 +1049,14 @@
   padding-left: 0;
 }
 .evidence-name {
-  display: inline;
-  max-width: 100%;
-  min-width: 0;
+  overflow-wrap: anywhere;
   vertical-align: bottom;
+  line-height: 18px;
 }
-
 .accounts-workspace > .stack {
   container-type: inline-size;
 }
 .activity-table .row-title {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  line-height: 18px;
-}
-.activity-table {
-  min-width: 0;
-}
-
-.account-row > span:first-child {
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-.account-row .row-title {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Give audit evidence room before the decision, including when panes stack. */
-.evidence-name {
-  white-space: normal;
-  align-items: flex-end;
-  line-height: 18px;
-}
-.row-sub,
-.row-sub-line,
-.posting-path,
-.facts,
-.source-list {
-  font-size: 13px;
-  line-height: 18px;
-}
-
-.inspector-header p,
-.review-detail-head p,
-.help-note {
-  font-size: 13px;
   line-height: 18px;
 }
 
@@ -1200,7 +1066,6 @@
 }
 @media (max-width: 600px) {
   .page-heading {
-    min-width: 0;
     overflow-wrap: anywhere;
   }
   .compact-field {
@@ -1210,22 +1075,6 @@
   .compact-field .field {
     min-width: 0;
     max-width: 100%;
-  }
-  .account-chart-dates {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px var(--space-3);
-  }
-  .account-chart-dates > span:first-child,
-  .account-chart-dates > span:last-child {
-    white-space: nowrap;
-  }
-  .account-chart-dates > span:last-child {
-    justify-self: end;
-  }
-  .account-chart-dates > span:nth-child(2) {
-    grid-column: 1 / -1;
-    grid-row: 2;
   }
 }
 main.loading-state > div {
@@ -1360,7 +1209,6 @@ main.loading-state > div {
 }
 
 .matching-total {
-  margin: 0;
   padding: 8px var(--space-4);
   border-top: 1px solid var(--separator);
   color: var(--text);
@@ -1374,19 +1222,15 @@ main.loading-state > div {
 /* Phone entry lists: identity first, then date and aligned amounts. Keep the
    actual table cells and links so row menus and keyboard navigation still work. */
 @media (max-width: 600px) {
-  .entries-table,
   .journal-table,
   .activity-table,
-  .entries-table thead,
   .journal-table thead,
   .activity-table thead,
-  .entries-table tbody,
   .journal-table tbody,
   .activity-table tbody {
     display: block;
     width: 100%;
   }
-  .entries-table colgroup,
   .journal-table colgroup,
   .activity-table colgroup {
     display: none;
@@ -1407,7 +1251,6 @@ main.loading-state > div {
     padding: 0;
     border: 0;
   }
-  .entries-table thead .column-resizer,
   .journal-table thead .column-resizer,
   .activity-table thead .column-resizer {
     display: none;
@@ -1421,7 +1264,6 @@ main.loading-state > div {
     margin: -1px;
     overflow: hidden;
     clip: rect(0 0 0 0);
-    white-space: nowrap;
   }
   .activity-table thead th:not(:first-child) .sort-button {
     visibility: hidden;
@@ -1447,25 +1289,13 @@ main.loading-state > div {
     padding: 2px 12px;
     border: 0;
   }
-  .entries-table .col-description,
-  .journal-table tr.interactive > td:first-child,
   .activity-table tr.interactive > td:nth-child(2) {
     grid-column: 1 / -1;
     grid-row: 1;
   }
-  .entries-table td.date,
   .activity-table td.date {
     grid-column: 1;
     grid-row: 2;
-  }
-  .entries-table td.num,
-  .journal-table td.num {
-    grid-column: 2;
-    grid-row: 2;
-  }
-  .entries-table .col-category,
-  .entries-table .col-payment {
-    display: none;
   }
   .journal-day-row,
   .journal-day-row th {
@@ -1548,28 +1378,50 @@ main.loading-state > div {
 .accounts .page-tools > .segmented {
   flex: none;
 }
-/* Mutual funds on the Accounts page: the Investments heading opens every holding together. */
-.account-list h3:has(> .account-group-open) {
-  padding: var(--space-2) var(--space-2) 2px;
+/* One-line account rows use Explorer's row height and a touch-sized row on phones. */
+.account-list {
+  --account-row-height: var(--row-height);
+}
+@media (max-width: 760px) {
+  .account-list {
+    --account-row-height: 44px;
+  }
+}
+.account-list h3 {
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface-sunken);
+  color: var(--text);
+  font: var(--text-body-strong);
+  white-space: nowrap;
 }
 .account-group-open {
   width: 100%;
+  height: var(--account-row-height);
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 4px var(--space-2);
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
   border: 0;
-  border-radius: var(--radius-control);
   background: transparent;
-  color: inherit;
-  font: inherit;
   text-align: left;
 }
-.account-group-open > span:first-child {
+.account-list .account-group-name {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+}
+.account-list .account-group-name strong,
+.account-list .account-group-total {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-list .account-group-total {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
 }
 .account-group-open .icon {
   width: 14px;
@@ -1581,8 +1433,8 @@ main.loading-state > div {
     color: var(--text);
   }
 }
-/* A selected row keeps its selection tint under the pointer. */
-.account-group-open[aria-current="true"]:hover {
+.account-group-open[aria-current="true"]:hover,
+.account-row[aria-current="true"]:hover {
   background: var(--selection-fill-inactive);
 }
 .account-group-open[aria-current="true"] {
@@ -1596,7 +1448,6 @@ main.loading-state > div {
 .fund-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0;
   border-bottom: 1px solid var(--separator);
 }
 .fund-stats > div {
@@ -1619,7 +1470,6 @@ main.loading-state > div {
   white-space: nowrap;
 }
 .fund-stats dd .row-sub {
-  font-weight: 400;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -1656,16 +1506,12 @@ main.loading-state > div {
   display: block;
   color: var(--text-secondary);
 }
-.chart-key-hint {
-  display: none;
-  margin-bottom: 8px;
-  color: var(--text-secondary);
-  font: var(--text-caption);
-}
 /* Keep later controls still when a pointer click blurs the keyboard chart. */
 .value-chart .chart-key-hint {
-  display: block;
   visibility: hidden;
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font: var(--text-caption);
 }
 .value-chart[data-keyboard="true"] .chart-key-hint {
   visibility: visible;
@@ -1732,6 +1578,7 @@ main.loading-state > div {
   white-space: nowrap;
 }
 .holdings-table {
+  flex: 0 0 100%;
   table-layout: fixed;
   min-width: 780px;
 }
@@ -1748,8 +1595,6 @@ main.loading-state > div {
   display: block;
   overflow: visible;
   -webkit-line-clamp: unset;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 .holdings-table tr > :first-child .row-sub {
   overflow: visible;
@@ -1781,14 +1626,8 @@ main.loading-state > div {
   }
 }
 @container (max-width: 300px) {
-  .fund-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .fund-stats > div {
     padding: 8px;
-  }
-  .fund-stats > div:nth-child(odd) {
-    border-left: 0;
   }
 }
 @container (max-width: 440px) {
@@ -1817,9 +1656,6 @@ main.loading-state > div {
     text-align: left;
     pointer-events: none;
   }
-  .accounts .summary-total {
-    white-space: nowrap;
-  }
   .accounts {
     --text-body: 400 14px/20px var(--font-sans);
     --text-body-strong: 600 14px/20px var(--font-sans);
@@ -1827,11 +1663,6 @@ main.loading-state > div {
   }
   .accounts .fund-stats dd {
     font-size: 15px;
-    line-height: 20px;
-  }
-  .accounts .row-sub,
-  .accounts .panel-note {
-    font-size: 14px;
     line-height: 20px;
   }
 }
@@ -1874,7 +1705,6 @@ main.loading-state > div {
   }
   .accounts-picker select {
     flex: 1;
-    width: 0;
   }
   .accounts[data-context-expanded="false"] .page-heading p,
   .accounts[data-context-expanded="false"] > .metrics,
@@ -1915,7 +1745,6 @@ main.loading-state > div {
     margin: -1px;
     overflow: hidden;
     clip: rect(0 0 0 0);
-    white-space: nowrap;
   }
   .fund-activity-table thead th:not(:first-child) .sort-button {
     visibility: hidden;
@@ -1948,7 +1777,6 @@ main.loading-state > div {
     justify-content: space-between;
     gap: 0 12px;
     text-align: left;
-    white-space: nowrap;
   }
   .fund-activity-table td.num:not(:empty)::before {
     content: attr(data-label) " ";
@@ -2001,9 +1829,6 @@ main.loading-state > div {
 .value-chart-plot > .account-chart-scale {
   height: 160px;
 }
-.value-chart .chart-key-hint {
-  margin: 8px 0 0;
-}
 .holdings-scroll {
   display: flex;
   scroll-snap-type: x mandatory;
@@ -2012,9 +1837,6 @@ main.loading-state > div {
 .holdings-scroll::after {
   content: "";
   flex: 0 0 var(--scroll-tail, 0px);
-}
-.holdings-table {
-  flex: 0 0 100%;
 }
 .holdings-table th:not(:first-child) {
   scroll-snap-align: start;
@@ -2045,7 +1867,6 @@ main.loading-state > div {
   }
   .chart-tap-prompt {
     display: block;
-    margin: 0;
     padding: 12px;
     border: 1px solid var(--separator);
     border-radius: var(--radius-control);
@@ -2061,8 +1882,6 @@ main.loading-state > div {
   .value-chart .account-chart-dates {
     margin-top: 26px;
   }
-}
-@media (max-width: 600px) {
   .value-chart-plot .account-chart-scale {
     height: 204px;
   }
@@ -2091,13 +1910,8 @@ main.loading-state > div {
     overflow-wrap: normal;
     line-height: 18px;
   }
-  .entries-table td {
-    height: 36px;
-    padding-block: 6px;
-  }
   .journal-table tr.interactive td {
     height: 49px;
-    padding-block: 6px;
   }
   .journal-type {
     overflow: hidden;
@@ -2114,7 +1928,6 @@ main.loading-state > div {
     min-width: 0;
   }
   .entries-table .row-sub-line {
-    display: flex;
     flex: none;
   }
   .journal-table .row-sub {
@@ -2123,7 +1936,6 @@ main.loading-state > div {
   }
   .journal-table .status {
     height: 18px;
-    line-height: 18px;
     vertical-align: top;
   }
 }
@@ -2210,9 +2022,7 @@ main.loading-state > div {
     overflow: visible;
   }
   .journal-table tr.interactive {
-    grid-template-columns: minmax(0, 1fr) auto;
     column-gap: var(--space-3);
-    padding: 8px 0;
   }
   .journal-table tbody tr.interactive > td {
     padding: 0 var(--space-4);
@@ -2237,13 +2047,9 @@ main.loading-state > div {
     margin-top: 2px;
   }
   .journal-table .route-line {
-    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .journal-day-row th {
-    padding: 14px var(--space-4) 6px;
   }
 }
 
@@ -2255,99 +2061,6 @@ main.loading-state > div {
   }
 }
 
-/* Account list headings and selection follow the Journal's flat rows. */
-.account-list h3,
-.account-list h3:has(> .account-group-open) {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border-bottom: 1px solid var(--separator);
-  background: var(--surface-sunken);
-  color: var(--text);
-  font: var(--text-body-strong);
-  white-space: nowrap;
-}
-.account-list .account-group-name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.account-list .account-group-name strong {
-  font-weight: 600;
-}
-.account-list .account-group-name small {
-  font-weight: 400;
-  color: var(--text-secondary);
-}
-.account-list .account-group-total {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-}
-.account-list .account-group-open {
-  padding: 0;
-  border-radius: 0;
-  gap: var(--space-2);
-}
-.account-list .account-row {
-  width: 100%;
-  margin: 0;
-  padding: var(--space-3);
-  border-radius: 0;
-  border-bottom: 1px solid var(--separator);
-}
-.account-list .account-row[aria-current="true"],
-.account-list .account-group-open[aria-current="true"] {
-  border-radius: 0;
-  box-shadow: inset 3px 0 var(--accent);
-}
-
-/* 6g: one-line account rows at Explorer's row height (a touch-sized row on phones), group
-   headings that open a group view, and focus rings drawn inside the list's scroll box. */
-.account-list {
-  --account-row-height: var(--row-height);
-}
-@media (max-width: 760px) {
-  .account-list {
-    --account-row-height: 44px;
-  }
-}
-.account-list h3,
-.account-list h3:has(> .account-group-open) {
-  padding: 0;
-}
-.account-list .account-group-open {
-  height: var(--account-row-height);
-  padding: 0 var(--space-3);
-}
-.account-list .account-group-name {
-  overflow: hidden;
-}
-.account-list .account-group-name strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.account-list .account-group-total {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.account-list .account-row {
-  height: var(--account-row-height);
-  min-height: 0;
-  padding-block: 0;
-  white-space: nowrap;
-}
-.account-list .account-row > .account-row-name {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .account-list .account-row:focus-visible,
 .account-list .account-group-open:focus-visible {
   outline-offset: -3px;
@@ -2464,7 +2177,6 @@ main.loading-state > div {
   width: 18px;
   height: 18px;
   flex: none;
-  accent-color: var(--accent);
 }
 .data-table tbody tr:has(.row-pick input:focus-visible) {
   outline: 3px solid var(--focus-ring);
