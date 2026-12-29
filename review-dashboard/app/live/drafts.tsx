@@ -18,8 +18,8 @@ import { accountFieldLabel } from "../account-labels";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { dashboard } from "../data";
 import { fetchAddPatterns } from "./add-patterns";
-import { buildSentence, draftPieces, mentionsPoints, type PatternData } from "./builder";
-import { isPointsCurrency, paymentAccounts } from "../../scripts/account-metadata.mjs";
+import { buildDraftPieces, mentionsPoints, type PatternData } from "./builder";
+import { isPointsCurrency } from "../../scripts/account-metadata.mjs";
 import { commodityAmount, isCurrency } from "../../scripts/formatting.mjs";
 import {
   Dialog,
@@ -239,19 +239,11 @@ export function DraftDetail({
       alive = false;
     };
   }, [d.id, d.state]);
+  const pieces = (value: string) =>
+    buildDraftPieces(value, patterns, dashboard.meta, d.pieces?.edits || {}, !!d.files.length);
   const question = d.questions.findLast((q) => q.answer === null),
     fields = {
-      ...(d.state === "editing"
-        ? draftPieces(
-            buildSentence(
-              text,
-              { ...patterns, payments: paymentAccounts(dashboard?.meta?.accounts || {}) },
-              d.pieces?.edits || {},
-              !!d.files.length,
-            ),
-            d.pieces?.edits || {},
-          ).fields
-        : d.pieces?.fields || {}),
+      ...(d.state === "editing" ? pieces(text).fields : d.pieces?.fields || {}),
     };
   const proposed = d.proposal?.entry;
   if (proposed) {
@@ -1009,21 +1001,7 @@ export function DraftDetail({
                   setText(value);
                   pending.current = pending.current
                     .catch(() => {})
-                    .then(() =>
-                      api.edit(
-                        d.id,
-                        value,
-                        draftPieces(
-                          buildSentence(
-                            value,
-                            { ...patterns, payments: paymentAccounts(dashboard.meta.accounts) },
-                            d.pieces?.edits || {},
-                            !!d.files.length,
-                          ),
-                          d.pieces?.edits || {},
-                        ),
-                      ),
-                    )
+                    .then(() => api.edit(d.id, value, pieces(value)))
                     .then(() => undefined);
                 }}
                 onBlur={() =>

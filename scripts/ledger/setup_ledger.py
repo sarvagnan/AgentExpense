@@ -222,8 +222,16 @@ def find_account(accounts, key):
 
 
 def amount_text(value, currency, *, points=False):
+    text = value.strip()
+    if "," in text and not re.fullmatch(
+        r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:\.[0-9]+)?",
+        text,
+    ):
+        raise ValueError(
+            "Use a decimal point, for example 12.50. Commas are only for thousands grouping."
+        )
     try:
-        number = Decimal(value.replace(",", "").strip())
+        number = Decimal(text.replace(",", ""))
     except InvalidOperation:
         raise ValueError(f"{value!r} is not an amount.") from None
     if not number.is_finite():

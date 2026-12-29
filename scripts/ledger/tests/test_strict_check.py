@@ -32,7 +32,7 @@ sys.path[:0] = [
 ]
 import generate_ledger
 from generate_ledger import forecast_templates, render, render_entry
-from store import canonical_text, load, read_json, store_paths
+from store import canonical_text, load, read_json, store_paths, is_expense_year
 from strict_check import StrictCheckError, check as strict_check, journal_order
 import check_store
 
@@ -183,7 +183,7 @@ def misread(binary, journal, root, documents):
     from decimal import Decimal
 
     ours = {}
-    for path in sorted(p for p in documents if p.parent.name == "expenses"):
+    for path in sorted(p for p in documents if is_expense_year(p)):
         for entry in documents[path]:
             for posting in entry["postings"]:
                 key = (posting["account"], posting["commodity"])

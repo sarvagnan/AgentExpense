@@ -508,6 +508,186 @@ class RuleTests(Fixture):
             edit(postings=[*split[:2], posting("Assets:Cash", "-99.00")])
         self.assertEqual(len(snapshot(self.settings)["rules"][0]["postings"]), 3)
 
+    def test_split_usual_payment_balances_with_exact_payer_and_stable_remainder(self):
+        from decimal import Decimal
+        from rules_service import wire_proposal
+
+        template = payment_rule()
+        for code, original, typed, shares in (
+            ("INR", "20.00", "15.01", ("7.50", "7.51")),
+            ("KWD", "20.000", "15.001", ("7.500", "7.501")),
+            ("JPY", "20", "15", ("7", "8")),
+        ):
+            with self.subTest(currency=code):
+                template["postings"] = [
+                    posting("Expenses:Food", "10.00", code),
+                    posting("Expenses:Travel", "10.00", code),
+                    posting("Assets:Cash", "-" + original, code),
+                ]
+                proposal, _ = wire_proposal(
+                    template,
+                    "2026-10-15",
+                    [],
+                    self.ledger,
+                    {"amount": typed},
+                    accounts={"Assets:Cash": {"kind": "cash", "currency": code}},
+                )
+                amounts = [Decimal(p["amount"]) for p in proposal["entry"]["postings"]]
+                self.assertEqual(amounts, list(map(Decimal, (*shares, "-" + typed))))
+                self.assertEqual(sum(amounts), 0)
+
+        def usual(typed, currency):
+            return wire_proposal(
+                template,
+                "2026-10-15",
+                [],
+                self.ledger,
+                {"amount": typed},
+                accounts={"Assets:Cash": {"kind": "cash", "currency": currency}},
+            )[0]
+
+        with (
+            self.subTest(share="nothing left for one category"),
+            self.assertRaisesRegex(ValueError, "too small to split"),
+        ):
+            usual("1", "JPY")
+        converted = dict(per="total", amount="1.10", commodity="KWD")
+        template["postings"] = [
+            posting("Expenses:Food", "0.70", "KWD"),
+            *[posting("Expenses:Fees", "100.00", "USD", cost=converted)] * 3,
+            posting("Assets:Cash", "-4.00", "KWD"),
+        ]
+        for typed, refused in (("4.00", False), ("0.002", True), ("0.001", True)):
+            with self.subTest(converted=typed):
+                if refused:
+                    with self.assertRaisesRegex(ValueError, "too small to split"):
+                        usual(typed, "KWD")
+                else:
+                    self.assertEqual(len(usual(typed, "KWD")["entry"]["postings"]), 5)
+
+        with self.subTest(entry_point="saved usual payment"):
+            declarations = self.ledger / "data/accounts.json"
+            accounts = read_json(declarations)
+            accounts["accounts"]["Expenses:Travel"] = {"category": None}
+            dump(declarations, accounts)
+            template["postings"] = [
+                posting("Expenses:Food", "10.00"),
+                posting("Expenses:Travel", "10.00"),
+                posting("Assets:Cash", "-20.00"),
+            ]
+            self.seed(template)
+            _, _, result = self.add_direct(amount="15.01", update_rule=True)
+            saved = next(
+                entry
+                for entry in entries(load(self.view))
+                if entry["id"] == result["entry_id"]
+            )
+            self.assertEqual(
+                [p["amount"] for p in saved["postings"]], ["7.50", "7.51", "-15.01"]
+            )
+
+    def test_varying_forecast_and_add_patterns_match_python_history(self):
+        from decimal import Decimal
+        from recurring import varying_details
+        from rules_service import ignored_entries
+
+        # A payee whose case folds to more letters, paid to the bare Expenses account.
+        rule = {**payment_rule(), "amount": "varies", "description": "Straße"}
+        rule["postings"] = [
+            posting("Expenses", "50.00"),
+            posting("Assets:Cash", "-50.00"),
+        ]
+        declarations = self.ledger / "data/accounts.json"
+        accounts = read_json(declarations)
+        accounts["accounts"]["Expenses"] = {"category": None}
+        dump(declarations, accounts)
+        rows = [
+            as_entry(rule, id=str(i) * 16, date=f"2026-09-0{i}") for i in range(1, 4)
+        ]
+        rows[1].update(description="STRASSE", rule=None)
+        rows[1]["postings"] = [
+            posting(
+                "Expenses",
+                "8.00",
+                "USD",
+                cost=dict(
+                    per="total",
+                    amount="75.00",
+                    commodity="INR",
+                ),
+            ),
+            posting("Assets:Cash", "-75.00"),
+        ]
+        rows[2]["postings"] = [
+            posting("Expenses", "2400.00"),
+            posting("Assets:Cash", "-2400.00"),
+        ]
+        self.seed(rule, rows)
+        original = "1" * 32
+        audit = [
+            dict(
+                version=1,
+                id=original,
+                kind="rule",
+                rule_action="edited",
+                entry_id=rows[2]["id"],
+            ),
+            dict(
+                version=1,
+                id="2" * 32,
+                kind="rule",
+                rule_action="undone",
+                undoes=original,
+            ),
+        ]
+        documents = self.load()
+        accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
+        for name, lines in (("foreign", []), ("undone", audit)):
+            with self.subTest(history=name):
+                # Build from a disposable format 2 view so historical audit records can
+                # be supplied exactly as published by old installations.
+                root = self.base / name
+                shutil.copytree(self.ledger, root)
+                path = root / "data/additions/2026.jsonl"
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+                ignored = ignored_entries(lines)
+                expected = varying_details(
+                    rule,
+                    [row for row in rows if row["id"] not in ignored],
+                    accounts,
+                )["varying"]
+                output = self.base / (name + "-dashboard")
+                build_data(root, output, "2026-10-01", self.application)
+                folder = output / "app/data"
+                add = read_json(folder / "add-patterns.json")
+                published = next(r for r in add["rules"] if r["id"] == rule["id"])
+                forecast = read_json(folder / "dashboard.json")["forecast"]
+                occurrence = next(
+                    item
+                    for item in forecast["items"]
+                    if item["description"] == rule["description"]
+                )
+                with self.subTest(reader="Add"):
+                    self.assertEqual(
+                        [
+                            (row["id"], Decimal(row["amount"]))
+                            for row in published["varying"]["history"]
+                        ],
+                        [
+                            (row["id"], Decimal(row["amount"]))
+                            for row in expected["history"]
+                        ],
+                    )
+                with self.subTest(reader="Forecast"):
+                    self.assertEqual(
+                        tuple(
+                            Decimal(occurrence["varying"][key])
+                            for key in ("min", "max")
+                        ),
+                        tuple(Decimal(expected[key]) for key in ("min", "max")),
+                    )
+
     def test_usual_payment_keeps_history_on_rule(self):
         template = payment_rule()
         template["notes"] = ["First payment in April", "Check the annual price"]

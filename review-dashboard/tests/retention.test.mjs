@@ -5,6 +5,27 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 
+test("the inspector gives Delete controls a different React key for each entry", () => {
+  const file = new URL("../app/dashboard.tsx", import.meta.url);
+  const source = ts.createSourceFile(
+    file.pathname,
+    readFileSync(file, "utf8"),
+    ts.ScriptTarget.Latest,
+  );
+  const components = [];
+  function visit(node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === "DeleteEntry")
+      components.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.equal(components.length, 1);
+  const key = components[0].attributes.properties.find(
+    (attribute) => ts.isJsxAttribute(attribute) && attribute.name.getText(source) === "key",
+  );
+  assert.equal(key?.initializer?.expression?.getText(source), "transaction.id");
+});
+
 const compile = (file) =>
   ts.transpileModule(
     readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(

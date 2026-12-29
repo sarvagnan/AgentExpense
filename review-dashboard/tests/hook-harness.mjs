@@ -56,6 +56,9 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
       const i = index++;
       return (slots[i] ??= { current: initial });
     },
+    useId() {
+      return `test-id-${index++}`;
+    },
     useEffect(fn, deps) {
       const i = index++;
       if (!slots[i] || changed(slots[i].deps, deps)) {

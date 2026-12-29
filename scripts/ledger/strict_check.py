@@ -36,7 +36,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from store import bare_symbol, commodities
+from store import bare_symbol, commodities, is_expense_year
 from store_models import unbalanced
 
 # A posting comment that hledger reads as a posting date (or refuses as one), measured on 1.52.4:
@@ -231,7 +231,7 @@ def check_assertions(documents: dict[Path, Any], root: Path) -> None:
 
 def journal_order(documents: dict[Path, Any]) -> Iterable[dict]:
     """The entries in the order the store holds them: year files by name, each as written."""
-    for path in sorted(path for path in documents if path.parent.name == "expenses"):
+    for path in sorted(path for path in documents if is_expense_year(path)):
         yield from documents[path]
 
 

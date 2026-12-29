@@ -54,7 +54,7 @@ function isMainExpenseAccount(account) {
   let cached = mainExpenseAccountCache.get(account);
   if (cached !== undefined) return cached;
   if (mainExpenseAccountCache.size >= 4096) mainExpenseAccountCache.clear();
-  if (!account.startsWith("Expenses:")) {
+  if (account !== "Expenses" && !account.startsWith("Expenses:")) {
     cached = false;
   } else {
     cached = true;

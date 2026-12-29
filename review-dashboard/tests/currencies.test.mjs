@@ -28,6 +28,44 @@ const server = await createTestServer({
 });
 after(() => server.close());
 
+test("monetary totals keep each currency's precision", () => {
+  assert.deepEqual(
+    sumCurrencies([
+      { currency: "KWD", amount: 1.334 },
+      { currency: "KWD", amount: -0.1 },
+      { currency: "EUR", amount: 1.23 },
+      { currency: "JPY", amount: 13 },
+    ]),
+    { KWD: 1.234, EUR: 1.23, JPY: 13 },
+  );
+});
+
+test("published rows, monthly spending and forecast retain three-decimal currencies", async () => {
+  const postings = [
+    store.posting("Expenses:Test", "1.234", "KWD"),
+    store.posting("Assets:Cash", "-1.234", "KWD"),
+  ];
+  const { dashboard } = await buildLedger(
+    {
+      defaultCurrency: "KWD",
+      accounts: {
+        "Expenses:Test": {},
+        "Assets:Cash": { kind: "cash", currency: "KWD" },
+      },
+      entries: [store.entry({ date: "2026-01-01", postings })],
+      rules: [store.rule({ date: "2026-02-01", postings })],
+    },
+    { today: "2026-02-03" },
+  );
+  assert.equal(dashboard.transactions[0].amount, 1.234);
+  assert.equal(dashboard.transactions[0].signedExpense, 1.234);
+  const january = dashboard.months.find(({ month }) => month === "2026-01");
+  assert.equal(january.total, 1.234);
+  assert.equal(january.daily[0].amount, 1.234);
+  assert.equal(january.categories[0].amount, 1.234);
+  assert.equal(dashboard.forecasts[0].months[0].committed, 1.234);
+});
+
 test("formatting uses the ledger locale, each currency, units, counts and stable mixed totals", () => {
   setMoneySettings({ locale: "en-GB", defaultCurrency: "EUR" });
   assert.equal(moneyTotal({ GBP: 8200, EUR: 14500, USD: 40 }), "€14,500.00 + £8,200.00 + US$40.00");
@@ -236,6 +274,33 @@ test("Explorer, Accounts, Journal, Atlas and Forecast render Sam without convert
     /€0.00/,
   );
   assert.equal((render(Forecast).match(/Cumulative expenses by day for/g) || []).length, 1);
+});
+
+test("Atlas falls back to the latest spending month when a currency only had income", async () => {
+  const { setData } = await server.ssrLoadModule("/app/data.ts");
+  const { Atlas } = await server.ssrLoadModule("/app/dashboard.tsx");
+  const months = sam.dashboard.months.map((row) =>
+    row.month === "2026-07" && row.currency === "GBP"
+      ? { ...row, count: 0, total: 0, income: 180, daily: [], categories: [] }
+      : row,
+  );
+  const transactions = sam.dashboard.transactions.filter(
+    (row) => row.month !== "2026-07" || row.currency !== "GBP" || row.kind !== "Expense",
+  );
+  setData({ ...sam, dashboard: { ...sam.dashboard, months, transactions } });
+  const html = renderToStaticMarkup(createElement(Atlas, { month: "2026-07", setMonth() {} }));
+  const gbp = html.split('id="atlas-GBP"')[1];
+  assert.match(gbp, /<h2[^>]*>October 2026<\/h2>/);
+  assert.match(gbp, /class="atlas-total">£48\.00<\//);
+  assert.doesNotMatch(gbp, /Daily spending in July 2026/);
+});
+
+test("Atlas labels the daily chart maximum with the section's currency", async () => {
+  (await server.ssrLoadModule("/app/data.ts")).setData(sam);
+  const { Atlas } = await server.ssrLoadModule("/app/dashboard.tsx");
+  const html = renderToStaticMarkup(createElement(Atlas, { month: "2026-10", setMonth() {} }));
+  const gbp = html.split('id="atlas-GBP"')[1];
+  assert.match(gbp, /class="day-chart-max">£48<\//);
 });
 
 test("investment price quotes and cost bases retain currencies independently", async () => {

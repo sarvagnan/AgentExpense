@@ -1,5 +1,6 @@
 //! The ledger as the published files read it.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -62,6 +63,11 @@ impl Source {
         &self.ledger.manifest.default_currency
     }
 
+    pub fn money_precision(&self, currency: &str) -> i32 {
+        // Preserve fractional allocations and forecast averages in whole-unit currencies.
+        self.minor_units[currency].as_i64().unwrap_or(2).max(2) as i32
+    }
+
     pub fn has_fuel(&self) -> bool {
         self.ledger.manifest.extensions.contains_key("fuel")
     }
@@ -101,9 +107,9 @@ impl<'a> Store<'a> {
         })
     }
 
-    pub fn history(&self) -> History<'_> {
+    pub fn history(&self, ignored: &HashSet<&str>) -> History<'_> {
         if self.rules.iter().any(Recurring::varies) {
-            History::new(&self.transactions, &self.book)
+            History::new(&self.transactions, &self.book, ignored)
         } else {
             History::default()
         }

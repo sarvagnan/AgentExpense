@@ -41,6 +41,12 @@ function WordsDialog({
         e.preventDefault();
         if (!busy) close();
       }}
+      onClose={() => {
+        if (dialog.current?.open) return;
+        // The browser closes it at a second Escape. Keep it for the result.
+        if (busy) dialog.current?.showModal();
+        else close();
+      }}
     >
       <form
         onSubmit={(e) => {

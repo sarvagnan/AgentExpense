@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ledger_manifest import read_manifest
 from ledger_writer import LedgerWriter
-from store import ROOT, dump, read_json, store_paths, validate
+from store import ROOT, dump, read_json, store_paths, validate, is_expense_year
 from setup_writes import documents_at, plan_setup
 import store_models as m
 
@@ -141,7 +141,7 @@ def update(root: Path, name: str, actor) -> dict:
             documents, summary, description = plan(tree, name, actor=actor)
             validate(documents, tree)
             for path, document in documents.items():
-                if path.parent.name == "expenses" or path.name == "trash.json":
+                if is_expense_year(path) or path.name == "trash.json":
                     write(path, dump, path, document, tree)
             fuel = tree / FUEL_LOG
             if name == "fuel" and summary["listed"] and not fuel.exists():

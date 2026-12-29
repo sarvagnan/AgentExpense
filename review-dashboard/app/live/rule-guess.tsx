@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { dashboard } from "../data";
 import { localDate } from "../date-time";
 import { dayLabel, money, monthLong } from "../ui";
+import { minorUnits } from "../formatting";
 import {
   changedPaymentDay,
   matchRules,
@@ -336,14 +337,19 @@ function FixedRuleChoice({
   const accounts = dashboard.meta.accounts,
     amounts = ruleAmounts(rule, dashboard.meta.accounts),
     code = Object.keys(amounts)[0],
-    value = amounts[code],
-    pay = payer(rule, accounts);
+    pay = payer(rule, accounts),
+    value = pay?.commodity === code && !pay.cost ? -Number(pay.amount) : amounts[code];
   const typed = useTypedAmount(text, code, currency);
   const different =
     Object.keys(amounts).length === 1 &&
     typed !== undefined &&
     typed > 0 &&
     Math.abs(typed - value) > 1e-9;
+  const extraDecimals =
+    different &&
+    pay?.commodity === code &&
+    !pay.cost &&
+    (String(typed).split(".")[1]?.length ?? 0) > minorUnits(code);
   const [date, setDate] = useState(initialDate || localDate()),
     [account, setAccount] = useState(""),
     [remember, setRemember] = useState(false),
@@ -370,7 +376,9 @@ function FixedRuleChoice({
   const { control, update, awaiting, reanchor } = useRuleChoice(
     rule,
     paid || another ? "" : date,
-    different ? `Amount from ${money(value, code)} to ${money(typed!, code)}` : "",
+    different && !extraDecimals
+      ? `Amount from ${money(value, code)} to ${money(typed!, code)}`
+      : "",
   );
   const conversions = rule.postings.filter((p) => p.cost && p.cost.commodity !== p.commodity);
   return (
@@ -410,6 +418,11 @@ function FixedRuleChoice({
           }}
         />
       </label>
+      {extraDecimals && (
+        <p role="alert">
+          {code} amounts have at most {minorUnits(code)} decimal places.
+        </p>
+      )}
       {control}
       {!pay && (
         <>
@@ -461,7 +474,14 @@ function FixedRuleChoice({
         <button
           className="button primary"
           aria-describedby={paid ? `rule-paid-${rule.id}` : undefined}
-          disabled={disabled || awaiting || !date || (!pay && !account) || (!!paid && !another)}
+          disabled={
+            disabled ||
+            extraDecimals ||
+            awaiting ||
+            !date ||
+            (!pay && !account) ||
+            (!!paid && !another)
+          }
           onClick={() =>
             void onAdd({
               rule_id: rule.id,

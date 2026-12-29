@@ -1,4 +1,4 @@
-import { isCurrency } from "../scripts/formatting.mjs";
+import { isCurrency, minorUnits } from "../scripts/formatting.mjs";
 import type { Accounts } from "./account-metadata";
 import { currentAccounts as accountMetadata } from "../scripts/account-metadata.mjs";
 import { groupNames, isPointsCurrency } from "../scripts/account-metadata.mjs";
@@ -24,9 +24,13 @@ export function accountGroup(account: string, metadata: Accounts = accountMetada
 }
 /** Mutual fund units are a ledger commodity such as DEMOFUND, not an ISO currency code. */
 export const isFund = (currency: string) => !isCurrency(currency) && !isPointsCurrency(currency);
-// Balances are summed in whole hundredths of a currency, or thousandths of a fund unit, to avoid float drift.
+// Balances are summed in whole hundredths, or thousandths where the unit has them, to avoid float drift.
 const scale = (currency: string) =>
-  isPointsCurrency(currency) ? 1 : isFund(currency) ? 1000 : 100;
+  isPointsCurrency(currency)
+    ? 1
+    : isFund(currency)
+      ? 1000
+      : 10 ** Math.max(2, minorUnits(currency));
 const isNominalAccount = (account: string) =>
   account.startsWith("Expenses:") || account.startsWith("Income:") || account.startsWith("Equity:");
 export function balanceAccounts(

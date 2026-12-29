@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { expectInjectedHttp } from "./expected-errors.mjs";
+import { refuseWordsAfterEscape } from "./fix-in-words.mjs";
 
 /** Changing several entries together from Explorer, and from weekly review findings. */
 export async function runChangeSets({
@@ -50,6 +51,13 @@ export async function runChangeSets({
     await expect(dialog.getByRole("heading")).toHaveText("Change 2 entries");
     await expect(dialog.getByLabel("Category", { exact: true })).toBeFocused();
     await snap("change-set-form");
+    const field = dialog.getByLabel("What to change");
+    await field.selectOption("words");
+    await dialog.getByLabel("What should change?").fill("Put these under Library");
+    await refuseWordsAfterEscape({ page, base, expect, dialog });
+    record("change-set: repeated Escape keeps a failed words request visible");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await bar.getByRole("button", { name: "Change…" }).click();
     await dialog
       .getByLabel("Category", { exact: true })
       .selectOption("Expenses:Learning:Willow Library");

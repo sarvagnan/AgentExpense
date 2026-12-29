@@ -11,7 +11,15 @@ import re
 import shlex
 from decimal import Decimal
 
-from store import ROOT, canonical, entries, load_parsed, read_json, serialize
+from store import (
+    ROOT,
+    canonical,
+    entries,
+    load_parsed,
+    read_json,
+    serialize,
+    is_expense_year,
+)
 from audit import records, missing_entries
 from ledger_manifest import has_extension, read_manifest, module_settings, price_source
 
@@ -260,7 +268,7 @@ def check_price_coverage(documents: dict, root: Path = ROOT) -> None:
     }
     first_held = {}
     if investment_accounts:
-        for path in sorted(p for p in documents if p.parent.name == "expenses"):
+        for path in sorted(p for p in documents if is_expense_year(p)):
             for entry in documents[path]:
                 for posting in entry["postings"]:
                     if (
@@ -343,7 +351,7 @@ def _check(
     entry_ids = {
         entry["id"]
         for path, rows in documents.items()
-        if path.parent.name == "expenses"
+        if is_expense_year(path)
         for entry in rows
     }
     for line, identity in missing_entries(root, entry_ids, lines=audit_records):

@@ -2,6 +2,70 @@ import "./test-isolation.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hookHarness, stubImports } from "./hook-harness.mjs";
+import {
+  LABELS,
+  SOURCES,
+  buildDraftPieces,
+  buildSentence,
+  draftPieces,
+} from "../app/live/builder.ts";
+import { commodityAmount } from "../scripts/formatting.mjs";
+
+test("Queue previews and sends the same fuel pieces as Add", async () => {
+  const file = "../app/live/drafts.tsx";
+  const deps = stubImports(file);
+  const nodes = (n) =>
+    !n || typeof n !== "object"
+      ? []
+      : Array.isArray(n)
+        ? n.flatMap(nodes)
+        : [n, ...nodes(n.props?.children)];
+  const element = (type, props) => ({ type, props });
+  const patterns = { patterns: {}, people: [], accounts: [] };
+  const extensions = { fuel: {} };
+  const words = "petrol 8.5l 875.25";
+  const expected = draftPieces(buildSentence(words, { ...patterns, extensions }), {});
+  let patched;
+  Object.assign(deps, {
+    "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "fragment" },
+    "../data": {
+      dashboard: { meta: { ledger: { extensions, defaultCurrency: "INR" }, accounts: {} } },
+    },
+    "../ui": { money: (value) => String(value), plural: () => "" },
+    "../date-time": { formatTimestamp: () => "", formatCalendarDate: (value) => value },
+    "./add-patterns": { fetchAddPatterns: async () => patterns },
+    "./answers": { useAnswer: () => ({}) },
+    "./direct-writes": { subscribeWrites: () => () => {} },
+    "./write-completion": { useCommittedError: () => ["", () => {}] },
+    "./edit-recovery": { editSaveReason: () => null },
+    "./builder": { LABELS, SOURCES, buildDraftPieces },
+    "../../scripts/formatting.mjs": { commodityAmount },
+    "./api": { api: { edit: async (_id, _text, pieces) => (patched = pieces) } },
+  });
+  const h = hookHarness(file, deps);
+  try {
+    h.render(({ DraftDetail }) =>
+      DraftDetail({
+        draft: { id: "a".repeat(32), state: "editing", text: "petrol", files: [], questions: [] },
+        onAction: async () => {},
+      }),
+    );
+    await h.settle();
+    nodes(h.current)
+      .find((node) => node.type === "textarea")
+      .props.onChange({ target: { value: words } });
+    await h.settle();
+    assert.deepEqual(patched, expected);
+    assert.equal(patched.pattern, "fuel");
+    assert.equal(patched.fields.amount.value, "875.25");
+    assert.equal(patched.fields.litres.value, "8.5");
+    const preview = nodes(h.current).find((node) => node.props?.className === "queue-pieces");
+    assert.match(JSON.stringify(preview), /875\.25/);
+    assert.match(JSON.stringify(preview), /Litres/);
+  } finally {
+    h.close();
+  }
+});
 
 test("A failed receipt reading returns its saved payment to Needs you without pretending the payment failed", () => {
   const dependencies = stubImports("../app/live/drafts.tsx");

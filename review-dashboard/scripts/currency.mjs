@@ -1,5 +1,6 @@
+import { minorUnits } from "./formatting.mjs";
+
 // Monetary arithmetic always names a currency. Maps never imply an exchange rate.
-const roundMoney = (value) => Number(value.toFixed(2));
 export function sumCurrencies(rows, value = (row) => row.amount, currency = (row) => row.currency) {
   const sums = {};
   for (const row of rows) {
@@ -8,7 +9,10 @@ export function sumCurrencies(rows, value = (row) => row.amount, currency = (row
     sums[code] = (sums[code] || 0) + value(row);
   }
   return Object.fromEntries(
-    Object.entries(sums).map(([code, amount]) => [code, roundMoney(amount)]),
+    Object.entries(sums).map(([code, amount]) => [
+      code,
+      Number(amount.toFixed(Math.max(2, minorUnits(code)))),
+    ]),
   );
 }
 export const pointsOnly = (transaction) =>

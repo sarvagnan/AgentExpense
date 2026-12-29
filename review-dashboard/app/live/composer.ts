@@ -19,7 +19,7 @@ import {
   type Attachment,
   type Draft,
 } from "./api";
-import { buildSentence, draftPieces, type PatternData } from "./builder";
+import { buildDraftPieces, buildSentence, type PatternData } from "./builder";
 import { readStored, writeStored, findRecoveryDraft, restorePieceEdits } from "./persistence";
 import { draftsChanged } from "./use-drafts";
 const KEY = "ledger-add-v1";
@@ -153,16 +153,7 @@ export function useComposer(active: boolean) {
     [previewText, patternData, form.edits, hasFiles],
   );
   function pieces(value: Recovery, files: boolean) {
-    const { accounts, ledger } = dashboard.meta;
-    return draftPieces(
-      buildSentence(
-        value.text,
-        { ...patterns, extensions: ledger.extensions, payments: accounts },
-        value.edits,
-        files,
-      ),
-      value.edits,
-    );
+    return buildDraftPieces(value.text, patterns, dashboard.meta, value.edits, files);
   }
   const localTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   function persist(next = current.current, items = uploads.current) {

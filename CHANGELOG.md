@@ -23,6 +23,17 @@ that fails and keep its output.
 
 ### Fixed
 
+- An opening balance typed with a decimal comma, such as `12,50`, no longer saves as 1,250.00. Settings reads amounts the way your locale writes them, and the command line refuses a comma that isn't a thousands separator.
+- A usual payment split over several accounts can be recorded with any changed amount. The largest share takes the rounding difference, and an amount too small to split is refused.
+- Changing the words of a fuel draft in Queue keeps its litres and amount.
+- A photo that can't be compressed is filed unchanged instead of blocking its expense.
+- A card statement applies when its rows only agree with a confirmed balance together.
+- Links to bank workbooks at the top of the ledger folder open again.
+- The forecast range of a varying payment counts foreign purchases and leaves out undone payments. It also counts payments to a plain `Expenses` account and names that differ only in case, such as Straße and STRASSE.
+- Balances and totals in currencies with three decimals, such as the Kuwaiti dinar, keep all three.
+- Atlas shows the right month for a currency without spending in the selected month, and the right currency on the daily chart.
+- The reason typed for one deleted entry no longer carries over to the next, and the words dialogs stay open while a request is sent.
+- A ledger folder named `expenses` saves normally.
 - The weekly Python and uv upgrade check builds the Rust core before its suites, which need it since every test ledger is SQLite.
 
 ### Upgrade notes

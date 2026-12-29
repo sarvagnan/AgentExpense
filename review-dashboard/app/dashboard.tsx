@@ -1146,7 +1146,11 @@ function EntryDetails({
           </section>
           {correctionOnline && (
             <Suspense fallback={null}>
-              <DeleteEntry id={storeEntryId(transaction)} onDeleted={onClose} />
+              <DeleteEntry
+                key={transaction.id}
+                id={storeEntryId(transaction)}
+                onDeleted={onClose}
+              />
             </Suspense>
           )}
         </div>
@@ -2155,17 +2159,14 @@ export const Atlas = memo(function Atlas(props: {
   setMonth: (month: string, mode?: "push" | "replace") => void;
 }) {
   const snapshot = useDashboard();
-  const currencies = useMemo(
-    () => currencyOrder(spendingMonths(snapshot).map((item) => item.currency)),
-    [snapshot],
-  );
+  const months = spendingMonths(snapshot);
+  const currencies = useMemo(() => currencyOrder(months.map((item) => item.currency)), [months]);
   if (!snapshot.months.some((row) => row.month === props.month && row.currency))
     return <EmptyMonth title="Atlas" {...props} />;
   const sections = currencies.map((currency) => {
     let currencyMonth = props.month;
-    if (!snapshot.months.some((item) => item.currency === currency && item.month === props.month)) {
-      for (const item of snapshot.months)
-        if (item.currency === currency) currencyMonth = item.month;
+    if (!months.some((item) => item.currency === currency && item.month === props.month)) {
+      for (const item of months) if (item.currency === currency) currencyMonth = item.month;
     }
     return (
       <CurrencyAtlas
@@ -2391,7 +2392,7 @@ const CurrencyAtlas = memo(function CurrencyAtlas({
               role="img"
               aria-label={`Daily spending in ${monthLong(month)}; highest ${money(maxDay)}${average === null ? "" : `, average ${money(average)}`}${minDay < 0 ? `; net refunds below zero, lowest ${money(minDay)}` : ""}`}
             >
-              <span className="day-chart-max">{compactMoney(maxDay)}</span>
+              <span className="day-chart-max">{compactMoney(maxDay, currency)}</span>
               <div className="day-chart-bars">
                 {daily.map((amount, index) => (
                   <i

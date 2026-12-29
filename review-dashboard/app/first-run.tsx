@@ -54,7 +54,7 @@ import { statementsApi, type StatementSession } from "./live/statements-api";
 import { statementNeedsAttention } from "./live/use-drafts";
 import { ledgerCheckApi, ledgerCheckBlock, useLedgerCheckStatus } from "./live/ledger-check";
 import { today } from "./date-time";
-import { minorUnits } from "./formatting";
+import { fullAmount, parseAmount } from "./amount-input";
 
 /** The first-run screens of a ledger with no accounts: About you → How to start →
  * opening balances or past statements → Add. Every save is one locked, verified
@@ -434,52 +434,6 @@ function Start({ title, onChoose }: { title: ReactNode; onChoose: (step: Step) =
   );
 }
 
-/** Reads an amount as typed in the ledger's locale, checked against the currency's minor units. */
-export function parseAmount(
-  text: string,
-  currency: string,
-  locale = dashboard.meta.ledger.locale || navigator.language,
-) {
-  const parts = new Intl.NumberFormat(locale).formatToParts(-12345.6);
-  const group = parts.find((p) => p.type === "group")?.value || ",",
-    decimal = parts.find((p) => p.type === "decimal")?.value || ".";
-  const plain = text
-    .trim()
-    .replace(/[\s  ]/g, "")
-    .split(group)
-    .join("")
-    .replace(decimal, ".")
-    .replace(/^−/, "-");
-  if (!plain) return { value: null as string | null, error: "" };
-  if (!/^-?\d+(\.\d+)?$/.test(plain))
-    return { value: null, error: "Enter a number, such as 1840.25." };
-  const places = (plain.split(".")[1] || "").length,
-    allowed = minorUnits(currency);
-  if (places > allowed)
-    return {
-      value: null,
-      error: allowed
-        ? `${currency} amounts have at most ${allowed} decimal places.`
-        : `${currency} amounts have no decimal places.`,
-    };
-  return { value: plain, error: "" };
-}
-/** A valid typed balance with the currency's full decimal places (75 → 75.00), in the typed locale's decimal sign. */
-export function fullAmount(
-  text: string,
-  currency: string,
-  locale = dashboard.meta.ledger.locale || navigator.language,
-) {
-  const parsed = parseAmount(text, currency, locale);
-  if (parsed.value === null) return text;
-  const allowed = minorUnits(currency),
-    [whole, fraction = ""] = parsed.value.split(".");
-  if (!allowed) return text;
-  const decimal =
-    new Intl.NumberFormat(locale).formatToParts(1.5).find((p) => p.type === "decimal")?.value ||
-    ".";
-  return `${whole}${decimal}${fraction.padEnd(allowed, "0")}`;
-}
 const owed = (kind: Kind) => kind === "card" || kind === "loan";
 const KIND_HINT: Partial<Record<Kind, string>> = {
   card: "Include charges not yet billed, not just your last statement balance.",

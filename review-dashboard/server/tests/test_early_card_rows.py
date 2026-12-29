@@ -14,7 +14,7 @@ import secrets
 import threading
 
 from support import Fixture, meta, entry as store_entry, posting
-from store import dump, entries, load
+from store import dump, entries, load, is_expense_year
 from statements import Statements
 from statement_fixtures import statement_pdf
 from statement_readers import check_statement
@@ -131,7 +131,7 @@ class EarlyCardRows(Fixture):
                 self.ledger / f"data/expenses/{row['date'][:4]}.json", []
             ).append(row)
         for path, document in docs.items():
-            if path.parent.name == "expenses":
+            if is_expense_year(path):
                 dump(path, sorted(document, key=lambda e: e["date"]))
         self.checkpoint("Fictional purchases awaiting their statement")
 

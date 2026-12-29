@@ -143,6 +143,14 @@ def read_json(path: Path, *, raw: bytes | None = None) -> Any:
         raise ValueError(f"{label}: {error}") from None
 
 
+def is_expense_year(path: Path) -> bool:
+    return (
+        path.parent.name == "expenses"
+        and path.parent.parent.name == "data"
+        and path.name != "ledger.json"
+    )
+
+
 def ledger_of(path: Path) -> Path:
     """The ledger root that holds a store document."""
     path = Path(path)
@@ -150,7 +158,7 @@ def ledger_of(path: Path) -> Path:
         path.parent
         if path.name == "ledger.json"
         else path.parents[2]
-        if path.parent.name == "expenses"
+        if is_expense_year(path)
         else path.parents[1]
     )
 
@@ -160,7 +168,7 @@ def kind_of(path: Path) -> str | None:
     path = Path(path)
     if path.name == "ledger.json":
         return "manifest"
-    if path.parent.name == "expenses" and path.parent.parent.name == "data":
+    if is_expense_year(path):
         return "expenses"
     return KINDS.get(path.name) if path.parent.name == "data" else None
 
@@ -452,7 +460,7 @@ def extension_mismatch(documents: dict[Path, Any], listed: list[str]) -> None:
     listed_len = len(listed_tuple)
     listed_set = set(listed_tuple)
     for path, document in documents.items():
-        if path.parent.name == "expenses":
+        if is_expense_year(path):
             items = document
         elif path.name == "trash.json":
             items = [item.get("entry", {}) for item in document]
@@ -812,7 +820,7 @@ def entries(documents: dict[Path, Any]) -> list[dict[str, Any]]:
     return sorted(
         (
             entry
-            for path in sorted(p for p in documents if p.parent.name == "expenses")
+            for path in sorted(p for p in documents if is_expense_year(p))
             for entry in documents[path]
         ),
         key=lambda e: e["date"],
@@ -877,7 +885,7 @@ def format_store(root):
         inputs = WriteInputs(lambda: store_versions(root))
         documents = {path: read_json(path) for path in store_paths(root)}
         for path, document in documents.items():
-            if path.parent.name == "expenses" and isinstance(document, list):
+            if is_expense_year(path) and isinstance(document, list):
                 document.sort(key=lambda entry: entry["date"])
             elif path.name == "card-statements.json" and isinstance(document, list):
                 document.sort(key=lambda statement: statement["end"])

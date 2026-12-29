@@ -2,8 +2,8 @@ import { ensureTestRoot } from "../../scripts/test-run.mjs";
 ensureTestRoot();
 // Test-only filesystem boundary. Production builders and servers keep their normal paths.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import {
   existsSync,
   lstatSync,
@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, symlink } from "node:fs/promises";
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const sourceApplication =
   process.env.EXPENSES_TEST_SOURCE || fileURLToPath(new URL("../../", import.meta.url));
@@ -77,11 +77,47 @@ process.once("exit", () => {
   for (const folder of ownedDirectories) rmSync(folder, { recursive: true, force: true });
 });
 
+const ledgerFile = "ledger/ledger.sqlite3";
+
+/** The database's file, content and last audited change, all from one SQLite snapshot. */
+function databaseSnapshot(path) {
+  const stat = lstatSync(path, { bigint: true });
+  const identity = `${stat.dev}:${stat.ino}`;
+  let content, revision, db;
+  try {
+    const url = pathToFileURL(path);
+    // SQLite otherwise creates WAL sidecars even for a read-only connection.
+    if (!lstatSync(path + "-wal", { throwIfNoEntry: false })?.size)
+      url.searchParams.set("immutable", "1");
+    db = new DatabaseSync(url, { readOnly: true });
+    db.exec("PRAGMA busy_timeout = 1000; BEGIN");
+    content = db.serialize();
+    if (db.prepare("PRAGMA application_id").get().application_id === 0x41455833)
+      revision = db
+        .prepare(
+          `SELECT state.uuid, state.incarnation, state.change_number FROM ledger_state AS state
+           JOIN changes AS change ON change.number = state.change_number
+           AND change.incarnation = state.incarnation`,
+        )
+        .get();
+  } catch {
+    // An unreadable database is compared by its bytes alone.
+    content = readFileSync(path);
+  } finally {
+    db?.close();
+  }
+  return {
+    hash: `${identity}:${createHash("sha256").update(content).digest("hex")}`,
+    identity,
+    revision,
+  };
+}
+
 export function snapshotData(application = sourceApplication) {
   const files = new Map();
   function visit(path) {
-    if (!existsSync(path)) return;
-    const stat = lstatSync(path);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return;
     if (stat.isSymbolicLink()) files.set(relative(application, path), `link:${readlinkSync(path)}`);
     else if (stat.isDirectory())
       for (const name of readdirSync(path).sort()) visit(join(path, name));
@@ -95,60 +131,33 @@ export function snapshotData(application = sourceApplication) {
     "review-dashboard/app/data",
     "review-dashboard/public/data",
     "review-dashboard/dist",
-    "ledger/data/expenses",
+    "ledger/ledger.json",
   ])
     visit(join(application, folder));
-  return files;
+  const path = join(application, ledgerFile);
+  let database;
+  if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+    database = databaseSnapshot(path);
+    files.set(ledgerFile, database.hash);
+  } else visit(path);
+  return { files, database };
 }
 
 export function assertDataUnchanged(before, application = sourceApplication) {
   const after = snapshotData(application);
-  const changed = [...new Set([...before.keys(), ...after.keys()])]
-    .filter((name) => before.get(name) !== after.get(name))
+  const [old, now] = [before.database, after.database];
+  // A running server can save to the same database while these tests run.
+  const saved =
+    old?.revision &&
+    now?.revision &&
+    old.identity === now.identity &&
+    old.revision.uuid === now.revision.uuid &&
+    old.revision.incarnation === now.revision.incarnation &&
+    old.revision.change_number < now.revision.change_number;
+  const unexpected = [...new Set([...before.files.keys(), ...after.files.keys()])]
+    .filter((name) => before.files.get(name) !== after.files.get(name))
+    .filter((name) => !(saved && name === ledgerFile))
     .sort();
-  const expenses = changed.filter(
-    (name) =>
-      name.startsWith("ledger/data/expenses/") && /^[a-f0-9]{64}$/.test(after.get(name) || ""),
-  );
-  const ledger = join(application, "ledger");
-  const git = (...args) =>
-    execFileSync("git", ["--no-optional-locks", "-C", ledger, ...args], {
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 10000,
-      maxBuffer: Infinity,
-    });
-  let commit;
-  if (expenses.length) {
-    try {
-      // Do not accidentally use the application's enclosing repository. Pin main
-      // once so a concurrent bookmark update cannot mix content and commit IDs.
-      if (
-        realpathSync(git("rev-parse", "--show-toplevel").toString().trim()) === realpathSync(ledger)
-      ) {
-        commit = git("rev-parse", "--verify", "refs/heads/main^{commit}").toString().trim();
-      }
-    } catch {
-      /* Missing git, repository or main leaves the byte guard strict. */
-    }
-  }
-  const unexpected = changed.filter((name) => {
-    if (commit && expenses.includes(name)) {
-      try {
-        const hash = createHash("sha256")
-          .update(git("show", `${commit}:${name.slice("ledger/".length)}`))
-          .digest("hex");
-        if (hash === after.get(name)) {
-          console.log(
-            `${name} changed to ledger main ${commit.slice(0, 7)} during the run; not a test write`,
-          );
-          return false;
-        }
-      } catch {
-        /* Unreadable or absent committed files remain failures. */
-      }
-    }
-    return true;
-  });
   assert.deepEqual(
     unexpected,
     [],

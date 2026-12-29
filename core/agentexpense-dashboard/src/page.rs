@@ -9,11 +9,11 @@ use serde_json::Value;
 use crate::Result;
 use crate::audit::{Provenance, provenance};
 use crate::forecast::{Expected, Forecast};
-use crate::js::{round2, sorted, unit_order};
+use crate::js::{round_money, sorted, unit_order};
 use crate::json::{Json, Writer};
 use crate::records::{Record, Row};
 use crate::rules::Day;
-use crate::store::{Facts, Store};
+use crate::store::{Facts, Source, Store};
 use crate::transactions::Transaction;
 
 pub struct Page<'a> {
@@ -69,7 +69,7 @@ impl<'a> Page<'a> {
             .iter()
             .flat_map(|(_, record)| record.allocations.iter().map(|(account, _)| *account))
             .collect();
-        let months = months(&records, &recurring, today);
+        let months = months(&records, &recurring, today, store.source);
 
         let mut currencies = vec![store.source.default_currency()];
         currencies.extend(planned.iter().map(|(_, record)| record.currency));
@@ -87,7 +87,14 @@ impl<'a> Page<'a> {
             .into_iter()
             .map(|currency| {
                 let items = by_currency.remove(currency).unwrap_or_default();
-                Forecast::new(currency, items, &records, &recurring, today)
+                Forecast::new(
+                    currency,
+                    items,
+                    &records,
+                    &recurring,
+                    today,
+                    store.source.money_precision(currency),
+                )
             })
             .collect();
         let current = &today[..7];
@@ -96,7 +103,7 @@ impl<'a> Page<'a> {
         Ok(Self {
             first_month: calendar.first().expect("this month").to_string(),
             last_month: calendar.last().expect("this month").to_string(),
-            groups: groups(&records),
+            groups: groups(&records, store.source),
             provenance: provenance(&store.source.audit),
             facts: Facts::new(store)?,
             months,
@@ -176,13 +183,14 @@ impl Json for Page<'_> {
 struct Group<'a> {
     id: &'a str,
     currency: &'a str,
+    precision: i32,
     label: &'a str,
     purchases: f64,
     received: f64,
     payment_date: &'a str,
 }
 
-fn groups<'a>(records: &[Record<'a>]) -> Vec<Group<'a>> {
+fn groups<'a>(records: &[Record<'a>], source: &Source) -> Vec<Group<'a>> {
     let mut groups = IndexMap::new();
     for record in records {
         let Some((id, label)) = record.group() else {
@@ -191,6 +199,7 @@ fn groups<'a>(records: &[Record<'a>]) -> Vec<Group<'a>> {
         let group = groups.entry((id, record.currency)).or_insert(Group {
             id,
             currency: record.currency,
+            precision: source.money_precision(record.currency),
             label,
             purchases: 0.0,
             received: 0.0,
@@ -212,9 +221,12 @@ impl Json for Group<'_> {
             writer.field("id", self.id);
             writer.field("currency", self.currency);
             writer.field("label", self.label);
-            writer.field("purchases", round2(self.purchases));
-            writer.field("received", round2(self.received));
-            writer.field("outstanding", round2(self.purchases - self.received));
+            writer.field("purchases", round_money(self.purchases, self.precision));
+            writer.field("received", round_money(self.received, self.precision));
+            writer.field(
+                "outstanding",
+                round_money(self.purchases - self.received, self.precision),
+            );
             writer.field("paymentDate", self.payment_date);
         });
     }
@@ -245,18 +257,18 @@ impl Summary {
         *self.daily.entry(day).or_default() += record.spent;
     }
 
-    fn write(&self, writer: &mut Writer) {
-        writer.field("total", round2(self.total));
+    fn write(&self, writer: &mut Writer, precision: i32) {
+        writer.field("total", round_money(self.total, precision));
         writer.field("count", self.count);
         writer.field("pending", self.pending);
-        self.write_parts(writer);
+        self.write_parts(writer, precision);
     }
 
-    fn write_parts(&self, writer: &mut Writer) {
+    fn write_parts(&self, writer: &mut Writer, precision: i32) {
         let mut categories: Vec<_> = self
             .categories
             .iter()
-            .map(|(category, amount)| (category, round2(*amount)))
+            .map(|(category, amount)| (category, round_money(*amount, precision)))
             .collect();
         categories.sort_by(|a, b| b.1.total_cmp(&a.1));
         writer.key("categories");
@@ -275,7 +287,7 @@ impl Summary {
                 writer.element();
                 writer.object(|writer| {
                     writer.field("day", *day);
-                    writer.field("amount", round2(*amount));
+                    writer.field("amount", round_money(*amount, precision));
                 });
             }
         });
@@ -286,6 +298,7 @@ impl Summary {
 struct Month {
     month: String,
     currency: String,
+    precision: i32,
     spending: Summary,
     income: f64,
     investments: f64,
@@ -301,24 +314,24 @@ impl Json for Month {
             // A month with nothing in it has no currency, and lists its totals first.
             let empty = self.currency.is_empty();
             if !empty {
-                self.spending.write(writer);
+                self.spending.write(writer, self.precision);
             } else {
                 writer.field("total", 0.0);
             }
-            writer.field("income", round2(self.income));
-            writer.field("investments", round2(self.investments));
-            writer.field("recurring", round2(self.recurring));
+            writer.field("income", round_money(self.income, self.precision));
+            writer.field("investments", round_money(self.investments, self.precision));
+            writer.field("recurring", round_money(self.recurring, self.precision));
             if empty {
                 writer.field("count", self.spending.count);
                 writer.field("pending", self.spending.pending);
-                self.spending.write_parts(writer);
+                self.spending.write_parts(writer, self.precision);
             }
             writer.key("comparison");
             match &self.before {
                 None => None::<bool>.write(writer),
                 Some((month, spending)) => writer.object(|writer| {
                     writer.field("month", month);
-                    spending.write(writer);
+                    spending.write(writer, self.precision);
                 }),
             }
         });
@@ -338,7 +351,12 @@ struct Bucket {
     recurring: f64,
 }
 
-fn months(records: &[Record<'_>], recurring: &HashSet<&str>, today: &str) -> Vec<Month> {
+fn months(
+    records: &[Record<'_>],
+    recurring: &HashSet<&str>,
+    today: &str,
+    source: &Source,
+) -> Vec<Month> {
     let current = &today[..7];
     let today_day = day_of_month(today);
     let mut buckets: HashMap<(&str, &str), Bucket> = HashMap::new();
@@ -380,6 +398,7 @@ fn months(records: &[Record<'_>], recurring: &HashSet<&str>, today: &str) -> Vec
             Month {
                 month: month.to_owned(),
                 currency: currency.to_owned(),
+                precision: source.money_precision(currency),
                 spending: bucket.spending.clone(),
                 income: bucket.income,
                 investments: bucket.investments,
@@ -394,6 +413,7 @@ fn months(records: &[Record<'_>], recurring: &HashSet<&str>, today: &str) -> Vec
         let empty = Month {
             month: current.to_owned(),
             currency: String::new(),
+            precision: source.money_precision(""),
             spending: Summary::default(),
             income: 0.0,
             investments: 0.0,

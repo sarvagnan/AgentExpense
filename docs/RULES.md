@@ -339,7 +339,13 @@ repeat that occurrence or skip the following estimate. Corrections retain the
 saved bill’s occurrence, including when the payment date crosses a month. Delete restores the saved bill and recomputes the estimate; Restore pays it again and recomputes the estimate.
 Varying payments keep their exact typed or billed decimal amount. Their
 `update_rule` choice applies only to the day, and the estimate is still the
-median. Fixed rules retain their scaling and rounding path.
+median. For fixed rules, a changed amount in the paying currency sets the payer to
+that amount exactly. The server scales and rounds the other postings in their
+currency's minor units. The largest share in each settlement currency takes
+the rounding remainder, with ties going to the first such posting in rule
+order. If that would reverse a posting's sign, the remainder carries to the
+next largest share. An amount too small to leave something for every posting is
+refused.
 
 An amount above twice the highest or below half the lowest of the last six
 payments returns structured HTTP 409 `{kind: amount_check, amount, min, max,

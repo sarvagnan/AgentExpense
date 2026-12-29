@@ -220,14 +220,14 @@ def apply_plan(
         )
 
     def checked(plan):
-        """The staged helper's prefix checks (card) or validation (bank), before anything is written."""
+        """Check the final documents before anything is written."""
         planned_documents = {
             root / path: value for path, value in plan["documents"].items()
         }
         result = plan["receipt"]["result"]
         planned_reconciliation = planned_documents.pop(reconciliation)
         if not bank:
-            check_card_additions(root, documents, planned_documents, result)
+            check_card_additions(root, planned_documents, result)
         else:
             validate(planned_documents, root)
         planned_documents[reconciliation] = planned_reconciliation
@@ -250,48 +250,16 @@ def apply_plan(
         ) from error
 
 
-def check_card_additions(root, previous, proposed, result):
-    """Preserve the staged helper's prefix validations without staging an entry."""
-    from add_entry import check_entry
+def check_card_additions(root, proposed, result):
+    """Check each new row and the combined effect on the ledger."""
+    from add_entry import check_entry_facts, check_proposed_store
 
+    validate(proposed, root)
     first, count = result["changed"], result["added"]
-    if not count:
-        return
-    order = result["entry_ids"][first : first + count]
-    original_links = {e["id"]: e["possible-duplicate-of"] for e in entries(previous)}
-    added = {}
-    prefix = {
-        **proposed,
-        root / "data/forecast.json": previous[root / "data/forecast.json"],
-    }
-    existing_years = {p for p in previous if p.parent.name == "expenses"}
-    for path, items in proposed.items():
-        if path.parent.name != "expenses":
-            continue
-        prefix[path] = []
-        for entry in items:
-            identity = entry["id"]
-            if identity in order:
-                added[identity] = {
-                    **entry,
-                    "rule": None,
-                    "possible-duplicate-of": [],
-                    "evidence": [result["source"]],
-                }
-            else:
-                prefix[path].append(
-                    {**entry, "possible-duplicate-of": original_links.get(identity, [])}
-                )
-        if not prefix[path] and path not in existing_years:
-            del prefix[path]
-    for identity in order:
-        entry = added[identity]
-        path = root / "data/expenses" / f"{entry['date'][:4]}.json"
-        items = prefix.setdefault(path, [])
-        index = next(
-            (i for i, row in enumerate(items) if row["date"] > entry["date"]),
-            len(items),
-        )
-        items.insert(index, entry)
-        # The file has been pinned and will be copied by this same plan.
-        check_entry(entry, root, prefix, planned_evidence=(result["source"],))
+    added = set(result["entry_ids"][first : first + count])
+    for entry in entries(proposed):
+        if entry["id"] in added:
+            check_entry_facts(
+                entry, root, proposed, planned_evidence=(result["source"],)
+            )
+    check_proposed_store(root, proposed)

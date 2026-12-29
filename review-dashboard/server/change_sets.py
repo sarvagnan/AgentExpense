@@ -28,7 +28,7 @@ from rules_service import (
     prepare_edit,
     snapshot_inputs,
 )
-from store import entries, held_models, points_codes
+from store import entries, held_models, points_codes, is_expense_year
 from transactions import Transaction, payment_details
 
 LIMIT = 100
@@ -104,7 +104,7 @@ def plan(settings, documents, lines, changes, *, check_source=safe_evidence, mov
     # Entries that share a day keep their order, also with the entries that did not move.
     order = {identity: index for index, identity in enumerate(original)}
     for path, rows in documents.items():
-        if path.parent.name == "expenses" and rows is not before.get(path):
+        if is_expense_year(path) and rows is not before.get(path):
             rows.sort(key=lambda e: (e["date"], order[e["id"]]))
     try:
         enforce_together(changed, before, documents, root)
