@@ -35,7 +35,8 @@ that fails and keep its output.
 - The reason typed for one deleted entry no longer carries over to the next, and the words dialogs stay open while a request is sent.
 - A ledger folder named `expenses` saves normally.
 - An entry can be restored from Trash after its rule was deleted. Restore says that the link was cleared, and keeps the other rule of a combined payment.
-- Everyday words beside an amount, such as "hair gel", are no longer read as a currency. A date typed without a year means last year when this year's date is more than a month ahead, and dates such as "Dec 28, 2026" keep their year.
+- Everyday words beside an amount, such as "hair gel", are no longer read as a currency. A date typed without a year means last year when this year's date is more than a month ahead, dates such as "Dec 28, 2026" keep their year, and an impossible one such as "31 Apr" is asked for instead of becoming today.
+- Add and the usual-payment card read amounts the way your locale writes them, such as `1.234,50`, and ask when one is unclear. The card offers a new amount only in the rule's own currency.
 - Words edited in **Queue** while the connection is down are tried again before **Send**, also after you leave the item and come back. **Discard** works after a failed edit.
 - A settings page no longer counts as unsaved after a successful save.
 - Unlocking a card statement no longer holds up the rest of the server. A full disk and a damaged PDF each get their own message instead of "wrong password", and a filed statement without stored rows says so.

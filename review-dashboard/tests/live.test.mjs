@@ -119,7 +119,7 @@ test("dates, payment hints, merchant text and word boundaries handle edge cases"
   assert.equal(build("petrol 200 today").fields.date.value, "2026-10-30");
   assert.equal(build("petrol 2026-09-03 200").fields.amount.value, "200");
   assert.equal(build("petrol 5 November 200").fields.date.value, "2026-11-05");
-  assert.equal(build("petrol 2026-02-30 200").fields.date.value, "2026-10-30");
+  assert.equal(build("petrol 2026-02-30 200").fields.date.value, "");
   for (const [hint, pay] of [
     ["card", PAYS.card],
     ["checking", bank],
@@ -858,7 +858,8 @@ test("Add reads both named month orders and a comma before a typed year", () => 
     ["Dec 28,2026", "2026-12-28"],
     ["28 Dec, 2026", "2026-12-28"],
     ["Dec 28", "2027-12-28"],
-    ["29 Feb 2025", "2028-01-03"],
+    ["29 Feb 2025", ""],
+    ["31 apr", ""],
   ]) {
     const fields = buildSentence(`on ${text} paid 700 INR`, data, {}, false, "2028-01-03").fields;
     assert.equal(fields.date.value, date, text);

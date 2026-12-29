@@ -485,7 +485,8 @@ export function buildSentence(
         );
   for (const key of [...pattern.pieces, "currency", "category"]) {
     if (typed[key]) set(key, typed[key], "typed");
-    else if (key === "date") set(key, today, "usual", "today");
+    // An impossible day, such as "31 Apr", is asked for instead of read as today.
+    else if (key === "date" && typed.date === undefined) set(key, today, "usual", "today");
     else if (key === "currency")
       set(
         key,

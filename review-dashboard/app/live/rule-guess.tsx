@@ -345,14 +345,14 @@ function FixedRuleChoice({
     pay?.commodity === code &&
     !pay.cost &&
     (String(typed).split(".")[1]?.length ?? 0) > minorUnits(code);
-  const [date, setDate] = useState(initialDate || localDate()),
+  const [date, setDate] = useState(initialDate ?? localDate()),
     [account, setAccount] = useState(""),
     [remember, setRemember] = useState(false),
     [another, setAnother] = useState(false);
   // A live render during native input propagation can write the old value back.
   const capturedAccount = useRef<string | null>(null);
   useEffect(() => {
-    setDate(initialDate || localDate());
+    setDate(initialDate ?? localDate());
     setAnother(false);
   }, [initialDate]);
   const relative =
@@ -539,12 +539,12 @@ function VaryingRuleChoice({
   const key = JSON.stringify([text, bill?.amount ?? null]),
     empty = { choice: null as "paid" | "bill" | null, anyway: false, another: false };
   const [selection, setSelection] = useState({ ...empty, key }),
-    [date, setDate] = useState(initialDate || localDate()),
+    [date, setDate] = useState(initialDate ?? localDate()),
     [payBy, setPayBy] = useState("");
   const { choice, anyway, another } = selection.key === key ? selection : empty;
   const choose = (change: Partial<typeof empty>) =>
     setSelection((old) => ({ ...empty, ...(old.key === key ? old : {}), key, ...change }));
-  useEffect(() => setDate(initialDate || localDate()), [initialDate]);
+  useEffect(() => setDate(initialDate ?? localDate()), [initialDate]);
   const amount = bill ? Number(bill.amount) : typed,
     valid = amount !== undefined && amount > 0,
     check = valid ? varyingAmountCheck(rule, amount) : null,

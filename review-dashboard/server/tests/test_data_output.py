@@ -3,6 +3,7 @@
 from dataclasses import replace
 import json
 import os
+from pathlib import Path
 from unittest.mock import patch
 from support import Fixture
 
@@ -34,31 +35,30 @@ class DataOutputTests(Fixture):
     def test_data_file_replaced_while_served_is_sent_whole(self):
         # A save's data rebuild can replace a published file between the size check and
         # the read. The response must be one whole version with a matching length.
-        output = self.base / "served-output"
-        published = output / "public/data/dashboard.json.gz"
-        published.parent.mkdir(parents=True)
-        published.write_bytes(b"previous version")
         import starlette.responses
 
         real_open = starlette.responses.anyio.open_file
+        rebuilt = b"rebuilt version"
 
         async def replace_then_open(path, *args, **kwargs):
-            if str(path) == str(published):
-                fresh = published.with_suffix(".tmp")
-                fresh.write_bytes(b"rebuilt version, which is longer")
-                os.replace(fresh, published)
+            if str(path).endswith("dashboard.json.gz"):
+                fresh = Path(path).with_suffix(".tmp")
+                fresh.write_bytes(rebuilt)
+                os.replace(fresh, path)
             return await real_open(path, *args, **kwargs)
 
-        # Serving reads one opened version; FileResponse's stat-then-open would not.
-        with (
-            self.client(worker=False, dashboard_data=output) as client,
-            patch.object(starlette.responses.anyio, "open_file", replace_then_open),
-        ):
-            response = client.get("/data/dashboard.json.gz")
+        with self.client(
+            worker=False, dashboard_data=self.base / "served-output"
+        ) as client:
+            self.assertTrue(client.app.state.data_refresh.wait_idle(60))
+            previous = client.get("/data/dashboard.json.gz").content
+            # Serving reads one opened version; FileResponse's stat-then-open would not.
+            with patch.object(
+                starlette.responses.anyio, "open_file", replace_then_open
+            ):
+                response = client.get("/data/dashboard.json.gz")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(
-            response.content, (b"previous version", b"rebuilt version, which is longer")
-        )
+        self.assertIn(response.content, (previous, rebuilt))
         self.assertEqual(int(response.headers["content-length"]), len(response.content))
         self.assertEqual(response.headers["cache-control"], "no-store")
 
