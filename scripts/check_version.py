@@ -105,44 +105,15 @@ def parse_version(text):
 
 
 def satisfies(version, expression):
-    """The subset of npm ranges that engines fields use: comparators, ^, ~, || and exact versions."""
-    target = parse_version(version)
-    alternatives = [part.split() for part in expression.split("||")]
-    if not any(alternatives):
+    """Check the minimum version declared by engines.node."""
+    if not isinstance(expression, str):
+        raise ValueError(f"Invalid version range: {expression!r}")
+    if not expression.strip():
         raise ValueError("Empty version range")
-
-    def matches(comparator):
-        match = re.fullmatch(
-            r"(>=|<=|>|<|=|\^|~)?(v?\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?)", comparator
-        )
-        if not match:
-            raise ValueError(f"Unsupported version range: {expression!r}")
-        operator, value = match.group(1) or "=", match.group(2)
-        bound = parse_version(value)
-        if operator == "^":
-            index = next((i for i, part in enumerate(bound) if part), 2)
-            upper = tuple(
-                part + 1 if i == index else (part if i < index else 0)
-                for i, part in enumerate(bound)
-            )
-            return bound <= target < upper
-        if operator == "~":
-            upper = (
-                (bound[0], bound[1] + 1, 0) if "." in value else (bound[0] + 1, 0, 0)
-            )
-            return bound <= target < upper
-        return {
-            ">=": target >= bound,
-            "<=": target <= bound,
-            ">": target > bound,
-            "<": target < bound,
-            "=": target == bound,
-        }[operator]
-
-    return any(
-        alternative and all(matches(item) for item in alternative)
-        for alternative in alternatives
-    )
+    match = re.fullmatch(r">=(v?\d+(?:\.\d+){0,2})", expression.strip())
+    if not match:
+        raise ValueError(f"Unsupported version range: {expression!r}")
+    return parse_version(version) >= parse_version(match[1])
 
 
 def _toml_version(text, *, table=None, package=None):
@@ -193,6 +164,14 @@ def problems(application=APPLICATION):
         if value != version:
             found.append(f"{label} has version {value!r}; VERSION has {version!r}.")
 
+    def expect_toml(label, text, **selector):
+        try:
+            value = _toml_version(text, **selector)
+        except ValueError as exc:
+            found.append(f"{label}: Invalid TOML: {exc}")
+        else:
+            expect(label, value)
+
     dashboard = application / "review-dashboard"
     package = json.loads((dashboard / "package.json").read_text())
     expect("review-dashboard/package.json", package.get("version"))
@@ -204,29 +183,27 @@ def problems(application=APPLICATION):
     )
     server = application / "review-dashboard/server"
     project = (server / "pyproject.toml").read_text()
-    expect(
-        "review-dashboard/server/pyproject.toml",
-        _toml_version(project, table="project"),
-    )
-    expect(
+    expect_toml("review-dashboard/server/pyproject.toml", project, table="project")
+    expect_toml(
         "review-dashboard/server/uv.lock",
-        _toml_version((server / "uv.lock").read_text(), package=SERVER_PACKAGE),
+        (server / "uv.lock").read_text(),
+        package=SERVER_PACKAGE,
     )
     core = application / "core"
     if core.is_dir():
         workspace = (core / "Cargo.toml").read_text()
         lock = (core / "Cargo.lock").read_text()
-        expect(
-            "core/Cargo.toml (workspace package)",
-            _toml_version(workspace, table="workspace.package"),
+        expect_toml(
+            "core/Cargo.toml (workspace package)", workspace, table="workspace.package"
         )
         for name in CORE_PACKAGES:
-            expect(f"core/Cargo.lock ({name})", _toml_version(lock, package=name))
+            expect_toml(f"core/Cargo.lock ({name})", lock, package=name)
         fuzz = core / "fuzz/Cargo.lock"
         if fuzz.is_file():
-            expect(
+            expect_toml(
                 "core/fuzz/Cargo.lock (agentexpense-core)",
-                _toml_version(fuzz.read_text(), package="agentexpense-core"),
+                fuzz.read_text(),
+                package="agentexpense-core",
             )
     pin = python_pin(server)
     requirement = re.search(r"""(?m)^requires-python\s*=\s*["']([^"']+)["']""", project)
@@ -253,7 +230,8 @@ def node_pin_problems(application=APPLICATION, package=None):
         parse_version(pin)
     except (OSError, ValueError) as exc:
         return [f".node-version: {exc}"]
-    engines = package.get("engines", {}).get("node")
+    engines = package.get("engines")
+    engines = engines.get("node") if isinstance(engines, dict) else None
     if not engines:
         return ["review-dashboard/package.json has no engines.node range."]
     try:

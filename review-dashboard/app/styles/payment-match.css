@@ -61,7 +61,6 @@
   padding: 9px;
   min-width: 0;
   width: 100%;
-  font: inherit;
 }
 .match-options input[type="search"] {
   margin: 8px 0 12px;
@@ -70,7 +69,6 @@
   width: 18px;
   height: 18px;
   flex: none;
-  accent-color: var(--accent);
 }
 .match-share,
 .payment-match footer .match-actions,
@@ -130,9 +128,6 @@
 .change-set footer {
   padding: 16px 20px;
 }
-.change-set h2:focus {
-  outline: none;
-}
 .change-set .weekly-prepared {
   gap: 0;
 }
@@ -162,7 +157,6 @@
   margin: 0 0 12px;
 }
 .change-field .field {
-  width: 100%;
   min-width: 0;
 }
 @media (max-width: 540px), (max-height: 530px) {
@@ -188,7 +182,6 @@
 .words-exchange p {
   margin: 2px 0 0;
   white-space: pre-line;
-  overflow-wrap: anywhere;
 }
 .words-exchange [data-actor="agent"] {
   border-inline-start: 2px solid var(--separator);
@@ -204,7 +197,5 @@
   margin-bottom: 8px;
 }
 .change-field textarea.field {
-  height: auto;
   padding: 8px 10px;
-  resize: vertical;
 }

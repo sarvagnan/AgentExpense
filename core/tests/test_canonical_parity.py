@@ -1,4 +1,4 @@
-"""Byte parity for the Rust formatter and the Python format 2 store."""
+"""Byte-stable encoding for the Rust formatter."""
 
 import json
 import unittest
@@ -11,52 +11,66 @@ class CanonicalParityTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rust = staticmethod(rust_module().canonical_text)
 
-    def assert_parity(self, value):
-        for flat in (True, False):
-            with self.subTest(flat=flat):
-                self.assertEqual(
-                    self.rust(value, flat=flat).encode("utf-8"),
-                    (store._render_canonical(value, 0, flat) + "\n").encode("utf-8"),
-                )
-
-    def test_every_fixture_document(self):
-        personas = sorted(
-            path for path in FIXTURES.iterdir() if (path / "ledger.json").is_file()
-        )
-        self.assertTrue(personas)
-        for persona in personas:
-            paths = [persona / "ledger.json"]
-            for folder in ("data", "extensions"):
-                paths.extend(sorted((persona / folder).rglob("*.json")))
-            for path in paths:
+    def test_fixture_documents_match_checked_in_bytes(self):
+        for root in sorted(FIXTURES.iterdir()):
+            manifest = root / "ledger.json"
+            if not manifest.is_file():
+                continue
+            for path in [manifest, *sorted((root / "data").rglob("*.json"))]:
                 with self.subTest(document=path.relative_to(FIXTURES)):
-                    self.assert_parity(json.loads(path.read_text(encoding="utf-8")))
-            for path in sorted((persona / "data/additions").glob("*.jsonl")):
-                for number, line in enumerate(
-                    path.read_text(encoding="utf-8").split("\n"), 1
-                ):
-                    if line.strip():
-                        with self.subTest(
-                            document=path.relative_to(FIXTURES), line=number
-                        ):
-                            self.assert_parity(json.loads(line))
+                    self.assertEqual(
+                        store.serialize(path, store.read_json(path), root).encode(
+                            "utf-8"
+                        ),
+                        path.read_bytes(),
+                    )
+
+    def test_fixture_audit_lines_match_checked_in_bytes(self):
+        from audit import line_bytes
+
+        for root in sorted(FIXTURES.iterdir()):
+            for path in sorted((root / "data/additions").glob("*.jsonl")):
+                with self.subTest(document=path.relative_to(FIXTURES)):
+                    self.assertEqual(
+                        b"".join(
+                            line_bytes(json.loads(line))
+                            for line in path.read_bytes().splitlines()
+                            if line.strip()
+                        ),
+                        path.read_bytes(),
+                    )
 
     def test_scalar_encoding_and_compact_children(self):
-        self.assert_parity(
-            {
-                'é\n"': ["\u001f𝄞\\", 10**80, -0.0, 1e-7, True, False, None],
-                "postings": [
-                    {
-                        "amount": "123456789012345678901234567890.000000001",
-                        "cost": {"amount": "-0.0000", "notes": ["one", "two"]},
-                    }
-                ],
-                "plain": {"empty list": [], "empty object": {}},
-            }
+        value = {
+            "name": "café ♫",
+            "scalars": [True, False, None, 1e-7, -0.0, "a\nb"],
+            "postings": [{"amount": "-0.100", "cost": {"amount": "2.00"}}],
+            "plain": {"empty list": [], "empty object": {}},
+        }
+        compact = """{
+  "name": "café ♫",
+  "scalars": [
+    true,
+    false,
+    null,
+    1e-07,
+    -0.0,
+    "a\\nb"
+  ],
+  "postings": [
+    {"amount": "-0.100", "cost": {"amount": "2.00"}}
+  ],
+  "plain": {"empty list": [], "empty object": {}}
+}
+"""
+        expanded = compact.replace(
+            '  "plain": {"empty list": [], "empty object": {}}',
+            '  "plain": {\n    "empty list": [],\n    "empty object": {}\n  }',
         )
-        for value in (None, [], {}, "", "café", -1e-7, {"postings": []}):
-            with self.subTest(value=value):
-                self.assert_parity(value)
+        self.assertEqual(self.rust(value, flat=True), compact)
+        self.assertEqual(self.rust(value, flat=False), expanded)
+        self.assertEqual(self.rust(10**80), "1" + "0" * 80 + "\n")
+        self.assertEqual(self.rust("\x1f𝄞"), '"\\u001f𝄞"\n')
 
     def test_rejects_nonfinite_numbers(self):
         for value in (float("nan"), float("inf"), -float("inf")):

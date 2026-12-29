@@ -80,16 +80,15 @@ def _check_account_currency(documents, root, manifest, account, code):
         raise ValueError(f"{account}: currency is fixed by a filed statement")
 
 
-def can_change_currency(documents, root, account, *, manifest=None):
+def can_change_currency(documents, root, account):
     """Read-only eligibility check returning ``(editable, reason)`` with no deepcopy."""
     root = Path(root)
-    if manifest is None:
-        manifest_path = root / "ledger.json"
-        manifest = (
-            documents[manifest_path]
-            if manifest_path in documents
-            else read_json(manifest_path)
-        )
+    manifest_path = root / "ledger.json"
+    manifest = (
+        documents[manifest_path]
+        if manifest_path in documents
+        else read_json(manifest_path)
+    )
     metadata = documents[root / "data/accounts.json"]["accounts"].get(account)
     code = metadata.get("currency") if metadata else None
     try:

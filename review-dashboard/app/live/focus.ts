@@ -6,8 +6,7 @@ export function useLiveFocus(view: string) {
     let frame = 0;
     const reveal = () => {
       const active = document.activeElement as HTMLElement | null;
-      if (!active?.closest(".live-page") || active.closest(".add-savebar,.statement-review-action"))
-        return;
+      if (!active?.closest(".live-page") || active.closest(".add-savebar")) return;
       const nav = document.querySelector<HTMLElement>(".phone-live-nav"),
         bar = document.querySelector<HTMLElement>(".add-savebar,.statement-review-action"),
         banner = document.querySelector<HTMLElement>(".ledger-check-banner");

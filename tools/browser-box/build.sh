@@ -47,12 +47,6 @@ find hledger -name '*.tar' -exec tar -xf '{}' -C hledger \;
 hledger_binary=$(find hledger -type f -name hledger | head -1)
 test -n "$hledger_binary"
 install "$hledger_binary" /usr/local/bin/hledger
-curl --fail --location --retry 3 -o jj.tar.gz \
-  "https://github.com/jj-vcs/jj/releases/download/v${BOX_JJ}/jj-v${BOX_JJ}-x86_64-unknown-linux-musl.tar.gz"
-verify_download jj.tar.gz "$BOX_JJ_SHA256"
-mkdir jj
-tar -xzf jj.tar.gz -C jj
-install jj/jj /usr/local/bin/jj
 curl --fail --location --retry 3 -o rustup-init \
   "https://static.rust-lang.org/rustup/archive/${BOX_RUSTUP}/x86_64-unknown-linux-gnu/rustup-init"
 verify_download rustup-init "$BOX_RUSTUP_SHA256"
@@ -91,8 +85,6 @@ def required_commands():
     return commands
 
 def check_project_node(application, expected):
-    import subprocess
-    from pathlib import Path
     # Exercise the exact system-python entry point that Make's NODE_BIN uses.
     directory = subprocess.check_output(['python3', str(application/'scripts/node_toolchain.py')], text=True).strip()
     version = subprocess.check_output([str(Path(directory)/'node'), '--version'], text=True).strip()
@@ -120,7 +112,7 @@ commands = {
     'node': ['node', '--version'], 'fnm': ['fnm', '--version'], 'uv': ['uv', '--version'],
     'python': ['/opt/agentexpense/review-dashboard/server/.venv/bin/python', '--version'],
     'rustup': ['rustup', '--version'], 'maturin': ['maturin', '--version'],
-    'hledger': ['hledger', '--version'], 'jj': ['jj', '--version'],
+    'hledger': ['hledger', '--version'],
     'playwright': ['/root/.cache/expense-playwright/node_modules/.bin/playwright', '--version'],
 }
 versions = {name: subprocess.check_output(cmd, text=True).strip() for name, cmd in commands.items()}

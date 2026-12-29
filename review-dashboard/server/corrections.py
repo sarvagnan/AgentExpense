@@ -32,9 +32,7 @@ def projection(entry, accounts):
     )
 
 
-def correction_message(
-    before, after, operation, *, reason="", rule="none", evidence=(), trailer=None
-):
+def correction_message(before, after, operation):
     def one(value):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
@@ -51,11 +49,11 @@ def correction_message(
                 f"{key}: {one(before.get(key))} → {one(after.get(key))}"
                 for key in changed
             ),
-            "Reason: " + one(reason),
-            "Rule: " + rule,
-            "Evidence: " + (", ".join(evidence) or "none"),
+            'Reason: ""',
+            "Rule: none",
+            "Evidence: none",
             f"Draft: {operation}",
-            trailer or "Added-by: user (correction)",
+            "Added-by: user (correction)",
         ]
     )
 

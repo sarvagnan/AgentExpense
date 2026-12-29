@@ -492,6 +492,36 @@ class VersionCheckTests(DoctorFixture):
         self.assertEqual(check_version.problems(self.app), [])
         self.assertEqual(self.rows()["AgentExpense"].detail, "0.3.0")
 
+    @unittest.skipIf(sys.version_info < (3, 11), "requires the stdlib TOML parser")
+    def test_project_toml_rejects_a_duplicate_version_and_accepts_single_quotes(self):
+        path = self.app / "review-dashboard/server/pyproject.toml"
+        project = path.read_text().replace('version = "0.3.0"', "version = '0.3.0'")
+        path.write_text(project)
+        self.assertEqual(check_version.problems(self.app), [])
+        path.write_text(
+            project.replace("version = '0.3.0'", "version = '0.3.0'\nversion = '9.0.0'")
+        )
+        found = check_version.problems(self.app)
+        self.assertTrue(
+            any(
+                "pyproject.toml" in problem and "Invalid TOML" in problem
+                for problem in found
+            ),
+            found,
+        )
+
+    def test_an_unsupported_node_range_is_reported(self):
+        self.package["engines"] = {"node": ">=22 <27"}
+        self.write_json(self.app / "review-dashboard/package.json", self.package)
+        found = check_version.problems(self.app)
+        self.assertTrue(
+            any(
+                "engines.node: Unsupported version range" in problem
+                for problem in found
+            ),
+            found,
+        )
+
     def test_core_version_match_and_mismatch(self):
         for matches, installed, source, expected in (
             (True, "0.3.0", "snapshot", "ok"),
@@ -552,21 +582,20 @@ class VersionCheckTests(DoctorFixture):
         for version, expression, expected in [
             ("26.13.0", ">=22.13.0", True),
             ("22.12.9", ">=22.13.0", False),
-            ("26.13.0", "26.13.0", True),
-            ("26.13.0", "^26.0.0", True),
-            ("27.0.0", "^26.0.0", False),
-            ("0.2.5", "^0.2.0", True),
-            ("0.3.0", "^0.2.0", False),
-            ("26.13.4", "~26.13.0", True),
-            ("26.14.0", "~26.13.0", False),
-            ("26.13.0", ">=22 <27", True),
-            ("27.1.0", ">=22 <27", False),
-            ("20.0.0", "^18 || ^20", True),
             ("26.13.0", ">=v22.13.0", True),
         ]:
             with self.subTest(version=version, expression=expression):
                 self.assertIs(check_version.satisfies(version, expression), expected)
-        for expression in ["", "22.x - 26", "latest"]:
+        for expression in [
+            "",
+            "22.x - 26",
+            "latest",
+            "^26.0.0",
+            "~26.13.0",
+            ">=22 <27",
+            "^18 || ^20",
+            "26.13.0",
+        ]:
             with self.subTest(expression=expression), self.assertRaises(ValueError):
                 check_version.satisfies("26.13.0", expression)
 

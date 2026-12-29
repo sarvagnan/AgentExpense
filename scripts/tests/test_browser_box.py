@@ -14,7 +14,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 MODULE_PATH = Path(__file__).resolve().parents[2] / "tools/browser-box/browser_box.py"
 SPEC = importlib.util.spec_from_file_location("browser_box", MODULE_PATH)
@@ -237,7 +237,6 @@ class BrowserBoxTests(unittest.TestCase):
         for name, extract in [
             ("fnm", "unzip fnm.zip"),
             ("uv", "tar -xzf uv.tar.gz"),
-            ("jj", "tar -xzf jj.tar.gz"),
             ("rustup", "./rustup-init"),
         ]:
             archive_name = {"fnm": "fnm.zip", "rustup": "rustup-init"}.get(
@@ -345,6 +344,63 @@ class BrowserBoxTests(unittest.TestCase):
             with self.listing([name]), self.assertRaises(box.BoxError):
                 box.source_files(self.root)
 
+    def test_incomplete_archive_missing_collection_metadata_is_refused(self):
+        (self.root / "results").mkdir()
+        with self.assertRaises(FileNotFoundError):
+            box.collection_metadata({}, self.root)
+
+    def test_recovery_requires_collection_metadata_before_marking_collected(self):
+        case = box.Case("asha", "chromium", "light", 1440)
+        guest = dict(state="finished", exit=0, outcome="passed", archive_ready=True)
+        for metadata in (
+            None,
+            {"partial": False},
+            {"partial": True, "skipped": ["run.log"]},
+        ):
+            with self.subTest(metadata=metadata):
+                incus = MagicMock()
+                incus.remote = "configured"
+                incus.launch.side_effect = box.Infrastructure(
+                    "Lost the launch response"
+                )
+                incus.owned_instance.return_value = {"status": "Running"}
+                args = SimpleNamespace(case_deadlines={}, timeout=60)
+
+                def recover(_incus, _name, folder, *, metadata=metadata, **_options):
+                    results = folder / "results"
+                    results.mkdir()
+                    (results / "exit").write_text("0\n")
+                    if metadata is not None:
+                        (results / "collection.json").write_text(json.dumps(metadata))
+
+                with (
+                    patch.object(box, "guest_status", return_value=guest),
+                    patch.object(
+                        box, "collect_results", side_effect=recover
+                    ) as collect,
+                    tempfile.TemporaryDirectory(dir=self.root) as output,
+                ):
+                    record = box.run_attempt(
+                        incus,
+                        "fictional",
+                        self.root / "source.tar.gz",
+                        Path(output),
+                        case,
+                        1,
+                        args,
+                    )
+                    saved = json.loads(
+                        (Path(record["folder"]) / "result.json").read_text()
+                    )
+                collect.assert_called_once()
+                self.assertIs(collect.call_args.kwargs["allow_cancel"], False)
+                self.assertEqual(saved, record)
+                self.assertEqual(record["outcome"], "passed")
+                self.assertEqual(record["collected"], metadata == {"partial": False})
+                self.assertEqual("collectionError" in record, not record["collected"])
+                if metadata is None:
+                    self.assertTrue(record["collection"]["partial"])
+
     def test_case_parsing(self):
         for persona in ("asha", "sam", "jordan", "empty"):
             for engine in ("chromium", "firefox", "webkit"):
@@ -365,9 +421,9 @@ class BrowserBoxTests(unittest.TestCase):
 
     def test_concurrency_is_bounded_and_retry_keeps_slot_and_case(self):
         for invalid in ("0", "3", "-1", "unlimited"):
-            with self.assertRaises(argparse.ArgumentTypeError):
-                box.jobs_value(invalid)
-        self.assertEqual(box.jobs_value("2"), 2)
+            with self.subTest(jobs=invalid), self.assertRaises(SystemExit) as failure:
+                box.main(["--jobs", invalid])
+            self.assertEqual(failure.exception.code, 2)
         lock, arrived, release = threading.Lock(), threading.Event(), threading.Event()
         active = peak = 0
         calls = []
@@ -383,7 +439,7 @@ class BrowserBoxTests(unittest.TestCase):
             self.assertTrue(release.wait(5))
             with lock:
                 active -= 1
-            return {"exit": int(number == 1)}
+            return {"outcome": "failed" if number == 1 else "passed"}
 
         cases = [
             box.Case(p, "chromium", "light", 1440)

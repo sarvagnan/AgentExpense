@@ -9,10 +9,6 @@ from format3_store import connect
 SOURCE = 25 * 1024 * 1024
 
 
-def revision_info(root, audit_id):
-    return connect(root).review_revision(audit_id)
-
-
 def native_revision(root, pinned, line):
     """Resolve one granted hand change, including the pre-restore parent token."""
     number = line.get("change_number")
@@ -72,18 +68,6 @@ def native_revision(root, pinned, line):
         message=change["message"],
         native_changes=parts,
     )
-
-
-def parent_diff(root, audit_id, position):
-    return connect(root).review_diff(audit_id, position)
-
-
-def source(root, revision, path):
-    return connect(root).review_source(revision, path)
-
-
-def revisions(root):
-    return connect(root).legacy_revisions()
 
 
 def unattributed(root):

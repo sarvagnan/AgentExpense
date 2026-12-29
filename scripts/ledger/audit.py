@@ -427,10 +427,9 @@ def review(
     )
 
 
-def since_time(value, at=None):
-    at = at or datetime.now().astimezone()
+def since_time(value):
     if re.fullmatch(r"\d+d", value):
-        return at - timedelta(days=int(value[:-1]))
+        return datetime.now().astimezone() - timedelta(days=int(value[:-1]))
     parsed = datetime.fromisoformat(value)
     return parsed if parsed.tzinfo else parsed.astimezone()
 

@@ -85,8 +85,7 @@ def classify(value):
     return "bad_answer"
 
 
-def reset_time(value, at=None):
-    at = at or datetime.now(timezone.utc)
+def reset_time(value):
     try:
         if isinstance(value, (int, float)) or str(value).isdigit():
             return datetime.fromtimestamp(float(value), timezone.utc).isoformat()

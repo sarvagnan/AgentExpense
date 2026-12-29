@@ -296,27 +296,17 @@ executed test inventory against discovery before reporting success. No writable
 repository or process environment is shared between workers. Set
 `EXPENSES_TEST_WORKERS=1` for serial diagnosis or another positive value to tune
 the worker count. Builds still wait until every worker has finished.
-Each fixture checks the source dashboard data, build and expense JSON at cleanup,
-and fails with the changed paths. As in the Node guard, a changed regular expense
-file is accepted only when its new bytes equal that file at the ledger repository's
-`refs/heads/main`, read with read-only git commands and pinned to one commit ID.
-This permits concurrent ledger syncs and live commits; each accepted file prints
-a note with its path and commit. Missing git, repository or `main`, uncommitted
-content, deletions and symlinks stay strict, as do all dashboard data and build
-files. `tests/test_isolation.py` tests these cases with git fixtures under `/tmp`.
+Each fixture checks source dashboard data, build files and ledger files at cleanup.
+The writer guard rejects attempts to open the application ledger for writes. The
+cleanup guard accepts a SQLite commit on the same database file and incarnation
+when the revision advances. Replacement files, deletions, symlinks and changes to
+dashboard data or build files fail the guard. See the tests in
+[tests/test_isolation.py](tests/test_isolation.py).
 Browser fixture APIs likewise receive disposable
 application copies for data refresh and serving; production settings are unchanged.
 Commit verification skips only the server suite to avoid recursive integration
 tests; `make verify` runs the ledger suite plus data verification. Saves run the JSON strict check in-process under the lock, without code tests or hledger (see "The second check" below). `EXPENSES_FAKE_CONFIG` belongs to tests
 only and has no effect on the production agent runner.
-
-Nested verification in the offline server suite shares a temporary, immutable
-hledger calendar oracle. `scripts/test_run.py` points `EXPENSES_TEST_ORACLE_CACHE` at
-the run root's `oracles/`, which is removed with it. The key includes the exact
-journal, CLI arguments, executable path and executable bytes, and only a successful
-hledger result is cached: every verification still renders all schedules, recomputes
-expected dates and runs every assertion. Standalone ledger tests, without this
-variable, always run hledger afresh.
 
 For per-test wall timings, run
 `EXPENSES_TEST_TIMINGS='/tmp/server-{persona}.json' make personas` (or set an
@@ -386,7 +376,7 @@ source citations, signed bank summaries, overlap and start-date rules.
 | POST `api/statements/{id}/review` | Found statement → checklist |
 | PATCH `api/statements/{id}/rows/{serial}` | `{action:"match",entry_id}`, `{action:"account",account}`, `{action:"pending"}` or `{action:"reset"}` |
 | POST `api/statements/{id}/apply` | Queue checked apply, 202; all needs-you rows must be decided |
-| DELETE `api/statements/{id}` | Discard/cancel reading, 204; recovery for 24 hours |
+| DELETE `api/statements/{id}` | Move the session to Trash and cancel reading, 204 |
 | POST `api/statements/{id}/restore` | Restore a discarded session |
 | POST `api/drafts/{id}/statements` | Hand recognised evidence over; soft discard draft |
 
@@ -474,8 +464,6 @@ rules as the currency write endpoint. Fixed currency is plain text in the dialog
 account name and kind are informational. Opening-only currency edits use the
 existing `POST /api/accounts/currency` endpoint.
 
-The legacy Statements route remains available while statement intake moves to
-Add in the next UI step. The shell has no separate Statements navigation item.
 Headless fixture browser tests and captures are documented in
 [the browser harness](../tests/browser/README.md).
 
@@ -691,8 +679,8 @@ these services is implemented separately; no due-payment list is added to Add.
 Recurring dashboard UI and weekly review: see `docs/RULES.md` at the application
 root. Editing drafts accept optional `declined_rules`, a unique list of 16-hex
 rule IDs; this is ignored runtime state and never queues a payment. Completed
-recurring receipts expose their rule and next due date. Receipt reads acquire the
-ledger lock for a stable audit snapshot. Payment removal is offered separately
+recurring receipts expose their rule and next due date. Receipt reads use the
+audit lines of one committed SQLite revision. Payment removal is offered separately
 by the inspector's retention endpoint, with all conditions rechecked on Delete.
 The built rule snapshot is a fallback: live reads start independently, and a
 late snapshot cannot replace a known live result. Rules keeps its edit state
@@ -1054,10 +1042,9 @@ returns `account` and `account_currency` from that snapshot. An unknown account
 or one without a currency returns 409. The browser uses this read to confirm a
 metadata write after a lost response before deciding whether to submit again.
 
-Words-only `/api/add/interpret` reads accounts and manifest independently from
-atomically replaced documents. It takes no writer lock and never loads the linked
-store on a typing pause. A commit between reads can briefly mix alias and locale
-versions in a hint; all saves still use the checked, locked transaction boundary.
+Words-only /api/add/interpret reads accounts and the manifest from one committed
+SQLite revision. A typing hint can be blank after a read failure. The checked
+save reads the ledger again under the writer lock.
 Store cross-field proposal failures are translated at `ProposalError`, including
 same-currency costs and a zero posting with a total cost.
 
@@ -1094,10 +1081,9 @@ Edit entry explicitly opens the claimed form, avoiding a late-claim/Discard race
 folders are removed under the draft mutex, without invoking a ledger transaction,
 Trash or audit. Fix items retain their latest agent proposal and attachments, and
 release their claim. The browser serializes Cancel after any pending autosave and
-clears recovery only after acknowledgement. The private cancellation snapshot is
-never exposed in public draft responses. `GET /api/drafts/{id}/edit-status` compares
-the stored correction version with the current entry under the ledger lock; the
-browser opens the current entry when an old recovered/restored edit is stale.
+clears recovery only after acknowledgement. GET /api/drafts/{id}/edit-status
+compares the stored correction version with the current committed entry. The
+browser opens the current entry when a recovered or restored edit is stale.
 
 New claims accept a browser-generated 64-hex token, stored on the device before
 the request, so a reload can recover an unread claim reply. Existing claims still

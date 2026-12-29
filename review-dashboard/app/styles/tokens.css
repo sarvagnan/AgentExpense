@@ -100,14 +100,7 @@
   color-scheme: dark;
 }
 
-/* The dark values that aren't colors, for the system's dark appearance and for a chosen Dark. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --shadow-popover: 0 14px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
-    --pressed: brightness(1.25);
-    --popup-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 13'%3E%3Cpath d='M1.5 4.5 4.5 1.5l3 3M1.5 8.5l3 3 3-3' fill='none' stroke='%23bcc3c8' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  }
-}
+/* Appearance also changes the popover shadow, pressed tint and select chevron. */
 :root[data-theme="dark"] {
   --shadow-popover: 0 14px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --pressed: brightness(1.25);

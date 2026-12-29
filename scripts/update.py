@@ -1,26 +1,9 @@
 """Update AgentExpense to a newer release tag, upgrade the ledger, and roll back on failure.
 
-`make update` (or `make update ARGS="--yes"`). The steps, as docs/RELEASING.md describes:
+`make update` checks for a release and installs it with rollback on failure.
+See docs/RELEASING.md for the update procedure.
 
-1. `make doctor`; stop on blocking problems.
-2. Refuse when the application checkout has local changes or commits that the release
-   doesn't contain. Customisations belong in the ledger or the ignored local.json.
-3. Fetch tags from the configured remote, pick the newest release above VERSION
-   (pre-releases only with --pre) and show the changelog sections in between.
-4. Ask for confirmation unless --yes.
-5. Check out the release, detached at its tag (`jj new <tag>` in a jj-colocated clone,
-   `git switch --detach <tag>` in a git clone), then reinstall dependencies that differ
-   from the release's lockfiles, and the release's Rust wheel and page (`make install`).
-6. `make doctor` for the release, then `make upgrade-ledger` for the selected ledger.
-7. `make update-checks`: version agreement and the release's page, plus
-   `make verify-data` and dashboard data generation when a ledger is selected.
-8. Lift the SQLite maintenance fence before restarting a configured server, then
-   wait until it stays up before discarding the checkpoint.
-9. On any failure after checkout: return to the previous checkout, reinstall its
-   dependencies, native wheel and page, and restore the ledger if its revision permits.
-   Restart the service when rollback leaves it safe to run.
-
-`--check` stops after step 3. `--status FILE` also records the progress and the result in
+`--check` stops after showing the changelog. `--status FILE` also records the progress and the result in
 FILE for the dashboard, which starts both from Settings (server/maintenance.py).
 
 Git fetch reads the configured remote. Dependency installation can also fetch
@@ -40,7 +23,6 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from xml.parsers.expat import ExpatError
 
@@ -420,7 +402,7 @@ class Service:
                 f"http://127.0.0.1:{port}/api/health", timeout=5
             ) as reply:
                 return json.load(reply).get("ok") is True
-        except (OSError, URLError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError):
             return False
 
     def wait_for_answer(self):
@@ -697,7 +679,6 @@ class Updater:
                         + (" The server was started again." if running else "")
                     ) from exc
                 raise
-        if ledger:
             self.say(f"Ledger checkpoint: {checkpoint['commit']}")
         self.say(f"\n==> Checking out {target.tag}")
         progress = {

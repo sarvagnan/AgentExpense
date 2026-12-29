@@ -7,6 +7,7 @@ from copy import deepcopy
 from decimal import Decimal
 import json
 import re
+import secrets
 from hashlib import file_digest
 import shutil
 import sys
@@ -487,9 +488,8 @@ class Transaction:
             )
 
     def _prepare(self, answer, form, check_source, documents):
-        from answers import AnswerError, check as check_answer
+        from answers import AnswerError, check as check_answer, person_amounts
         from proposal_consent import proposal_hash
-        from answers import person_amounts
 
         if not form and "account-metadata" in answer:
             raise AccountError("New account metadata belongs to the hand form")
@@ -644,27 +644,16 @@ class Transaction:
             for file, target in zip(self.draft["files"], targets)
         ]
 
-        def bill_event(files):
-            from audit import event
+        bill = None
+        if paid_bill := recurring.get("paid_bill"):
+            from audit import stamp
             from rules_service import digest
 
-            return event(
-                "rule",
-                rule_action="bill-paid",
-                rule_id=recurring["rule"]["id"],
-                request_id=self.draft["id"],
-                request_hash=digest(
-                    dict(draft=self.draft["id"], bill=recurring["paid_bill"])
-                ),
-                rule_changes=recurring["rule_changes"],
-                bill=recurring["paid_bill"],
-                text=self.draft["text"],
-                files=files,
-                doubts=audit_record["doubts"],
-                entry_id=identity,
+            bill = dict(
+                id=secrets.token_hex(16),
+                time=stamp(),
+                request_hash=digest(dict(draft=self.draft["id"], bill=paid_bill)),
             )
-
-        bill = bill_event(None) if recurring.get("paid_bill") else None
 
         def state():
             return {
@@ -700,8 +689,7 @@ class Transaction:
 
         with session.stage(
             self.draft["id"], copies, self.file_upload, self.check_inputs
-        ) as staged:
-            copies = staged
+        ) as copies:
             try:
                 planned = session.plan(
                     "add_edit",

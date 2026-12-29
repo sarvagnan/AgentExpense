@@ -12,12 +12,12 @@ from decimal import Decimal
 from statistics import median
 from calendar import monthrange
 from math import gcd
-from functools import lru_cache
+from functools import lru_cache, partial
 import json
 from pathlib import Path
 import re
 import secrets
-from store import points_codes
+from store import currency_codes, points_codes
 
 PAYING_KINDS = {"bank", "card", "cash", "wallet"}
 ANCILLARY = {"fee", "fees", "tax", "taxes", "discount", "discounts", "rounding"}
@@ -144,15 +144,12 @@ def main_expense_account(account):
     ) and not (_words_frozen(account[9:]) & ANCILLARY if colon == 8 else False)
 
 
-def _acct_info(accounts, memo=None):
+def _acct_info(accounts):
     accounts = accounts or {}
-    if memo is None:
-        memo = _PASS.get()
-    if memo is not None:
-        key = ("acct_info", id(accounts))
-        hit = memo.get(key)
-        if hit is not None and hit[0] is accounts:
-            return hit[1]
+    return _reused("acct_info", accounts, accounts, partial(_account_sets, accounts))
+
+
+def _account_sets(accounts):
     points = _reused(
         "points", accounts, accounts, lambda: frozenset(points_codes(accounts))
     )
@@ -165,10 +162,7 @@ def _acct_info(accounts, memo=None):
     points_accts = frozenset(
         name for name, meta in accounts.items() if meta.get("kind") == "points"
     )
-    info = (points, investments, payers, points_accts)
-    if memo is not None:
-        memo[("acct_info", id(accounts))] = (accounts, info)
-    return info
+    return points, investments, payers, points_accts
 
 
 def _main_postings_fast(entry, points, investments):
@@ -351,12 +345,6 @@ def _within_ten_amounts(a, b):
     )
 
 
-def within_ten(one, two, accounts=None):
-    a, b = amounts(one, accounts), amounts(two, accounts)
-    # Small price changes are usual, while large changes are weaker evidence of a repeat.
-    return _within_ten_amounts(a, b)
-
-
 def payee_match(one, two):
     return bool(_payee_words(one["description"]) & _payee_words(two["description"]))
 
@@ -372,7 +360,7 @@ def _payment_history_index(actual, accounts, memo):
     hit = memo.get(key)
     if hit is not None and hit[0] is actual and hit[1] is accounts:
         return hit[2]
-    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    points, investments, payers, points_accts = _acct_info(accounts)
     by_rule = {}
     unlinked_by_ident = {}
     unlinked_by_main = {}
@@ -405,7 +393,7 @@ def payment_history(rule, actual, accounts):
     and the typed-word ranking keep their existing tolerance.
     """
     memo = _PASS.get()
-    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    points, investments, payers, points_accts = _acct_info(accounts)
     rule_main_postings = _main_postings_fast(rule, points, investments)
     currency = rule_main_postings[0]["commodity"]
     rule_id = rule["id"]
@@ -642,15 +630,6 @@ def calendar_words():
 
 # Codes that are also words, as in scripts/formatting.mjs.
 WORD_CODES = frozenset("all bob cop cup gel mad mop pen ron sos top try".split())
-
-
-@lru_cache(maxsize=1)
-def currency_codes():
-    return set(
-        json.loads(
-            (Path(__file__).resolve().parents[2] / "schema/currencies.json").read_text()
-        )
-    )
 
 
 def text_amounts(text, locale=None):
@@ -974,7 +953,7 @@ def candidate(
     if entry["status"] != "confirmed":
         return None
     memo = _PASS.get()
-    points, investments, payers, points_accts = _acct_info(accounts, memo)
+    points, investments, payers, points_accts = _acct_info(accounts)
     entry_ident = (
         identity(entry, accounts)
         if memo is not None
@@ -1081,43 +1060,34 @@ def candidate(
     )
 
 
-def _ident_index(actual, accounts, memo):
-    if memo is not None:
-        key = ("ident_index", id(actual), id(accounts))
-        hit = memo.get(key)
-        if hit is not None and hit[0] is actual and hit[1] is accounts:
-            return hit[2]
-    points, investments, payers, points_accts = _acct_info(accounts, memo)
+def _ident_index(actual, accounts):
+    return _reused(
+        "ident_index", actual, accounts, partial(_build_ident_index, actual, accounts)
+    )
+
+
+def _build_ident_index(actual, accounts):
+    points, investments, payers, points_accts = _acct_info(accounts)
     entry_idents = {}
     by_ident = {}
     by_main = {}
-    acct_id = id(accounts)
     for entry in actual:
-        eid = id(entry)
-        if memo is not None:
-            mkey = ("identity", eid, acct_id)
-            mhit = memo.get(mkey)
-            if mhit is not None and mhit[0] is entry and mhit[1] is accounts:
-                ident = mhit[2]
-            else:
-                ident = _identity_fast(entry, points, investments, payers, points_accts)
-                memo[mkey] = (entry, accounts, ident)
-        else:
-            ident = _identity_fast(entry, points, investments, payers, points_accts)
+        ident = _reused(
+            "identity",
+            entry,
+            accounts,
+            partial(_identity_fast, entry, points, investments, payers, points_accts),
+        )
         if ident is not None:
-            entry_idents[eid] = ident
+            entry_idents[id(entry)] = ident
             by_ident.setdefault(ident, []).append(entry)
             by_main.setdefault(ident[0], []).append(entry)
-    index = (entry_idents, by_ident, by_main)
-    if memo is not None:
-        memo[("ident_index", id(actual), id(accounts))] = (actual, accounts, index)
-    return index
+    return entry_idents, by_ident, by_main
 
 
 def detect(actual, rules, accounts, settings, today):
-    memo = _PASS.get()
-    points, investments, payers, points_accts = _acct_info(accounts, memo)
-    entry_idents, by_ident, _ = _ident_index(actual, accounts, memo)
+    points, investments, payers, points_accts = _acct_info(accounts)
+    entry_idents, by_ident, _ = _ident_index(actual, accounts)
 
     removed_evidence = {
         eid
@@ -1159,17 +1129,13 @@ def detect(actual, rules, accounts, settings, today):
                     paused_by_main.setdefault(mt, []).append(r_words)
 
     never_prefixes = tuple(settings.get("never-automatic", ()))
-    never_cache = {}
     confirmed_by_ident = {}
     for ident, bucket in by_ident.items():
-        if removed_evidence:
-            filtered = [
-                e
-                for e in bucket
-                if e["status"] == "confirmed" and e["id"] not in removed_evidence
-            ]
-        else:
-            filtered = [e for e in bucket if e["status"] == "confirmed"]
+        filtered = [
+            e
+            for e in bucket
+            if e["status"] == "confirmed" and e["id"] not in removed_evidence
+        ]
         if filtered:
             confirmed_by_ident[ident] = filtered
 
@@ -1190,21 +1156,12 @@ def detect(actual, rules, accounts, settings, today):
         main_tuple = ident[0]
         if any(a in active_main_accounts for a in main_tuple):
             continue
-        if never_prefixes:
-            blocked = False
-            for a in main_tuple:
-                flag = never_cache.get(a)
-                if flag is None:
-                    flag = any(
-                        a == prefix or a.startswith(prefix + ":")
-                        for prefix in never_prefixes
-                    )
-                    never_cache[a] = flag
-                if flag:
-                    blocked = True
-                    break
-            if blocked:
-                continue
+        if any(
+            a == prefix or a.startswith(prefix + ":")
+            for a in main_tuple
+            for prefix in never_prefixes
+        ):
+            continue
         entry_date = entry["date"]
         if (
             ident in suggested_idents
@@ -1217,11 +1174,10 @@ def detect(actual, rules, accounts, settings, today):
         e_words = _payee_words(entry["description"])
         if not e_words:
             continue
-        if paused_by_ident or paused_by_main:
-            if any(e_words & rw for rw in paused_by_ident.get(ident, ())) or any(
-                e_words & rw for rw in paused_by_main.get(main_tuple, ())
-            ):
-                continue
+        if any(e_words & rw for rw in paused_by_ident.get(ident, ())) or any(
+            e_words & rw for rw in paused_by_main.get(main_tuple, ())
+        ):
+            continue
         removal = None
         if removed_by_ident or removed_by_main:
             matched_removed = [
@@ -1283,9 +1239,8 @@ def stale_rules(actual, rules, accounts):
     active_rules = [rule for rule in rules if active(rule)]
     if not active_rules:
         return []
-    memo = _PASS.get()
-    points, investments, payers, points_accts = _acct_info(accounts, memo)
-    _, by_ident, by_main = _ident_index(actual, accounts, memo)
+    points, investments, payers, points_accts = _acct_info(accounts)
+    _, by_ident, by_main = _ident_index(actual, accounts)
     result = []
     for rule in active_rules:
         rule_ident = _identity_fast(rule, points, investments, payers, points_accts)

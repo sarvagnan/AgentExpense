@@ -336,22 +336,15 @@ def plan_changes(root, tree, diff, base_files):
 def audit_row(session, documents, rows, message, actor):
     """The `change` event a format 2 hand commit writes, or None for uncovered changes."""
     from audit import event
-    from audit_changes import _document_versions, covered, touches
+    from audit_changes import covered, item_versions, touches
     from audit_changes import entry_changes, rule_changes
 
     if not any(touches(row, covered) for row in rows):
         return None
     if actor not in ("user", "agent"):
         raise ValueError('Use make commit m="what changed" by=user or by=agent.')
-    before = session.documents(*documents)
-    entries, rules, _ = _document_versions(
-        (
-            path,
-            json.dumps(before[path]).encode() if path in before else None,
-            json.dumps(documents[path]).encode(),
-        )
-        for path in sorted(documents)
-    )
+    before = session.documents(*documents) if documents else {}
+    entries, rules = item_versions(before, documents)
     return event(
         "change",
         actor=actor,
@@ -467,13 +460,9 @@ def finish(tree, files, saved, verb):
             f"your later changes are still in {kept}. Open a new hand edit to carry them over."
         )
         return change
-    remove(done)
+    shutil.rmtree(done)
     print(f"{verb} as change {change}; removed {tree}.")
     return change
-
-
-def remove(tree):
-    shutil.rmtree(tree)
 
 
 def main(argv=None):

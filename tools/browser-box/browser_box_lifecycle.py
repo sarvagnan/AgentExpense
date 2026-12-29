@@ -103,21 +103,7 @@ def process_identity(pid):
             return "" if info.head[1] == 5 else f"{info.seconds}:{info.microseconds}"
         except (OSError, AttributeError):
             return None
-    try:
-        result = subprocess.run(
-            ["ps", "-p", str(pid), "-o", "lstart=", "-o", "stat="],
-            text=True,
-            capture_output=True,
-            timeout=5,
-        )
-        if result.returncode == 1 and not result.stdout.strip():
-            return ""
-        parts = result.stdout.split()
-        if result.returncode or len(parts) != 6:
-            return None
-        return "" if parts[-1].startswith("Z") else " ".join(parts[:5])
-    except (OSError, subprocess.SubprocessError):
-        return None
+    return None
 
 
 def owner_record(token):
@@ -155,7 +141,7 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
-def spawn_controller(output, command, *, environment=None):
+def spawn_controller(output, command):
     with (output / "runner.log").open("a") as log:
         child = subprocess.Popen(
             command,
@@ -163,8 +149,6 @@ def spawn_controller(output, command, *, environment=None):
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            close_fds=True,
-            env=environment,
         )
     atomic_json(output / "launcher.json", {"pid": child.pid})
     return child

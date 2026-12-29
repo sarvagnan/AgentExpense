@@ -1,9 +1,10 @@
 """Structured partial-balance failures and ordered correction boundaries.
 
-Balances come from exact store postings, never hledger's diagnostic prose. The
-strict hledger check remains authoritative; its diagnostic accompanies a refusal.
+Balances come from exact store postings. The strict store check’s diagnostic
+accompanies a refusal.
 """
 
+from bisect import insort
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
@@ -183,10 +184,7 @@ def refuse_lock(before, after, documents, root, lock, restriction, detail):
             rows[:] = [e for e in rows if e["id"] != before["id"]]
     path = root / "data/expenses" / f"{after['date'][:4]}.json"
     rows = proposed.setdefault(path, [])
-    index = next(
-        (i for i, e in enumerate(rows) if e["date"] > after["date"]), len(rows)
-    )
-    rows.insert(index, after)
+    insort(rows, after, key=lambda entry: entry["date"])
     refusal = next(
         (
             f

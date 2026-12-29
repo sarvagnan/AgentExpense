@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 from ledger_writer import revision as committed_revision
 from replacements import entry_hash, safe_evidence
 from rules_service import EDIT_FIELDS, digest, ignored_entries, prepare_edit
-from store import entries, load
+from store import entries, load, load_readonly
 from transactions import Transaction, reject_invisible
 
 import answers
@@ -1077,17 +1077,14 @@ def queue_projection(settings, revision, snapshot, documents, rows, history):
                 replies[issue_id] = row["text"]
         elif row.get("verdict") == "covered":
             covered.setdefault(row["review_issue_id"], []).append(row["line_id"])
-    if documents is not None:
-        rules = {
-            r["id"]: r
-            for r in documents[snapshot / "data/forecast.json"]
-            if r["lifecycle"] != "removed"
-        }
-        actual = {e["id"]: e for e in entries(documents)}
-        accounts = documents[snapshot / "data/accounts.json"]["accounts"]
-        statements = documents[snapshot / "data/card-statements.json"]
-    else:
-        rules, actual, accounts, statements = {}, {}, {}, []
+    rules = {
+        r["id"]: r
+        for r in documents[snapshot / "data/forecast.json"]
+        if r["lifecycle"] != "removed"
+    }
+    actual = {e["id"]: e for e in entries(documents)}
+    accounts = documents[snapshot / "data/accounts.json"]["accounts"]
+    statements = documents[snapshot / "data/card-statements.json"]
 
     def describe(suggestion, row, stale_evidence):
         if suggestion["kind"] == "changes":
@@ -1451,8 +1448,6 @@ def check_manual_edit(rows, issue_id, corrected_by):
 
 
 def confirm_note(settings, root, rows, issue, operation, token):
-    from store import load_readonly
-
     saved = next(
         (
             r
@@ -1487,8 +1482,6 @@ def confirm_note(settings, root, rows, issue, operation, token):
     if invoice:
         if saved:
             return saved["note"]
-        from corrections import wire_entry
-
         documents = load_readonly(root)
         entry = next(
             (e for e in entries(documents) if e["id"] == suggestion["target"]), None

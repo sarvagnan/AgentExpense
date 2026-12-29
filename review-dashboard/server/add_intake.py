@@ -298,10 +298,6 @@ def interpret(
                 parsed_candidates = []
                 for candidate in candidates:
                     meta = deepcopy(metadata[candidate])
-                    if meta.get("kind") not in recognised.kinds:
-                        continue
-                    if not (meta.get("statement") or {}).get("reader"):
-                        continue
                     try:
                         statement = recognised.read(source, meta)
                         parsed_candidates.append((candidate, statement))

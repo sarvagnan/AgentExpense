@@ -20,7 +20,9 @@
 
 The first port, `canonical_text`, lets CPython encode JSON scalars and uses
 Rust to lay out their exact spellings in key order with a final newline.
-Fixture tests compare bytes in both layout modes, including the audit records.
+Tests compare serialized fixture manifests, JSON documents under `data/`, and
+compact audit lines with checked-in bytes. Fixed cases cover both formatter
+layout modes.
 
 The loader mirrors `store.load`, the models in `store_models.py` and
 `ledger_manifest.read_manifest`. The model types use serde for wire values,

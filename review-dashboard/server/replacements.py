@@ -9,12 +9,7 @@ from store import entries, is_expense_year, validate
 from strict_check import StrictCheckError, check as strict_check
 
 from confirmed_balances import enforce_locks, enforce_order, raise_failure
-
-
-def entry_hash(entry):
-    from proposal_consent import proposal_hash
-
-    return proposal_hash(entry)
+from proposal_consent import proposal_hash as entry_hash
 
 
 def require_version(entry, expected):

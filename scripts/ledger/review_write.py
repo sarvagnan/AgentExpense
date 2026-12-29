@@ -14,7 +14,6 @@ def save_format3(
     row=None,
     actor="reviewer",
     state=None,
-    documents=None,
     checks=(),
     mismatch="This operation id was used for a different payload",
     imported=None,
@@ -29,7 +28,7 @@ def save_format3(
         command,
         lambda: dict(
             versions=session.versions("ledger"),
-            documents=documents or {},
+            documents={},
             review=state() if state else {},
         ),
         lambda: dict(

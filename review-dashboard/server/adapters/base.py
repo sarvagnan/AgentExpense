@@ -16,6 +16,15 @@ INTERFACE_VERSION = 1
 REVIEW_ANSWER_BYTES = 128 * 1024
 
 
+def object_schema(**properties):
+    return dict(
+        type="object",
+        properties=properties,
+        required=list(properties),
+        additionalProperties=False,
+    )
+
+
 @dataclass(frozen=True)
 class Description:
     id: str
@@ -51,7 +60,7 @@ class LookupTools:
             fallback=settings.old_ledger,
             manifest_root=Path(grant.snapshot) if grant else view,
         )
-        # Preserve the approved Add command. Review needs the server interpreter.
+        # Add uses python3. Review uses the server interpreter.
         command = (
             "python3",
             str(Path(__file__).resolve().parents[1] / "lookup_server.py"),
@@ -60,7 +69,7 @@ class LookupTools:
             *(["--old-ledger", str(old)] if old else []),
         )
         if settings.role != "review":
-            store = LookupStore(view or settings.ledger, old, resolve_history=False)
+            store = LookupStore(view or settings.ledger, old)
             return cls(command, tuple(store.definitions()), store.call)
         from review_lookup import ReviewLookup, probe_grant
 

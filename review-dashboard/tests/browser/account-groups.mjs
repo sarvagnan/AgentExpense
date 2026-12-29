@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { unpackDashboard } from "../../scripts/dashboard-wire.mjs";
 import { forward, fullBodyRequestHeaders, replacementHeaders } from "./held.mjs";
 
 // Step 6g: group headings that open a group view, the transfers switch, mixed currencies,
@@ -24,7 +25,7 @@ export async function runAccountTotals({ page, go, expect, money, record }) {
   const totals = forward(
     page,
     async (response, route) => {
-      const data = JSON.parse(gunzipSync(await response.body()));
+      const data = unpackDashboard(JSON.parse(gunzipSync(await response.body())));
       const balances = [
         ["Assets:Bank:North current", "bank", "USD", 100],
         ["Assets:Bank:South current", "bank", "EUR", 200],
@@ -64,7 +65,7 @@ export async function runAccountTotals({ page, go, expect, money, record }) {
       failures,
       fetch: (request) => ({
         // The transform edits canonical transaction objects and recompresses them.
-        headers: { ...fullBodyRequestHeaders(request.headers()), "x-dashboard-wire": "1" },
+        headers: fullBodyRequestHeaders(request.headers()),
       }),
     },
   );

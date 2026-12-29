@@ -22,7 +22,7 @@ them: ``store_models.balance``). What it adds, kind by kind, in hledger's own te
 - ``ordereddates``: the entries the journal prints are in date order.
 - ``forecast``: each rule's period renders as one of the period expressions hledger
   is known to generate on its start date (tests check them against hledger), for
-  every rule, active or not, as ``check_store`` did with one hledger run per rule.
+  every rule, active or not.
 
 The strict hledger check of the whole journal remains a second check.
 """
@@ -126,7 +126,7 @@ def posting_problem(
 
 
 def check_forecast(rules: list[dict], accounts: set[str], declared: set[str]) -> None:
-    """Every rule's forecast transactions, as one hledger run per rule template checked them."""
+    """Check the transactions forecast by each rule."""
     from generate_ledger import forecast_templates, period
 
     for rule in rules:

@@ -12,8 +12,7 @@ import time
 import agent_timeouts
 import audit
 from adapters.base import AdapterError, review_json
-from check_store import review_file_digest
-from format3_store import RevisionMoved
+from format3_store import Compatibility, RevisionMoved
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError, best_match
 from review_write import save_format3
@@ -27,7 +26,6 @@ from review_decisions import (
     open_issues,
     recent_exchange,
     reply_proposal,
-    published,
     review_writer,
     review_feedback,
 )
@@ -203,17 +201,8 @@ def owner_message(settings, drafts, issue_id, operation, action, text, draft_id)
     text = text.strip() or (
         "Please explain this finding." if action == "explain" else ""
     )
-    writer = review_writer(settings)
-    return owner_message_format3(
-        writer, drafts, issue_id, operation, action, text, draft_id, request
-    )
 
-
-def owner_message_format3(
-    writer, drafts, issue_id, operation, action, text, draft_id, request
-):
-    """Format 3: the attachment draft is reserved (`reserved_op`) while the message saves."""
-
+    # Reserve the attachment draft with reserved_op while the message saves.
     def copy(
         source, target
     ):  # As uploaded: the audit line records the upload's digest.
@@ -233,7 +222,7 @@ def owner_message_format3(
                     drafts.completed(draft, dict(audit_id=result["audit_id"]))
         return result
 
-    with writer.session() as session:
+    with review_writer(settings).session() as session:
         mismatch = "This operation id was used for a different payload"
         if prior := session.prior(operation, request, mismatch=mismatch):
             return settle(dict(session.committed(prior), replayed=True))
@@ -259,13 +248,15 @@ def owner_message_format3(
                     files.append(
                         (source, dict(name=file["name"], size=source.stat().st_size))
                     )
-                    files[-1][1]["digest"] = review_file_digest(source)
+                    files[-1][1]["digest"] = Compatibility.file_sha256(source)
                 draft["reserved_op"] = operation
                 drafts.put(draft)
         try:
 
             def unchanged():
-                if any(review_file_digest(p) != meta["digest"] for p, meta in files):
+                if any(
+                    Compatibility.file_sha256(p) != meta["digest"] for p, meta in files
+                ):
                     raise ValueError("Uploaded evidence changed; choose it again")
 
             staged = session.leases.enter_context(
@@ -464,11 +455,8 @@ def set_evidence_wait(weekly, issue, operation, action):
         return result
 
 
-def queue(weekly, snapshot, issue, offset, limit, *, rows=None, state=None):
-    if rows is None:
-        rows = published(weekly.root, snapshot["revision"])
+def queue(weekly, snapshot, issue, offset, limit, *, rows, state):
     waiting = pending(rows)
-    state = weekly.state() if state is None else state
     parked = evidence_waits(rows, state)
     counts = weekly_reply_counts(rows, weekly.today())
     items = []
@@ -525,7 +513,8 @@ def capped(rows, issue, day):
 
 
 def reply_schema(output, manual=False):
-    from weekly_review_batch import object_schema, issue_schema
+    from adapters.base import object_schema
+    from weekly_review_batch import issue_schema
 
     proposal = issue_schema(output)["properties"]["suggestion"]
     schema = object_schema(

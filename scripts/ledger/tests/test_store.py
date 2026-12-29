@@ -2,6 +2,7 @@ import os
 
 """Canonical JSON publication must remain readable during a concurrent write."""
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,27 @@ from store import canonical_text, dump, read_json
 
 
 class PublicationTests(unittest.TestCase):
+    def test_read_json_without_importing_the_native_formatter(self):
+        script = """
+import sys
+from pathlib import Path
+sys.modules["agentexpense_core"] = None
+sys.path.insert(0, "scripts/ledger")
+from store import canonical_text, read_json
+assert read_json(Path("fixtures/ledgers/empty/ledger.json"))["format"] == 2
+try:
+    canonical_text({})
+except ModuleNotFoundError:
+    pass
+else:
+    raise AssertionError("Formatting should require the native formatter")
+"""
+        subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=Path(__file__).resolve().parents[3],
+            check=True,
+        )
+
     def test_readers_keep_the_previous_document_until_publication(self):
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp")

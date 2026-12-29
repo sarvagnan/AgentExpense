@@ -111,7 +111,6 @@
 }
 .sidebar-button-value {
   margin-left: auto;
-  color: var(--text-tertiary);
 }
 a.sidebar-button:hover {
   text-decoration: none;
@@ -152,7 +151,6 @@ a.sidebar-button:hover {
   margin-bottom: var(--space-4);
 }
 .page-heading {
-  flex: 0 1 auto;
   min-width: 260px;
 }
 .page-heading :is(h1, h2) {
@@ -228,10 +226,6 @@ a.sidebar-button:hover {
   padding: var(--space-3) var(--space-4) var(--space-4);
   color: var(--text-secondary);
   font: var(--text-callout);
-  line-height: 18px;
-}
-.panel-note code {
-  font: var(--text-code);
 }
 
 /* Summary figures */
@@ -255,23 +249,14 @@ a.sidebar-button:hover {
 }
 .metric-value {
   margin: 2px 0 1px;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--text);
   font: var(--text-figure);
   letter-spacing: -0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .metric-note {
-  display: -webkit-box;
-  overflow: hidden;
   color: var(--text-secondary);
   font: var(--text-callout);
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.metric-note a {
-  color: var(--link);
 }
 
 /* Change against a comparison: arrow and words, never color alone. More spending reads as negative. */
@@ -303,6 +288,7 @@ a.sidebar-button:hover {
   font: var(--text-body);
 }
 .data-table th {
+  position: relative;
   height: 30px;
   padding: 0 var(--space-3);
   border-bottom: 1px solid var(--separator);
@@ -361,13 +347,12 @@ a.sidebar-button:hover {
   padding: 0;
   border: 0;
   background: transparent;
-  color: inherit;
-  font: inherit;
   white-space: nowrap;
 }
 .th-num .sort-button {
   width: 100%;
   justify-content: flex-start;
+  flex-direction: row-reverse;
 }
 .sort-button:hover {
   color: var(--text);
@@ -376,9 +361,6 @@ a.sidebar-button:hover {
   width: 11px;
   color: var(--text);
   font: var(--text-caption);
-}
-.th-num .sort-button {
-  flex-direction: row-reverse;
 }
 .th-num {
   text-align: right !important;
@@ -408,12 +390,7 @@ a.sidebar-button:hover {
   display: block;
   width: 100%;
   min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
   color: inherit;
-  font: inherit;
-  text-align: left;
 }
 .row-open:focus-visible {
   outline-offset: 3px;
@@ -427,7 +404,6 @@ a.sidebar-button:hover {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--text-secondary);
   font: var(--text-callout);
   white-space: nowrap;
 }
@@ -445,19 +421,18 @@ a.sidebar-button:hover {
   grid-template-columns: minmax(0, 1fr);
   min-height: 100vh;
 }
+/* Keep the whole edge target outside the scrolling content's clip. */
 .inspector {
   position: fixed;
   inset: 0 0 0 auto;
   z-index: 40;
   height: 100dvh;
   width: min(var(--inspector-width), 100vw);
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
   box-shadow: var(--shadow-popover);
   animation: inspector-in 200ms ease-out;
-  display: grid;
   align-content: start;
-  gap: var(--space-5);
-  padding: var(--space-4) var(--space-5) var(--space-6);
   border-left: 1px solid var(--separator);
   background: var(--surface);
 }
@@ -465,6 +440,10 @@ a.sidebar-button:hover {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
+  flex: none;
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface);
 }
 .inspector-header h2 {
   font: var(--text-headline);
@@ -543,6 +522,8 @@ a.sidebar-button:hover {
   margin-top: 1px;
   color: var(--text-secondary);
   font: var(--text-code);
+  font-size: 13px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 .posting-amount {
@@ -552,11 +533,13 @@ a.sidebar-button:hover {
 .path {
   color: var(--text-secondary);
   font: var(--text-code);
+  /* Long file names must wrap before the Open action. */
   overflow-wrap: anywhere;
 }
+/* Each file is one block: its name and kind on the left, Open and Copy beside the name. */
 .source-list {
   display: grid;
-  gap: 6px;
+  gap: var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -652,8 +635,6 @@ main.loading-state .wordmark-badge {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4) var(--space-6);
-  padding: var(--space-4) var(--space-5) var(--space-5);
-  overflow: auto;
 }
 .shortcuts dl {
   display: grid;
@@ -669,20 +650,20 @@ main.loading-state .wordmark-badge {
   font: var(--text-body-strong);
   letter-spacing: 0.04em;
 }
-.shortcuts dd {
-  color: var(--text);
-}
 .dialog-layer {
   position: fixed;
   inset: 0;
   z-index: 50;
   display: grid;
+  /* Grid tracks must shrink below the dialog's content width. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: var(--space-6);
   background: var(--scrim);
 }
 .dialog {
   width: min(820px, 100%);
+  min-width: 0;
   max-height: min(640px, 100%);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
@@ -692,15 +673,6 @@ main.loading-state .wordmark-badge {
   overflow: hidden;
 }
 
-/* Narrow windows: keep the amount column; drop secondary columns and float the inspector. */
-@media (max-width: 1100px) {
-  .metric-value {
-    font: 600 17px/22px var(--font-sans);
-  }
-  .metric-note {
-    -webkit-line-clamp: 1;
-  }
-}
 /* Narrow windows: the sidebar keeps its symbols only, leaving the width to the content. */
 @media (max-width: 1000px) {
   .app {
@@ -807,7 +779,6 @@ main.loading-state .wordmark-badge {
 }
 .context-menu [role^="menuitem"][aria-disabled="true"]:focus {
   background: transparent;
-  color: var(--text-tertiary);
 }
 .menu-separator {
   height: 1px;
@@ -826,9 +797,6 @@ main.loading-state .wordmark-badge {
 }
 
 /* Column resizing */
-.data-table th {
-  position: relative;
-}
 .column-resizer {
   position: absolute;
   top: 0;
@@ -918,14 +886,9 @@ body.resizing-column {
 .posting > span {
   min-width: 0;
 }
-.posting-path,
 .panel-header code {
   overflow-wrap: anywhere;
-  word-break: normal;
 }
-.path {
-  overflow-wrap: anywhere;
-} /* long file names break where they must rather than run under Open */
 
 /* Help */
 .help {
@@ -956,10 +919,6 @@ body.resizing-column {
 .help-views dt {
   font-weight: 600;
 }
-.help .shortcuts {
-  padding: 0;
-  overflow: visible;
-}
 .help-note {
   margin-top: var(--space-3);
   color: var(--text-secondary);
@@ -982,22 +941,18 @@ body.resizing-column {
 /* A continuous leading edge that remains available to pointer and keyboard users. */
 .pane-resizer {
   position: absolute;
-  left: 0;
+  left: -6px;
   top: 0;
   bottom: 0;
-  width: 8px;
+  width: 20px;
   z-index: 5;
 }
 .pane-resizer .column-resizer {
-  position: absolute;
   inset: 0;
-  width: 8px;
   height: 100%;
-  cursor: col-resize;
 }
 .pane-resizer .column-resizer::after {
-  left: 3px;
-  width: 2px;
+  width: 1px;
   background: var(--control-border);
 }
 .pane-resizer .column-resizer:focus-visible::after {
@@ -1012,22 +967,8 @@ body.resizing-column {
   color: var(--text-secondary);
   font: var(--text-headline);
 }
-.metrics .metric:first-child .metric-value {
-  font: var(--text-figure);
-}
 
 /* Summary comparisons remain readable with enlarged text and narrow windows. */
-.metrics .metric-value {
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.metrics .metric-note {
-  display: block;
-  overflow: visible;
-  -webkit-line-clamp: unset;
-}
 .metrics .delta {
   white-space: normal;
 }
@@ -1052,7 +993,6 @@ body.resizing-column {
 }
 @media (max-width: 500px) {
   .explorer .metrics {
-    position: relative;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     margin-bottom: var(--space-2);
   }
@@ -1072,38 +1012,10 @@ body.resizing-column {
     display: none;
   }
   .explorer .summary-toggle {
-    position: absolute;
-    top: 0;
-    right: 0;
     display: inline-flex;
   }
 }
-.pane-resizer {
-  left: -6px;
-  width: 20px;
-}
-.pane-resizer .column-resizer {
-  width: 20px;
-}
-.pane-resizer .column-resizer::after {
-  left: 9px;
-  width: 1px;
-}
 
-/* Keep the whole edge target outside the scrolling content's clip. */
-.inspector {
-  overflow: visible;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  padding: 0;
-}
-.inspector-header {
-  flex: none;
-  padding: var(--space-3) var(--space-5);
-  border-bottom: 1px solid var(--separator);
-  background: var(--surface);
-}
 .inspector-body {
   min-height: 0;
   flex: 1;
@@ -1113,10 +1025,6 @@ body.resizing-column {
   align-content: start;
   gap: var(--space-5);
   padding: var(--space-4) var(--space-5) var(--space-6);
-}
-
-.accounts-container {
-  min-width: 0;
 }
 
 @keyframes inspector-in {
@@ -1138,12 +1046,6 @@ body.resizing-column {
 .inspector.closing {
   animation: inspector-out 200ms ease-out forwards;
   pointer-events: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .inspector,
-  .inspector.closing {
-    animation: none;
-  }
 }
 
 /* Read-only Review values stay legible while controls recede like disabled buttons. */
@@ -1188,11 +1090,6 @@ select.field:disabled {
 }
 .inspector:focus {
   outline: none;
-}
-
-/* Each file is one block: its name and kind on the left, Open and Copy beside the name. */
-.inspector .source-list {
-  gap: var(--space-3);
 }
 
 .help-review details {
@@ -1322,6 +1219,8 @@ select.field:disabled {
 .account-kind {
   text-transform: capitalize;
 }
+.inset,
+.review-merge-inset,
 .settings-inset {
   padding: 12px;
   border: 1px solid var(--separator);
@@ -1330,7 +1229,6 @@ select.field:disabled {
 }
 .settings-form .dialog-footer > .settings-inset {
   flex-basis: 100%;
-  margin: 0;
 }
 .agent-notice {
   display: flex;
@@ -1356,9 +1254,6 @@ select.field:disabled {
 }
 .agent-notice code {
   white-space: normal;
-}
-.settings-body .agent-notice {
-  margin: 0;
 }
 .agent-sign-in {
   display: grid;
@@ -1411,7 +1306,6 @@ select.field:disabled {
 .settings-heading-row .agent-identity {
   min-height: 20px;
   line-height: 20px;
-  overflow-wrap: anywhere;
 }
 /* Phones: the identity takes its own reserved line, whatever its length. */
 @media (max-width: 760px) {
@@ -1559,9 +1453,6 @@ select.field:disabled {
   font-weight: 600;
   margin-bottom: 8px;
 }
-.trend-frame {
-  min-width: 0;
-}
 .trend-currency svg {
   display: block;
   width: 100%;
@@ -1635,7 +1526,6 @@ select.field:disabled {
 }
 .explorer-aside .category-currency > .category-change {
   grid-area: 2 / 2 / 3 / 4;
-  text-align: right;
 }
 .currency-comparison {
   display: block;
@@ -1663,7 +1553,6 @@ select.field:disabled {
 @media (max-width: 760px) {
   .app {
     display: block;
-    padding-bottom: 76px;
     background: var(--bg);
   }
   .app > .sidebar {
@@ -1680,7 +1569,6 @@ select.field:disabled {
     background: var(--sidebar);
   }
   .phone-top .wordmark {
-    padding: 0;
     font-size: 13px;
     flex: none;
   }
@@ -1732,14 +1620,11 @@ select.field:disabled {
   }
   .settings-form .field {
     min-width: 0;
-    width: 100%;
     min-height: 44px;
     font-size: 16px;
   }
   .settings-form .appearance {
     height: auto;
-    min-height: 44px;
-    white-space: normal;
   }
   .phone-entry-meta {
     display: block;
@@ -1748,27 +1633,14 @@ select.field:disabled {
     margin-top: 4px;
     overflow-wrap: anywhere;
   }
-  .phone-more-views nav {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
   .phone-more-views nav a {
     color: var(--text);
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 44px;
   }
   .phone-more-views nav a > .icon {
     color: var(--accent);
-  }
-  .phone-more-views {
-    max-height: calc(100dvh - 100px);
-    overflow: auto;
-  }
-  .phone-more-views .appearance {
-    min-height: 44px;
   }
   .phone-more-rows {
     display: grid;
@@ -1801,21 +1673,14 @@ select.field:disabled {
     color: var(--text);
   }
   .phone-more-views .sheet-row[aria-current="page"] {
-    background: var(--selection-fill);
     color: var(--text);
-    font-weight: 600;
   }
   .sheet-count {
     margin-left: auto;
     color: var(--text-secondary);
     font: var(--text-caption);
   }
-  .phone-live-nav > a,
-  .phone-live-nav > button {
-    position: relative;
-  }
   .phone-live-nav .nav-count {
-    position: static;
     min-width: 16px;
     padding: 1px 4px;
     border-radius: 8px;
@@ -1825,7 +1690,6 @@ select.field:disabled {
     text-align: center;
   }
   .explorer .summary-toggle {
-    position: static;
     margin: 0 6px 8px;
     grid-column: 1/-1;
     justify-self: start;
@@ -1886,7 +1750,6 @@ html {
   overflow-wrap: anywhere;
 }
 .live-notice > .icon {
-  flex: none;
   margin-top: 2px;
   color: var(--warning);
 }
@@ -1945,7 +1808,6 @@ html {
 }
 .dialog-close {
   position: relative;
-  overflow: visible;
 }
 .dialog-close::after {
   content: attr(data-tooltip);
@@ -1972,13 +1834,6 @@ html {
   .dialog-close:hover::after {
     opacity: 1;
   }
-}
-/* Grid tracks must be allowed to shrink below a dialog’s content width. */
-.dialog-layer {
-  grid-template-columns: minmax(0, 1fr);
-}
-.dialog {
-  min-width: 0;
 }
 .text-button {
   border: 0;
@@ -2140,10 +1995,6 @@ body:has(.dialog-layer) .data-refresh-notice {
 @media (max-width: 760px) {
   .app {
     padding-bottom: var(--live-nav-height, 64px);
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .app > .sidebar {
-    display: none;
   }
   .live-page {
     padding: 20px 16px 12px;
@@ -2151,36 +2002,28 @@ body:has(.dialog-layer) .data-refresh-notice {
   .live-page .page-header {
     gap: 12px;
   }
-  .live-page .page-heading p {
-    line-height: 1.5;
-  }
   .phone-live-nav {
     position: fixed;
     z-index: 20;
-    inset: auto 0 0;
+    left: 0;
     min-height: 64px;
     padding-bottom: env(safe-area-inset-bottom);
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    justify-content: space-around;
     background: var(--surface);
     border-top: 1px solid var(--control-border);
     width: 100vw;
     max-width: 100vw;
-    right: auto;
     top: calc(
       var(--live-visible-top, 0px) + var(--live-visible-height, 100dvh) -
         var(--live-nav-height, 65px)
     );
-    bottom: auto;
   }
   .phone-live-nav a,
   .phone-live-nav button {
     min-height: 56px;
     min-width: 0;
     display: flex;
-    flex-direction: row;
-    flex-wrap: nowrap;
     align-items: center;
     justify-content: center;
     gap: 5px;
@@ -2194,12 +2037,6 @@ body:has(.dialog-layer) .data-refresh-notice {
   .phone-live-nav [aria-current="page"] {
     color: var(--accent);
     box-shadow: inset 0 3px var(--accent);
-  }
-  .phone-live-nav a > span {
-    border-radius: 10px;
-    padding: 1px 6px;
-    background: var(--selection-fill);
-    color: var(--text);
   }
   .phone-more-views {
     display: grid;
@@ -2219,9 +2056,6 @@ body:has(.dialog-layer) .data-refresh-notice {
   }
   .phone-more-views a {
     min-height: 44px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
     padding: 4px;
     border-radius: var(--radius-control);
   }
@@ -2300,18 +2134,10 @@ body:has(.dialog-layer) .data-refresh-notice {
   }
 }
 
-.owner-settings .settings-body {
-  grid-template-columns: minmax(0, 1fr);
-}
 .owner-settings fieldset {
-  min-width: 0;
-  padding: 0;
-  border: 0;
   margin: 0;
 }
 .owner-settings .field {
-  width: 100%;
-  min-width: 0;
   margin-top: 5px;
 }
 .owner-settings .owner-grid {
@@ -2323,7 +2149,6 @@ body:has(.dialog-layer) .data-refresh-notice {
   display: flex;
   align-items: baseline;
   gap: 10px;
-  overflow-wrap: anywhere;
 }
 .owner-settings p,
 .owner-settings li,
@@ -2331,13 +2156,9 @@ body:has(.dialog-layer) .data-refresh-notice {
   font: inherit;
   line-height: 1.5;
   margin: 0;
-  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 .owner-settings .settings-inset {
   display: grid;
   gap: 10px;
-}
-.owner-settings .dialog-footer {
-  flex-wrap: wrap;
 }

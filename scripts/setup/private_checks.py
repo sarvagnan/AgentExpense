@@ -60,16 +60,14 @@ def run(root: Path, out=sys.stdout) -> int:
     if not checks:
         print(f"No private checks in {folder}.", file=out)
         return 0
-    from ledger_manifest import activated
+    from ledger_manifest import require_sqlite
 
-    if activated(root):
-        sys.path.insert(0, str(APPLICATION_ROOT / "scripts/ledger"))
-        from format3_store import pinned_export
+    require_sqlite(root)
+    sys.path.insert(0, str(APPLICATION_ROOT / "scripts/ledger"))
+    from format3_store import pinned_export
 
-        # Format 3: the checks read the committed store as format 2 files.
-        with pinned_export(root) as export:
-            return run_checks(checks, export, out)
-    return run_checks(checks, root, out)
+    with pinned_export(root) as export:
+        return run_checks(checks, export, out)
 
 
 def run_checks(checks, root: Path, out) -> int:
@@ -121,4 +119,7 @@ if __name__ == "__main__":
     root = ledger_root()
     if not (root / "ledger.json").is_file():
         raise SystemExit(f"No ledger at {root}. Set LEDGER_DIR to your ledger.")
-    sys.exit(run(root))
+    try:
+        sys.exit(run(root))
+    except ValueError as error:
+        sys.exit(str(error))

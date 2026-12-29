@@ -77,7 +77,6 @@ def recognised(text, expected_last4=""):
         last4 = card_identifier(first)
         return bool(
             re.search(r"^\s*" + TITLE + r"\s*$", first, re.I | re.M)
-            and (last4 is None or re.fullmatch(r"\d{4}", last4))
             and (not expected_last4 or last4 is None or last4 == expected_last4)
             and re.search(r"^\s*Statement period:", first, re.I | re.M)
         )

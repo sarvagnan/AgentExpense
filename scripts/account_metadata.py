@@ -1,4 +1,4 @@
-"""Conventional account kind inference used by setup, migration and proposals."""
+"""Conventional account kind inference used by setup and proposals."""
 
 
 def is_balance_sheet(account):

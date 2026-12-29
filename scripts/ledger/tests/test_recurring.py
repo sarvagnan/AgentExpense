@@ -78,7 +78,7 @@ def rule(day="2026-10-15", every="month", interval=1, anchor=None):
 
 class RecurringTests(unittest.TestCase):
     def test_unit_contributions_detect_and_compare_the_cost_not_unit_count(self):
-        from recurring import amounts, within_ten
+        from recurring import amounts
 
         accounts = {
             **ACCOUNTS,
@@ -99,7 +99,6 @@ class RecurringTests(unittest.TestCase):
             cost=dict(amount="20.00", commodity="EUR", per="total"),
         )
         self.assertEqual(amounts(old, accounts), {"EUR": 20})
-        self.assertTrue(within_ten(latest, old, accounts))
         self.assertTrue(
             candidate(latest, [old, latest], [], accounts, {}, "2026-11-01")[
                 "automatic"

@@ -15,8 +15,6 @@ HISTORY_URL = "https://portal.amfiindia.com/DownloadNAVHistoryReport_Po.aspx?mf=
 
 def parse_response(text, wanted, start, end):
     """Parse a response independently of transport; tests use fictional responses."""
-    if not text.startswith("Scheme Code;"):
-        raise ValueError("AMFI returned something other than a NAV report")
     prices = {}
     for line in text.splitlines():
         fields = [value.strip() for value in line.split(";")]

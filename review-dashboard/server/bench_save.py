@@ -475,11 +475,8 @@ class Bench:
             revision=draft["result"]["commit_id"],
         )
 
-    def statement(self, early=(), duplicate=False):
-        """Apply the next unfiled card statement period, built from the ledger's own rows.
-
-        `early` adds new purchases dated before the period; `duplicate` uploads the same file
-        twice first, so Apply files the other attempt as already filed."""
+    def statement(self):
+        """Apply the next unfiled card statement period, built from the ledger's own rows."""
         from generate_large import CARD, CARD_IDENTIFIER, add_months
         from statement_fixtures import statement_pdf
 
@@ -507,12 +504,6 @@ class Bench:
             purchases += -value if value < 0 else 0
             credits += value if value > 0 else 0
             rows.append((entry, f"QZ-{end:%Y%m}-{len(rows) + 1:03d}", value))
-        for index, (description, amount) in enumerate(early):
-            new = dict(
-                id=None, date=(start - timedelta(days=2 + index)).isoformat()
-            ) | dict(description=description)
-            rows.insert(0, (new, f"QZ-{end:%Y%m}-E{index + 1:02d}", -Decimal(amount)))
-            purchases += Decimal(amount)
         due = Decimal(prior["total-due"]) + purchases - credits
         lines = [
             "Example Card Statement",
@@ -538,46 +529,40 @@ class Bench:
         pages.append(page)
         pdf = statement_pdf("\f".join("\n".join(p) for p in pages))
         since = len(self.lines)
-        uploads = [
-            self.ok(
-                self.client.post(
-                    "/api/statements",
-                    files={"file": (f"quartz-{end}.pdf", pdf, "application/pdf")},
-                    data={
-                        "client_time": "2026-11-07T10:00:00+05:30",
-                        "client_zone": "Asia/Kolkata",
-                    },
-                ),
-                201,
+        upload = self.ok(
+            self.client.post(
+                "/api/statements",
+                files={"file": (f"quartz-{end}.pdf", pdf, "application/pdf")},
+                data={
+                    "client_time": "2026-11-07T10:00:00+05:30",
+                    "client_zone": "Asia/Kolkata",
+                },
+            ),
+            201,
+        )
+        session = self.wait_session(
+            upload["id"],
+            (
+                "found",
+                "review",
+                "couldnt_read",
+                "failed",
+                "account_needed",
+                "already_filed",
+                "currency_mismatch",
+            ),
+        )
+        if session["state"] not in ("found", "review"):
+            raise RuntimeError(
+                f"Statement reading ended {session['state']}: {session.get('error')}"
             )
-            for _ in range(2 if duplicate else 1)
-        ]
-        for upload in reversed(uploads):
-            session = self.wait_session(
-                upload["id"],
-                (
-                    "found",
-                    "review",
-                    "couldnt_read",
-                    "failed",
-                    "account_needed",
-                    "already_filed",
-                    "currency_mismatch",
-                ),
-            )
-            if session["state"] not in ("found", "review"):
-                raise RuntimeError(
-                    f"Statement reading ended {session['state']}: {session.get('error')}"
-                )
         expected = {serial: entry["id"] for entry, serial, _ in rows}
         decided = 0
         for item in session["plan"]["items"]:
             if item["needs_user"] and not item["decision"]:
                 target = expected[item["row"]["serial"]]
                 action = (
-                    dict(action="account", account="Expenses:Donations")
-                    if target is None
-                    else dict(action="match", entry_id=target)
+                    dict(action="match", entry_id=target)
                     if target in [c["entryId"] for c in item.get("candidates", [])]
                     else dict(action="pending")
                 )
@@ -611,9 +596,6 @@ class Bench:
             revision=session["result"]["commit_id"],
         )
         sample.line = dict(sample.line, rows=len(rows), decided=decided)
-        for other in uploads[1:]:
-            self.wait_session(other["id"], ("already_filed",))
-        return session
 
     def review(self, entry_id):
         since = len(self.lines)

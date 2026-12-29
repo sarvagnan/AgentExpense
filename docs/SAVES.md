@@ -39,16 +39,7 @@ and a build publishes only while its revision is still wanted).
 - **Busy evidence.** The evidence guard waits up to 10 seconds with the GIL released, so an
   export holding it can finish; a longer wait raises `StoreBusy` (a `LedgerBusy`), and the
   route answers with a retry message or the Add worker retries the same proposal.
-- **Open actions.** `ledger_writer.ACTIONS` lists the user actions that save, including rename,
-  time limits with Queue and Trash cleanup, first run with statement import, currencies,
-  account declarations, the weekly review schedule, Add, Hand add, Usual, Continue
-  (with statement files), draft outcomes, Edit, Cancel edit, receipt readings
-  and choices, Delete, Restore, permanent removal, Queue discard and restore,
-  recurring rule changes, several changes together, unpaid bills, card and bank statement
-  Apply, Review decisions,
-  Keep as is, owner messages and Retry, reviewer replies, weekly review batches and finishes,
-  missing-actor attributions (without a diff), Ledger check
-  fixes, and reviewer suggestions applied through Edit or rules.
+- **Open actions.** `ledger_writer.ACTIONS` lists the actions the dashboard’s write gate opens.
   A correction's operation marker and a receipt reading's operation ID
   let startup finish their Queue results from durable receipts. Setup computes intermediate changes
   from the snapshot before committing the documents and one audit row. Other routes answer 409 before any change.

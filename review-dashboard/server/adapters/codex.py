@@ -1,10 +1,9 @@
 """The established Codex flags, renderer and probe behind interface v1."""
 
 import json
-import os
-import signal
 import subprocess
 import time
+from .process import communicate, kill
 from . import PROGRAMS, installed_version, require_checked
 from .base import AdapterError, Description, Result, REVIEW_ANSWER_BYTES, review_json
 from .failures import event_failure, diagnostic, classify
@@ -72,14 +71,9 @@ class Codex:
         )
         log = ""
         try:
-            # Keep the injectable deadline boundary used by the offline retry tests.
-            from .process import communicate
-
             if task.events:
                 task.events.write("prompt")
-            out, err = communicate(
-                process, task, data=task.prompt, legacy=agent.communicate
-            )
+            out, err = communicate(process, task, data=task.prompt)
             log = out + "\n" + err
             usage, calls = agent.parse_events(log)
             events = []
@@ -135,10 +129,7 @@ class Codex:
             ) from None
         finally:
             if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                kill(process)
                 process.communicate()
 
     def offline_check(self, work, *, stop=None):

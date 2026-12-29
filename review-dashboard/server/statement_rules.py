@@ -476,14 +476,12 @@ def conversion_allocation(entry, row, account):
     foreign_posts = [
         p for p in entry["postings"] if p["commodity"] == row["foreignCurrency"]
     ]
-    if abs(sum((Decimal(p["amount"]) for p in foreign_posts), Decimal(0))) != Decimal(
-        row["foreignAmount"]
-    ):
+    net = sum((Decimal(p["amount"]) for p in foreign_posts), Decimal(0))
+    if abs(net) != Decimal(row["foreignAmount"]):
         raise ValueError("Foreign allocation changed since review")
     shares = billed_shares(
         [Decimal(p["amount"]) for p in foreign_posts], Decimal(row["amount"])
     )
-    net = sum((Decimal(p["amount"]) for p in foreign_posts), Decimal(0))
     if (net > 0) != (row["direction"] == "Debit"):
         raise ValueError(
             "The billed amount can't balance these postings: the card charge and the foreign amount point opposite ways. Use Edit entry."

@@ -290,7 +290,6 @@ class CLI:
             )
         ):
             raise OfflineFailure(["Dedicated home/config symlink refused"])
-        self.settings.agent_home.mkdir(parents=True, exist_ok=True)
         env = child_environment(self.settings)
         for key in (
             "XDG_CONFIG_HOME",

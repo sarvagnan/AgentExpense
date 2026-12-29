@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 
 def covered(path):
     return (
@@ -45,14 +43,8 @@ def rule_changes(items):
     return item_changes(items["before"], items["after"], ("made", "edited", "removed"))
 
 
-def _document_versions(images):
-    changed, before, after = [], {}, {}
-    for rel, old, new in images:
-        if old == new:
-            continue
-        changed.append(dict(path=rel, status="added" if old is None else "modified"))
-        before[rel] = json.loads(old) if old is not None else []
-        after[rel] = json.loads(new)
+def item_versions(before, after):
+    before = {path: before[path] for path in after if path in before}
     groups = []
     for predicate in (
         lambda p: p.startswith("data/expenses/"),
@@ -68,4 +60,4 @@ def _document_versions(images):
             }
 
         groups.append(dict(before=by_id(before), after=by_id(after)))
-    return groups[0], groups[1], changed
+    return groups[0], groups[1]

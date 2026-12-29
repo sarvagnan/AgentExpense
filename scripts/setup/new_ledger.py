@@ -153,9 +153,8 @@ def write_ledger(target: Path, documents: dict, message: str):
     atomic_write(target / "ledger.json", (json.dumps(marker) + "\n").encode())
 
 
-def environment(target: Path) -> dict:
+def environment() -> dict:
     env = {key: value for key, value in os.environ.items() if key not in MAKE_VARIABLES}
-    env["LEDGER_DIR"] = str(target)
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     return env
 
@@ -164,7 +163,7 @@ def verify(target: Path):
     result = subprocess.run(
         ["make", "--no-print-directory", "verify-data", "LEDGER_DIR=" + str(target)],
         cwd=APPLICATION_ROOT,
-        env=environment(target),
+        env=environment(),
         text=True,
         capture_output=True,
     )

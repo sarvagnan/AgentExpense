@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+from copy import deepcopy
+from datetime import date, timedelta
+from math import gcd
 from pathlib import Path
 
 from store import ROOT, entries, extensions_of, load
+from ledger_lock import ledger_lock
+from ledger_manifest import module_settings, read_manifest
+from recurring import active, advance, occurrence, periodic_schedules, step_months
+from step_timings import timed
 
 HEADER = """; AgentExpense ledger
 ; Generated from the JSON store in data/expenses/ and data/forecast.json.
@@ -59,10 +66,6 @@ def period(schedule: dict) -> str:
 
 def forecast_templates(rule):
     """The bill replaces one occurrence; later occurrences keep the estimate."""
-    from recurring import advance, occurrence, periodic_schedules, step_months
-    from copy import deepcopy
-    from datetime import date, timedelta
-
     current = rule
     if rule["bill"]:
         bill = rule["bill"]
@@ -83,8 +86,6 @@ def forecast_templates(rule):
         # A clamped multi-month cadence ordinarily uses an earlier reference
         # date. A saved bill must never re-emit that paid/replaced occurrence.
         # Use unbounded calendar phases, all starting at or after the next date.
-        from math import gcd
-
         step = step_months(current)
         phases = 12 // gcd(step, 12)
         schedules = []
@@ -191,9 +192,8 @@ def render_entry(entry: dict, extensions: tuple = ()) -> list[str]:
     return [*lines, ""]
 
 
-def render(documents: dict, root: Path = ROOT, *, actual_lines=None) -> str:
-    """The whole journal. ``actual_lines(entry)`` may replace how an actual entry renders
-    (the 1 → 2 migration compares with format 1's own rendering)."""
+def render(documents: dict, root: Path = ROOT) -> str:
+    """Render the actual entries and forecast rules as an hledger journal."""
     declarations = documents[root / "data/accounts.json"]
     lines = [
         HEADER.rstrip(),
@@ -205,10 +205,7 @@ def render(documents: dict, root: Path = ROOT, *, actual_lines=None) -> str:
     ]
     extensions = extensions_of(root)
     for entry in entries(documents):
-        lines.extend(
-            actual_lines(entry) if actual_lines else render_entry(entry, extensions)
-        )
-    from ledger_manifest import read_manifest, module_settings
+        lines.extend(render_entry(entry, extensions))
 
     if (
         module_settings(read_manifest(root))["investments"] is not False
@@ -230,8 +227,6 @@ def render(documents: dict, root: Path = ROOT, *, actual_lines=None) -> str:
         ]
     )
     for rule in documents[root / "data/forecast.json"]:
-        from recurring import active
-
         if active(rule):
             for template in forecast_templates(rule):
                 lines.extend(render_entry(template))
@@ -244,11 +239,7 @@ def main() -> None:
         "--root", type=Path, default=ROOT, help="Ledger repository root"
     )
     root = parser.parse_args().root.resolve()
-    from ledger_manifest import read_manifest
-    from ledger_lock import ledger_lock
-
     read_manifest(root)
-    from step_timings import timed
 
     with ledger_lock(root), timed("journal"):
         documents = load(root)

@@ -45,5 +45,5 @@ For an initial dated fetch, use an explicit date range.
 LEDGER_DIR=/absolute/path/to/ledger uv run --locked --project review-dashboard/server python scripts/prices/fetch_fund_navs.py --from YYYY-MM-DD --to YYYY-MM-DD
 ```
 
-A direct run saves as a scheduled one does. Offline tests inject a fake source
+Both commands print a success line when they save new prices. Offline tests inject a fake source
 and exercise the NAV parser with [fictional response text](fixtures/nav-response.txt).

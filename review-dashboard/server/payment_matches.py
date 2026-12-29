@@ -7,7 +7,7 @@ import re
 
 import audit
 from audit_changes import entry_changes, rule_changes
-from confirmed_balances import enforce_locks
+from confirmed_balances import enforce_locks, raise_failure
 from format3_server import after_commit
 from ledger_writer import LedgerWriter
 from recurring import (
@@ -547,7 +547,6 @@ def prepare(root, docs, lines, body):
 
 
 def apply(settings, body):
-    from confirmed_balances import raise_failure
     from check_store import check_card_statements
 
     root = settings.ledger

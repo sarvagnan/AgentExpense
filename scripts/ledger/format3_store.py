@@ -76,13 +76,6 @@ def _lstat_sig(info: os.stat_result) -> tuple[int, int, int, int, int]:
     )
 
 
-def _safe_projection_rel(rel: str) -> bool:
-    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel:
-        return False
-    parts = rel.split("/")
-    return not any(part in ("", ".", "..") for part in parts)
-
-
 def _scan_projection_tree(
     generation: Path,
 ) -> (
@@ -115,6 +108,8 @@ def _scan_projection_tree(
                     elif stat.S_ISREG(mode):
                         if rel == PROJECTION_COMPLETE_MARKER:
                             continue
+                        if "\\" in rel:
+                            return None
                         entries.append((rel, info.st_size))
                         if rel == "ledger-format3.json":
                             table_sig = _lstat_sig(info)
@@ -128,7 +123,7 @@ def _scan_projection_tree(
     return tuple(entries), table_sig, journal_sig
 
 
-def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
+def _projection_complete(generation: Path) -> bool:
     """Check the completion manifest of a full export before reusing it."""
     try:
         gen_info = generation.lstat()
@@ -147,8 +142,6 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
     gen_resolved = generation.resolve()
     scanned = _scan_projection_tree(generation)
     if scanned is None:
-        with _VERIFIED_PROJECTIONS_LOCK:
-            _VERIFIED_PROJECTIONS.pop(gen_resolved, None)
         return False
     actual_inventory, table_sig, journal_sig = scanned
     if (
@@ -157,23 +150,12 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
         or table_sig[2] == 0
         or journal_sig[2] == 0
     ):
-        with _VERIFIED_PROJECTIONS_LOCK:
-            _VERIFIED_PROJECTIONS.pop(gen_resolved, None)
         return False
-    if use_cache:
-        with _VERIFIED_PROJECTIONS_LOCK:
-            cached = _VERIFIED_PROJECTIONS.get(gen_resolved)
-            if (
-                cached is not None
-                and cached[0] == marker_sig
-                and cached[1] == table_sig
-                and cached[2] == journal_sig
-                and cached[3] == actual_inventory
-            ):
-                _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
-                return True
-            if cached is not None:
-                _VERIFIED_PROJECTIONS.pop(gen_resolved, None)
+    signature = (marker_sig, table_sig, journal_sig, actual_inventory)
+    with _VERIFIED_PROJECTIONS_LOCK:
+        if _VERIFIED_PROJECTIONS.get(gen_resolved) == signature:
+            _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
+            return True
     table_file = generation / "ledger-format3.json"
     journal_file = generation / "expense_ledger.ledger"
     try:
@@ -188,43 +170,24 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
     total_bytes = meta.get("total_bytes")
     files = meta.get("files")
     if (
-        not isinstance(file_count, int)
-        or isinstance(file_count, bool)
-        or file_count <= 0
-        or not isinstance(total_bytes, int)
-        or isinstance(total_bytes, bool)
-        or total_bytes < 0
+        type(file_count) is not int
+        or file_count != len(actual_inventory)
+        or type(total_bytes) is not int
+        or total_bytes != sum(size for _, size in actual_inventory)
         or not isinstance(files, list)
         or len(files) != file_count
+        or "ledger.json" not in {rel for rel, _ in actual_inventory}
     ):
         return False
-    expected_list: list[tuple[str, int]] = []
-    sum_bytes = 0
-    has_manifest = has_table = has_journal = False
-    for entry in files:
-        if not isinstance(entry, list) or len(entry) != 2:
-            return False
-        rel, expected_size = entry
-        if (
-            not _safe_projection_rel(rel)
-            or not isinstance(expected_size, int)
-            or isinstance(expected_size, bool)
-            or expected_size < 0
-        ):
-            return False
-        sum_bytes += expected_size
-        if rel == "ledger.json":
-            has_manifest = True
-        elif rel == "ledger-format3.json":
-            has_table = True
-        elif rel == "expense_ledger.ledger":
-            has_journal = True
-        expected_list.append((rel, expected_size))
-    if sum_bytes != total_bytes or not (has_manifest and has_table and has_journal):
+    if any(
+        not isinstance(entry, list)
+        or len(entry) != 2
+        or not isinstance(entry[0], str)
+        or type(entry[1]) is not int
+        for entry in files
+    ):
         return False
-    expected_list.sort(key=lambda pair: pair[0])
-    expected_inventory = tuple(expected_list)
-    if actual_inventory != expected_inventory:
+    if sorted(files) != [[rel, size] for rel, size in actual_inventory]:
         return False
     expected_table = meta.get("ledger_format3_sha256")
     expected_journal = meta.get("journal_sha256")
@@ -238,12 +201,7 @@ def _projection_complete(generation: Path, *, use_cache: bool = False) -> bool:
     except OSError:
         return False
     with _VERIFIED_PROJECTIONS_LOCK:
-        _VERIFIED_PROJECTIONS[gen_resolved] = (
-            marker_sig,
-            table_sig,
-            journal_sig,
-            expected_inventory,
-        )
+        _VERIFIED_PROJECTIONS[gen_resolved] = signature
         _VERIFIED_PROJECTIONS.move_to_end(gen_resolved)
         while len(_VERIFIED_PROJECTIONS) > _VERIFIED_PROJECTIONS_MAX:
             _VERIFIED_PROJECTIONS.popitem(last=False)
@@ -427,7 +385,7 @@ def pinned_export(root, requested=None, *, maintenance=False):
             if not current:
                 raise ValueError("Expected a SQLite ledger")
             generation = output / (requested or current)
-            if not _projection_complete(generation, use_cache=True):
+            if not _projection_complete(generation):
                 if requested is not None and requested != current:
                     raise RevisionMoved("revision_unavailable")
                 damaged = generation.name
@@ -437,8 +395,7 @@ def pinned_export(root, requested=None, *, maintenance=False):
                     )
                 )
                 if generation.name != damaged and (
-                    requested is not None
-                    or not _projection_complete(generation, use_cache=True)
+                    requested is not None or not _projection_complete(generation)
                 ):
                     raise RevisionMoved("revision_unavailable")
                 current = generation.name

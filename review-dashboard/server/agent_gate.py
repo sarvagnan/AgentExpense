@@ -195,25 +195,19 @@ class AgentGate:
 
     def save_cache(self, value):
         with self.status_lock:
-            self.check_stopped()
-            self._save_cache(value)
-
-    def check_stopped(self):
-        if self.stop.is_set():
-            raise check.CheckCancelled()
-
-    def _save_cache(self, value):
-        self.settings.state_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=self.settings.state_dir, delete=False
-        ) as handle:
-            path = Path(handle.name)
-            try:
-                json.dump(value, handle, sort_keys=True)
-                handle.flush()
-                path.replace(self.cache_path)
-            finally:
-                path.unlink(missing_ok=True)
+            if self.stop.is_set():
+                raise check.CheckCancelled()
+            self.settings.state_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=self.settings.state_dir, delete=False
+            ) as handle:
+                path = Path(handle.name)
+                try:
+                    json.dump(value, handle, sort_keys=True)
+                    handle.flush()
+                    path.replace(self.cache_path)
+                finally:
+                    path.unlink(missing_ok=True)
 
     def require_ready(self, *, force=False, cancel=None):
         # The FIFO worker joins a startup check here. Version is read before each

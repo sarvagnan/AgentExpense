@@ -17,8 +17,6 @@ from contextvars import ContextVar
 from decimal import Decimal
 from functools import lru_cache
 import json
-import json.encoder
-import os
 from pathlib import Path
 import re
 import secrets
@@ -38,6 +36,7 @@ from ledger_manifest import (  # noqa: F401
     read_manifest,
     require_live,
 )
+from ledger_manifest import _unique_object as _unique_object
 from pydantic import ValidationError
 import store_models as m
 
@@ -49,11 +48,6 @@ KINDS = {
     "recurring-settings.json": "recurring-settings",
     "trash.json": "trash",
 }
-
-# A bounded, opt-in model cache owned by the server's save service. It is a leaf
-# lock: no ledger/draft/statement lock is ever acquired while it is held. Keys
-# include the composed model and exact JSON (1, 1.0 and true are distinct).
-# Full CLI checks do not enable it. Cross-document checks below always run.
 
 # Thread-safe bounded LRU cache for read-only validated store documents.
 # Callers of ``load_readonly`` must never mutate the returned documents;
@@ -67,35 +61,7 @@ _HELD: ContextVar[tuple[Path, m.LedgerModels] | None] = ContextVar(
     "held_models", default=None
 )
 
-
-def _invalidate_readonly(resolved_root: Path) -> None:
-    with _READONLY_LOCK:
-        stale = [key for key in _READONLY_CACHE if key[1] == resolved_root]
-        for key in stale:
-            del _READONLY_CACHE[key]
-
-
-_CANONICAL_ENCODER = json.JSONEncoder(
-    ensure_ascii=False, separators=(", ", ": "), allow_nan=False
-).encode
-_ENCODE_STR = json.encoder.encode_basestring
-_INDENTS = tuple("  " * i for i in range(16))
 _YEAR_FILE = re.compile(r"\d{4}\.json")
-
-_CORE_CANONICAL_UNSET = object()
-_CORE_CANONICAL = _CORE_CANONICAL_UNSET
-
-
-def _core_canonical_text():
-    global _CORE_CANONICAL
-    if _CORE_CANONICAL is _CORE_CANONICAL_UNSET:
-        try:
-            import agentexpense_core
-
-            _CORE_CANONICAL = getattr(agentexpense_core, "canonical_text", None)
-        except ImportError:
-            _CORE_CANONICAL = None
-    return _CORE_CANONICAL
 
 
 def new_id(used: set[str], *, reserve: bool = True) -> str:
@@ -105,18 +71,6 @@ def new_id(used: set[str], *, reserve: bool = True) -> str:
     if reserve:
         used.add(value)
     return value
-
-
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result = dict(pairs)
-    if len(result) == len(pairs):
-        return result
-    seen: set[str] = set()
-    for key, _ in pairs:
-        if key in seen:
-            raise ValueError(f"Duplicate JSON key: {key!r}")
-        seen.add(key)
-    return result
 
 
 def read_bytes(path: Path) -> bytes:
@@ -133,7 +87,6 @@ def read_json(path: Path, *, raw: bytes | None = None) -> Any:
     except ValueError as error:
         if not str(error).startswith("Duplicate JSON key"):
             raise
-        # Name the document, as Node does (parseStoreJson).
         path = Path(path)
         label = (
             path.relative_to(ledger_of(path))
@@ -186,8 +139,7 @@ def _models(listed: str, texts: tuple[str, ...]) -> m.LedgerModels:
 def extensions_of(root: Path = ROOT) -> tuple[m.LedgerExtension, ...]:
     """The definitions of the extensions ``ledger.json`` lists, in order, checked for clashes.
 
-    The format number isn't checked here, so a migration can write a typed store while a
-    later format's migration is still to run; ``load`` and ``validate`` check it."""
+    The format number isn't checked here; ``load`` and ``validate`` check it."""
     return m.ledger_extensions(
         root, read_manifest(root, check_format=False).get("extensions") or {}
     )
@@ -254,78 +206,11 @@ def check_document(path: Path, value: Any, root=None, *, model=None) -> Any:
         ) from None
 
 
-def _render_canonical(item: Any, level: int, flat: bool) -> str:
-    t = type(item)
-    if t is str:
-        return _ENCODE_STR(item)
-    if item is None:
-        return "null"
-    if item is True:
-        return "true"
-    if item is False:
-        return "false"
-    if t is int:
-        return str(item)
-    if t is list or isinstance(item, list):
-        if not item:
-            return "[]"
-        pad = _INDENTS[level] if level < 16 else "  " * level
-        inner = _INDENTS[level + 1] if level + 1 < 16 else "  " * (level + 1)
-        return (
-            "[\n"
-            + ",\n".join(
-                inner
-                + (
-                    _ENCODE_STR(x)
-                    if type(x) is str
-                    else _render_canonical(x, level + 1, flat)
-                )
-                for x in item
-            )
-            + "\n"
-            + pad
-            + "]"
-        )
-    if t is dict or isinstance(item, dict):
-        if not item:
-            return "{}"
-        if flat:
-            for v in item.values():
-                if isinstance(v, (dict, list)) and v:
-                    break
-            else:
-                return _CANONICAL_ENCODER(item)
-        pad = _INDENTS[level] if level < 16 else "  " * level
-        inner = _INDENTS[level + 1] if level + 1 < 16 else "  " * (level + 1)
-        parts = []
-        for key, val in item.items():
-            if key == "postings" and isinstance(val, list) and val:
-                inner2 = _INDENTS[level + 2] if level + 2 < 16 else "  " * (level + 2)
-                text = (
-                    "[\n"
-                    + ",\n".join(inner2 + _CANONICAL_ENCODER(x) for x in val)
-                    + "\n"
-                    + inner
-                    + "]"
-                )
-            else:
-                text = _render_canonical(val, level + 1, flat)
-            key_text = _ENCODE_STR(key) if type(key) is str else _CANONICAL_ENCODER(key)
-            parts.append(f"{inner}{key_text}: {text}")
-        return "{\n" + ",\n".join(parts) + "\n" + pad + "}"
-    return _CANONICAL_ENCODER(item)
-
-
 def canonical_text(value: Any, *, flat: bool = True) -> str:
-    """The canonical layout: two-space indentation and a final newline.
+    """Lay out canonical JSON using the native formatter."""
+    from agentexpense_core import canonical_text as format_text
 
-    Each posting, and (with ``flat``) each object that holds only plain values,
-    sits on one line. A list of strings has one item per line.
-    """
-    native = _core_canonical_text()
-    if native is not None:
-        return native(value, flat=flat)
-    return _render_canonical(value, 0, flat) + "\n"
+    return format_text(value, flat=flat)
 
 
 def serialize(path: Path, value: Any, root: Path | None = None) -> str:
@@ -360,11 +245,7 @@ def write_text(path: Path, text: str) -> None:
 def dump(path: Path, value: Any, root: Path | None = None) -> None:
     """Validate a whole document against its model and write it canonically."""
     path = Path(path)
-    kind = kind_of(path)
-    text = serialize(path, value, root)
-    write_text(path, text)
-    if kind:
-        _invalidate_readonly((root or ledger_of(path)).resolve())
+    write_text(path, serialize(path, value, root))
 
 
 def store_paths(root: Path = ROOT) -> list[Path]:
@@ -456,9 +337,7 @@ def points_codes(accounts):
 def extension_mismatch(documents: dict[Path, Any], listed: list[str]) -> None:
     """Entries whose extension groups don't match ledger.json, counted, with what to run."""
     held, differing, names = Counter(), 0, set()
-    listed_tuple = tuple(listed)
-    listed_len = len(listed_tuple)
-    listed_set = set(listed_tuple)
+    listed_set = set(listed)
     for path, document in documents.items():
         if is_expense_year(path):
             items = document
@@ -470,10 +349,7 @@ def extension_mismatch(documents: dict[Path, Any], listed: list[str]) -> None:
             groups = entry.get("extensions") if isinstance(entry, dict) else None
             if not isinstance(groups, dict):
                 continue
-            if listed_len == 0:
-                if not groups:
-                    continue
-            elif len(groups) == listed_len and tuple(groups) == listed_tuple:
+            if list(groups) == listed:
                 continue
             differing += 1
             names |= groups.keys() ^ listed_set
@@ -711,50 +587,13 @@ def validate(
     return parsed
 
 
-_REAL_VALIDATE = validate
-_REAL_LEDGER_MODELS = ledger_models
-_REAL_READ_JSON = read_json
-
-
-def _store_unpatched() -> bool:
-    return (
-        validate is _REAL_VALIDATE
-        and ledger_models is _REAL_LEDGER_MODELS
-        and read_json is _REAL_READ_JSON
-    )
-
-
 def load(root: Path = ROOT) -> dict[Path, Any]:
     return load_parsed(root)[0]
 
 
-def _stat_entry(path: Path) -> tuple:
-    try:
-        s = os.stat(path)
-        followed = True
-    except OSError:
-        s = os.lstat(path)
-        followed = False
-    return (
-        path,
-        followed,
-        s.st_dev,
-        s.st_ino,
-        s.st_size,
-        s.st_mtime_ns,
-        s.st_ctime_ns,
-        s.st_mode,
-    )
-
-
-def _builtin_extension_paths() -> list[Path]:
-    folder = m.BUILT_IN_EXTENSIONS
-    return sorted(folder.glob("*.json")) if folder.is_dir() else []
-
-
 def _readonly_signature(root: Path, paths: list[Path]) -> tuple:
-    all_paths = [*paths, *settings_paths(root), *_builtin_extension_paths()]
-    return tuple(_stat_entry(path) for path in all_paths)
+    built_in = sorted(m.BUILT_IN_EXTENSIONS.glob("*.json"))
+    return file_signature([*paths, *settings_paths(root), *built_in])
 
 
 def load_readonly(root: Path = ROOT) -> dict[Path, Any]:
@@ -765,10 +604,9 @@ def load_readonly(root: Path = ROOT) -> dict[Path, Any]:
     """
     root = Path(root)
     require_live(root / "data/accounts.json")
-    cacheable = _store_unpatched()
     try:
         paths = store_paths(root)
-        sig = _readonly_signature(root, paths) if cacheable else None
+        sig = _readonly_signature(root, paths)
     except OSError:
         sig = None
     key = (root, root.resolve())
@@ -796,16 +634,16 @@ def load_readonly(root: Path = ROOT) -> dict[Path, Any]:
 def file_signature(paths):
     """Identify atomic replacements and in-place edits without reading document bodies."""
     return tuple(
-        (path, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        (path, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
         for path in paths
         for s in [path.stat()]
     )
 
 
-def store_signature(root: Path, paths=None):
+def store_signature(root: Path):
     """The typed store files, manifest and selected extension definitions."""
-    paths = store_paths(root) if paths is None else paths
-    return ledger_models(root), file_signature([*paths, root / "ledger.json"])
+    paths = [*store_paths(root), root / "ledger.json"]
+    return ledger_models(root), file_signature(paths)
 
 
 def load_parsed(root: Path = ROOT) -> tuple[dict[Path, Any], dict[Path, Any]]:

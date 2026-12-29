@@ -374,12 +374,15 @@ class MixedSaveAgreementTests(unittest.TestCase):
 
         class CheckedBench(Bench):
             def record(self, *args, **kwargs):
-                from check_store import _check
+                from contextlib import redirect_stdout
+                from io import StringIO
+                from check_store import check
                 from store import load
 
                 result = super().record(*args, **kwargs)
                 with pinned_export(self.ledger) as view:
-                    _check(view, emit=lambda *args: None)
+                    with redirect_stdout(StringIO()):
+                        check(view)
                     case.assertEqual(
                         (view / "expense_ledger.ledger").read_text(),
                         render(load(view), view),

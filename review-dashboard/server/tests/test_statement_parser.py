@@ -10,9 +10,8 @@ APP = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(APP / "scripts/statements"))
 sys.path.insert(0, str(APP / "scripts/ledger"))
 from statement_pdf import parse_text, parse_pdf, checks, recognised, ROW_HEADER
-from agent import statement_result
 from settings import Settings
-from statement_fixtures import TEXT, statement_pdf, statement_answer
+from statement_fixtures import TEXT, statement_pdf
 
 
 class FictionalParser(unittest.TestCase):
@@ -26,6 +25,12 @@ class FictionalParser(unittest.TestCase):
         self.assertEqual(result["rows"][0]["foreignCurrency"], "USD")
         self.assertIsNone(result["rows"][1]["foreignAmount"])
         self.assertTrue(all(c["ok"] for c in checks(result)))
+
+    def test_standalone_checks_reject_a_row_after_the_period(self):
+        result = parse_text(TEXT)
+        result["rows"][0]["date"] = "2026-02-01"
+        with self.assertRaisesRegex(ValueError, "after the statement period ends"):
+            checks(result)
 
     def test_mismatched_printed_totals(self):
         for old, new in [
@@ -118,13 +123,6 @@ class FictionalParser(unittest.TestCase):
             text = TEXT.replace("2026-01-03 |", "\f" + ROW_HEADER + "\n2026-01-03 |")
             path.write_bytes(statement_pdf(text))
             self.assertEqual(parse_pdf(path), parse_text(text))
-
-    def test_fallback_checks_only_configured_suffix(self):
-        answer = statement_answer()
-        self.assertEqual(statement_result(answer), parse_text(TEXT))
-        statement_result(answer, "5678")
-        with self.assertRaises(ValueError):
-            statement_result(answer, "9999")
 
     def test_settings_read_optional_history(self):
         with patch.dict("os.environ", {"EXPENSES_OLD_LEDGER": ""}):

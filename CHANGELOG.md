@@ -21,12 +21,14 @@ that fails and keep its output.
 
 - The **Check references** button in the weekly review. **Edit entry** beside it opens the same field.
 - The built page no longer holds copies of the ledger's data and workbooks. It reads them from the running server.
+- `make check`, which did the same as `make verify-data`, and the old `EXPENSES_HLEDGER_CHECK=background` setting.
 - The unused `POST /api/statements/{id}/keep` route. A discarded statement stays in Trash for the shared time limit.
 - About 5,200 lines of code, styles, tests and saved prompts that nothing used.
 - The pending Review data file, which no page reads. The next dashboard refresh deletes older copies. The Add suggestions file no longer repeats the ledger’s history.
 
 ### Fixed
 
+- On phones, the **Review apply** button of a statement no longer covers the navigation while you scroll.
 - An opening balance typed with a decimal comma, such as `12,50`, no longer saves as 1,250.00. Settings reads amounts the way your locale writes them, and the command line refuses a comma that isn't a thousands separator.
 - A usual payment split over several accounts can be recorded with any changed amount. The largest share takes the rounding difference, and an amount too small to split is refused.
 - Changing the words of a fuel draft in Queue keeps its litres and amount.

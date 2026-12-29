@@ -18,7 +18,7 @@ from statement_pdf import parse_text
 from statement_fixtures import TEXT, statement_pdf
 from statements import Statements
 from statement_rules import conversion_allocation
-from agent import prompt_for, statement_result
+from agent import prompt_for
 
 CARD = "Liabilities:Plastic:Lumen"
 BANK = "Assets:Checking:Alder"
@@ -515,12 +515,6 @@ class CurrencyTests(Fixture):
         self.assertEqual(sessions.get(session["id"])["file_currency"], "EUR")
         with self.assertRaisesRegex(ValueError, "explicit currency"):
             parse_text(TEXT.replace("2.00 | USD", "2.00 |"))
-        from statement_fixtures import statement_answer
-
-        answer = statement_answer()
-        answer["transactions"][0]["foreign_currency"] = None
-        with self.assertRaisesRegex(ValueError, "explicit currency"):
-            statement_result(answer)
 
     def test_currency_form_validates_rounds_commits_and_records_estimate_without_another_agent(
         self,

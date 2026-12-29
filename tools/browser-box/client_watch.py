@@ -164,7 +164,6 @@ def main():
                 *command,
             ],
             start_new_session=True,
-            close_fds=True,
         )
         while child.poll() is None:
             birth = process_identity(parent["pid"])

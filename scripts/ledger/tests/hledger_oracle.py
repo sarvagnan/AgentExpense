@@ -1,8 +1,8 @@
-"""Optional immutable hledger date fixtures shared by nested integration checks.
+"""Optional immutable hledger results for the ledger calendar tests.
 
 Only the external CLI result is reused. Callers still render every schedule,
 recompute every expected date and run every assertion on every verification.
-Without an explicit /tmp cache, standalone ledger tests always invoke hledger.
+The test launcher sets a cache under /tmp. Without a cache, each check invokes hledger.
 """
 
 import csv

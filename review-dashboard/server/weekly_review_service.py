@@ -117,7 +117,6 @@ class WeeklyReview:
         return at_latest(self._published)
 
     def _published(self):
-        from ledger_writer import revision as committed_revision
         from review_decisions import _remember_published
 
         revision = committed_revision(self.root)
@@ -143,14 +142,18 @@ class WeeklyReview:
         return dict(missing_actors=plan.get("missing_actors", []))
 
     @staticmethod
-    def progress(run, rows):
-        markers = [
+    def batch_markers(run, rows):
+        return [
             row
             for row in rows
             if row["kind"] == "weekly-review-run"
             and row["run_id"] == run["run_id"]
             and row["status"] == "batch"
         ]
+
+    @classmethod
+    def progress(cls, run, rows):
+        markers = cls.batch_markers(run, rows)
         return dict(
             checked=sum(row["checked"] for row in markers),
             issues=sum(row["issues"] for row in markers),
@@ -203,12 +206,7 @@ class WeeklyReview:
                 self.progress(run, rows),
                 **self.diagnostics(run),
                 batch_count=len(run.get("batches", [])),
-                committed_batches=sum(
-                    row["kind"] == "weekly-review-run"
-                    and row["run_id"] == run["run_id"]
-                    and row["status"] == "batch"
-                    for row in rows
-                ),
+                committed_batches=len(self.batch_markers(run, rows)),
                 rule_proposals=proposals[run["run_id"]],
                 carried=carried[run["run_id"]],
                 state="failed"
@@ -360,21 +358,22 @@ class WeeklyReview:
     def finish(self, run, rows, revision, report=None):
         summary = self.progress(run, rows)
         diagnostics = self.diagnostics(run)
-        reviewed = any(
-            row["kind"] == "weekly-review-run"
-            and row["run_id"] == run["run_id"]
-            and row["status"] == "batch"
-            for row in rows
-        )
         status = (
             "partial"
             if run.get("closing") or any(diagnostics.values())
             else "completed"
-            if reviewed
+            if self.batch_markers(run, rows)
             else "empty"
         )
 
-        def finish_command():
+        # Replayed by (run, finish): a crash before state.json finds the receipt or the marker.
+        from review_decisions import review_writer
+
+        key = digest([run["run_id"], "finish"])[:32]
+        with review_writer(self.settings).session(blocking=False) as session:
+            if session.revision != revision and not session.prior(key, key):
+                self.waiting = WAITING
+                return False
             fields = {
                 key: run[key]
                 for key in ("run_id", "trigger", "slot", "started", *self.reviewer)
@@ -402,17 +401,6 @@ class WeeklyReview:
                 if events
                 else None,
             )
-            return marker, events, command
-
-        # Replayed by (run, finish): a crash before state.json finds the receipt or the marker.
-        from review_decisions import review_writer
-
-        key = digest([run["run_id"], "finish"])[:32]
-        with review_writer(self.settings).session(blocking=False) as session:
-            if session.revision != revision and not session.prior(key, key):
-                self.waiting = WAITING
-                return False
-            marker, _, command = finish_command()
             save_format3(session, command, key=key, operation=key, row=marker)
         return True
 
@@ -654,7 +642,7 @@ class WeeklyReview:
                     "The reviewer reached its deadline three times. Retry this batch."
                 )
         else:
-            if status["status"] in ("busy", "dirty"):
+            if status["status"] == "busy":
                 self.waiting = WAITING
                 return False
             if status["status"] in ("prepared", "progress", "retry", "failed"):

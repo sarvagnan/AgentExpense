@@ -527,43 +527,26 @@ class Retention:
         ):
             raise ValueError("Choose one of the offered time limits")
 
-    def runtime(self, changes):
-        with self.drafts.mutex:
-            for change in changes:
-                if change.get("kind") == "statement":
-                    if self.statements:
-                        import shutil
+    def runtime(self, change):
+        if change.get("kind") == "statement":
+            assert self.statements is not None
+            saved = self.statements.get(change["id"], include_discarded=True)
+            saved.update(change["values"])
+            self.statements.put(saved, force=True)
+            return
+        try:
+            draft = self.drafts.get(change["id"], include_discarded=True)
+        except FileNotFoundError:
+            return
+        if change["values"].get("trashed_at"):
+            self.drafts.remove_unlocks(draft)
+            self.drafts.release_claim(draft)
+        for key in change.get("remove_keys", []):
+            draft.pop(key, None)
+        draft.update(change["values"])
+        self.drafts.put(draft)
 
-                        if change.get("remove"):
-                            shutil.rmtree(
-                                self.statements.folder(change["id"]), ignore_errors=True
-                            )
-                        else:
-                            with self.statements.mutex:
-                                saved = self.statements.get(
-                                    change["id"], include_discarded=True
-                                )
-                                saved.update(change["values"])
-                                self.statements.put(saved, force=True)
-                    continue
-                try:
-                    draft = self.drafts.get(change["id"], include_discarded=True)
-                except FileNotFoundError:
-                    continue
-                if change.get("remove"):
-                    import shutil
-
-                    shutil.rmtree(self.drafts.folder(draft["id"]))
-                else:
-                    if change["values"].get("trashed_at"):
-                        self.drafts.remove_unlocks(draft)
-                        self.drafts.release_claim(draft)
-                    for key in change.get("remove_keys", []):
-                        draft.pop(key, None)
-                    draft.update(change["values"])
-                    self.drafts.put(draft)
-
-    def write_runtime(self, body, *, expired=None):
+    def write_runtime(self, body):
         action = body["action"]
 
         def read_draft(identity):
@@ -576,8 +559,6 @@ class Retention:
                 <= self.drafts.clock()
             ):
                 self.drafts.release_claim(draft)
-                if expired is not None:
-                    expired.append(identity)
             return draft
 
         with self.drafts.mutex:
@@ -794,11 +775,7 @@ class Retention:
         link = entry["rule"]
         root = self.settings.ledger
         rule = next(
-            (
-                r
-                for r in docs[root / "data/forecast.json"]
-                if link and r["id"] == link["id"]
-            ),
+            (r for r in docs[root / "data/forecast.json"] if r["id"] == link["id"]),
             None,
         )
         if not rule or rule["amount"] != "varies":
@@ -930,7 +907,7 @@ class Retention:
                             sync(parked.parent)
                             rmtree(parked)
                         else:
-                            self.runtime([change])
+                            self.runtime(change)
                             sync(folder)
             intent.unlink()
             sync(intent.parent)
@@ -1130,17 +1107,6 @@ class Retention:
                 raise
 
     def operate(self, op_id, body, *, claim_token="", expiry=None):
-        result, approved = self._operate(
-            op_id, body, claim_token=claim_token, expiry=expiry, sqlite=True
-        )
-        if approved and (approved.get("move_to_trash") or approved.get("remove_now")):
-            try:
-                self.sweep(force=True, approved=approved)
-            except Exception:
-                logging.getLogger(__name__).exception("Retention cleanup was deferred")
-        return result
-
-    def _operate(self, op_id, body, *, claim_token, expiry, sqlite):
         if not re.fullmatch("[a-f0-9]{32}", op_id):
             raise ValueError("Use a unique operation id")
         fields = {
@@ -1163,7 +1129,15 @@ class Retention:
             or len(body.get("reason", "")) > 10000
         ):
             raise ValueError("Enter a short reason")
-        return self.operate_format3(op_id, body, claim_token=claim_token, expiry=expiry)
+        result, approved = self.operate_format3(
+            op_id, body, claim_token=claim_token, expiry=expiry
+        )
+        if approved and (approved.get("move_to_trash") or approved.get("remove_now")):
+            try:
+                self.sweep(force=True, approved=approved)
+            except Exception:
+                logging.getLogger(__name__).exception("Retention cleanup was deferred")
+        return result
 
     def safe_target(self, target):
         root = self.settings.ledger
@@ -1198,7 +1172,6 @@ class Retention:
             else None
         )
         try:
-            docs = None
             with ledger_lock(root, blocking=approved is not None):
                 from ledger_writer import store
 
@@ -1208,8 +1181,6 @@ class Retention:
                     root, paths=["ledger.json", "data/trash.json"]
                 )
                 settings = limits(docs[root / "ledger.json"])
-            if docs is None:
-                settings = limits(read_manifest(root))
             now = utc(self.clock)
             approved_saved = {
                 i["id"]: i.get("version")
@@ -1234,9 +1205,7 @@ class Retention:
                     expiry=version,
                 )
             expired = self.expired_trash(
-                self.listing(
-                    documents=docs, settings=settings if docs is not None else None
-                )["items"],
+                self.listing(documents=docs, settings=settings)["items"],
                 now,
                 approved_trash,
             )

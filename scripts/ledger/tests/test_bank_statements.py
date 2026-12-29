@@ -204,14 +204,9 @@ class BankMembershipTests(Fixture):
             ),
             {},
         )
-        # Foreign-amount candidates take part only when allowed.
         self.assertEqual(
-            date_matches(
-                {"a": [c("e1", 0, conversion={})]},
-                {"a": "2026-01-02"},
-                conversions=False,
-            ),
-            {},
+            date_matches({"a": [c("e1", 0, conversion={})]}, {"a": "2026-01-02"}),
+            {"a": c("e1", 0, conversion={})},
         )
 
         docs = self.documents()

@@ -651,7 +651,10 @@ class GateTests(unittest.TestCase):
             with patch.object(
                 self.gate, "require_ready", side_effect=ValueError(SIGNED_OUT)
             ):
-                for draft in ({}, {"statement_task": True}):
+                for draft in (
+                    {},
+                    {"statement_reading": {"account": {}, "locale": "en-IN"}},
+                ):
                     with self.assertRaisesRegex(
                         AgentFailure, "make agent-login"
                     ) as raised:
@@ -666,7 +669,10 @@ class GateTests(unittest.TestCase):
             patch("agent.prompt_for") as prompt,
             patch("agent_gate.get_gate", return_value=self.gate),
         ):
-            for draft in ({}, {"statement_task": True}):
+            for draft in (
+                {},
+                {"statement_reading": {"account": {}, "locale": "en-IN"}},
+            ):
                 with self.assertRaises(AgentFailure) as error:
                     run(self.settings, draft, self.work)
                 self.assertEqual(str(error.exception), self.gate.status()["reason"])

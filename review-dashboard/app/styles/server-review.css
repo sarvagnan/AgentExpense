@@ -87,6 +87,7 @@
 .review-doubt > p:last-child {
   margin-top: 12px;
   line-height: 1.55;
+  color: var(--text-secondary);
 }
 .review-doubt-checks {
   display: flex;
@@ -157,7 +158,6 @@
   display: block;
   color: var(--text-secondary);
   margin-top: 3px;
-  overflow-wrap: anywhere;
 }
 .review-rest-row .review-date {
   color: var(--text-secondary);
@@ -197,26 +197,17 @@
   display: grid;
   gap: 16px;
   min-width: 0;
+  overflow: auto;
 }
 .review-server-form label {
   display: grid;
   gap: 6px;
   font: var(--text-body-strong);
 }
-.review-server-form .field {
-  font: var(--text-body);
-  width: 100%;
-}
 .review-server-form .review-action-row,
 .review-merge-body .review-action-row {
   padding: 0;
   justify-content: flex-end;
-}
-.review-merge-inset {
-  padding: 12px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--separator);
-  border-radius: 6px;
 }
 .review-merge-inset > p {
   margin-bottom: 8px;
@@ -274,10 +265,6 @@
   .review-entry-heading .money {
     margin-left: auto;
   }
-  .phone-live-nav .nav-count.important {
-    background: var(--destructive-fill);
-    color: white;
-  }
 }
 
 .dialog:has(.review-merge-body),
@@ -285,16 +272,10 @@
   width: min(560px, 100%);
   max-height: min(720px, 100%);
 }
-.review-server-form,
-.review-merge-body {
-  overflow: auto;
-}
-.review-doubt > p:last-child {
-  color: var(--text-secondary);
-}
 
 .server-review .review-notice {
   margin: 0 0 16px;
+  border-color: var(--separator);
 }
 .server-review .review-notice p {
   margin: 0;
@@ -304,9 +285,6 @@
 }
 .server-review .review-footer-tools .button.review-csv {
   padding-inline: 0;
-}
-.server-review .review-notice {
-  border-color: var(--separator);
 }
 .review-sections {
   display: flex;
@@ -357,16 +335,12 @@
 }
 .weekly-status progress {
   max-width: 100%;
-  accent-color: var(--accent);
 }
 .weekly-facts,
 .weekly-history > li {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   gap: var(--space-3);
-}
-.weekly-facts {
-  margin: 0;
 }
 .weekly-facts dt {
   color: var(--text-secondary);
@@ -425,9 +399,6 @@
   font-size: 1.125rem;
   line-height: 1.35;
 }
-.weekly-entry-details {
-  color: var(--text-secondary);
-}
 .weekly-finding + .weekly-finding {
   border-top: 1px solid var(--separator);
 }
@@ -462,9 +433,6 @@
   gap: var(--space-2);
   border-bottom: 1px solid var(--separator);
 }
-.weekly-group-actions p {
-  margin: 0;
-}
 .weekly-group-actions [role="status"]:empty {
   display: none;
 }
@@ -482,9 +450,6 @@
 .weekly-next h4 {
   color: var(--accent);
 }
-.weekly-answer {
-  white-space: pre-wrap;
-}
 .weekly-joint {
   display: flex;
   align-items: baseline;
@@ -496,22 +461,17 @@
   justify-items: start;
   gap: var(--space-2);
   max-inline-size: 65ch;
-  overflow-wrap: anywhere;
 }
 .weekly-question .review-action-row .button {
   max-inline-size: 100%;
   min-inline-size: 0;
   white-space: normal;
-  overflow-wrap: anywhere;
   text-align: start;
   block-size: auto;
   min-block-size: var(--control-height);
   padding-block: var(--space-1);
   line-height: 1.35;
   justify-content: flex-start;
-}
-.weekly-question .review-action-row {
-  padding: var(--space-2) 0 0;
 }
 .weekly-finding h4 {
   margin: 0;
@@ -548,7 +508,6 @@
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
-  overflow-wrap: anywhere;
 }
 .weekly-suggestion {
   max-inline-size: 65ch;
@@ -592,7 +551,6 @@
 }
 .weekly-activity textarea {
   display: block;
-  width: 100%;
   min-height: 5rem;
   margin-top: var(--space-1);
 }

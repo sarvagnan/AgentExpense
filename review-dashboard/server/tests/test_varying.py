@@ -481,7 +481,12 @@ class VaryingTests(Fixture):
         draft = drafts.create("Paid Willow Energy 120")
         drafts.save_time(draft)
         answer, _ = wire_proposal(
-            r, "2026-11-15", [], self.ledger, {"amount": "120.00"}
+            r,
+            "2026-11-15",
+            [],
+            self.ledger,
+            {"amount": "120.00"},
+            accounts=self.load()[self.ledger / "data/accounts.json"]["accounts"],
         )
         draft["proposal"] = answer
         result = self.save_add(drafts, draft, answer)

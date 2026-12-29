@@ -45,11 +45,10 @@ class FullCheck:
     def check(self):
         try:
             self.result = {
-                "finished_at": now(),
                 "computer": self.computer(),
                 "ledger": self.ledger(),
+                "finished_at": now(),
             }
-            self.result["finished_at"] = now()
         finally:
             self.running = False
 

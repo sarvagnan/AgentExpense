@@ -23,12 +23,7 @@ def initialize(root, drafts, *, retention=None, statements=None, retain_handle=F
             store.recover_evidence()
             store.validate()
             if retention:
-
-                def receipts(operation):
-                    assert store is not None
-                    return store.receipts(operation)
-
-                retention.settle(receipts)
+                retention.settle(store.receipts)
             finish_drafts(store, drafts)
             if statements:
                 finish_statements(store, statements)
