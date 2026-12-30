@@ -318,10 +318,6 @@ class StatementTests(Fixture):
         entry["original-amount"] = dict(commodity="USD", amount="3.00")
         for kind in ("card", "bank"):
             for change, reason in [
-                (dict(description="दव"), "merchant"),
-                (dict(description="Pharmacy"), "merchant"),
-                (dict(description="Pharmacy", reference="R-1"), "merchant"),
-                (dict(reference="R-2"), "references"),
                 (dict(foreignCurrency="EUR"), "currency"),
                 (dict(foreignAmount="3.01"), "currency"),
             ]:
@@ -347,16 +343,67 @@ class StatementTests(Fixture):
                         entry["id"], [e["entry_id"] for e in result["unmatched"]]
                     )
 
-    def test_merchant_conflict_on_a_serial_cannot_supply_a_refund(self):
+    def test_the_owners_words_and_references_never_block_a_clear_match(self):
+        """0.4.3 asked about nearly every row, because these never equal the bank's."""
+        documents, year, entry, statement, _ = self.matching_statement()
+        debit = statement["rows"][0]
+        purchases = [
+            (
+                "NOODLECART PVT LTD F01 SAMPLETOWN",
+                "Noodle Cart — lunch with Asha",
+                None,
+            ),
+            ("PAY*EXAMPLEFUND SAMPLETOWN", "Monthly donation — credit card", "D-17"),
+            ("EXAMPLE HOSPITALITY LLP", "The Blue Door — dinner", "ORDER-1234"),
+            ("दवा की दुकान", "Medicines", "90000000099"),
+        ]
+        statement["rows"], documents[year][:] = (
+            [],
+            [e for e in documents[year] if e["id"] != entry["id"]],
+        )
+        for number, (printed, words, reference) in enumerate(purchases, 1):
+            amount, day = f"{number}00.00", f"2026-01-{number + 1:02d}"
+            serial = f"9000000000{number}"
+            statement["rows"].append(
+                dict(
+                    debit,
+                    serial=serial,
+                    reference=serial,
+                    date=day,
+                    amount=amount,
+                    description=printed,
+                )
+            )
+            postings = [dict(p) for p in entry["postings"]]
+            for p in postings:
+                p["amount"] = "-" * p["amount"].startswith("-") + amount
+            documents[year].append(
+                dict(
+                    entry,
+                    id=f"{number:016x}",
+                    date=day,
+                    description=words,
+                    references={"reference": reference},
+                    postings=postings,
+                )
+            )
+        for kind in ("card", "bank"):
+            with self.subTest(kind=kind):
+                statement["kind"] = kind
+                items = plan(documents, statement, self.ledger)["items"]
+                self.assertEqual(
+                    [(i["entry_id"], i["needs_user"]) for i in items],
+                    [(f"{n:016x}", False) for n in range(1, 5)],
+                )
+
+    def test_a_serial_match_under_other_words_supplies_the_refund(self):
         documents, _, entry, statement, _ = self.matching_statement()
         debit, credit = statement["rows"]
         entry.update(description="Trains", statement=dict(serial=debit["serial"]))
         credit.update(amount=debit["amount"], description=debit["description"])
         first, second = plan(documents, statement, self.ledger)["items"]
-        self.assertTrue(first["needs_user"])
-        self.assertEqual(first["candidates"][0]["entryId"], entry["id"])
-        self.assertTrue(second["needs_user"])
-        self.assertIsNone(second["postings"])
+        self.assertEqual((first["entry_id"], first["needs_user"]), (entry["id"], False))
+        self.assertEqual((second["rule"], second["needs_user"]), ("reversal", False))
 
     def test_automatic_conversion_is_not_a_saved_owner_choice(self):
         decision = dict(action="conversion", entry_id="a" * 16)

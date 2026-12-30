@@ -78,9 +78,9 @@ legacy month-card filenames remain readable.
    at least three days farther away. Close rows and entries with as many rows as
    entries pair up when exactly one pairing has the smallest total day difference. A tie requires review. A foreign charge whose
    original amount matches one clear entry can convert to the billed amount.
-   Conflicting references, currencies, foreign amounts or merchant names
-   require an explicit choice. Merchant names preserve Unicode letters and
-   combining marks. A recorded statement merchant can also identify an entry.
+   A conflicting original currency or foreign amount requires an explicit choice.
+   Names and references never block a match, because an owner's words and a shop's
+   order number seldom equal what the bank prints.
    Earlier card purchases must agree on one expense account for the chosen
    name. Full names take priority over aliases. Uncertain splits, partial
    refunds and repeated refunds need review. A unique full reversal can undo
