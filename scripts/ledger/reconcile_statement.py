@@ -240,30 +240,18 @@ def merchant_name(value):
 
 
 def match_conflict(row, entry, currency, *, tied=False):
-    """Veto a proposed match without hiding candidates or making rivals look unique."""
-    printed = row.get("reference")
-    recorded = (entry.get("references") or {}).get("reference")
-    if printed and recorded and printed != recorded:
-        return "The printed and recorded references differ. Check the transaction."
+    """Veto a proposed match without hiding candidates or making rivals look unique.
+
+    Names and references never veto: a bank prints "NOODLECART PVT LTD F01" and its own
+    number, while the owner writes "Noodle Cart — lunch" and the shop's order number.
+    """
     if foreign_mismatch(entry, row, currency):
         return "The original currency or foreign amount differs. Check the transaction."
     if tied:
         return (
             "Several assignments fit the dates equally well. Choose the correct entry."
         )
-    name = merchant_name(row["description"])
-    recorded_name = merchant_name(entry["description"])
-    # A statement may append a payment label. Require the entire merchant
-    # name so that a shared word or a branch number cannot settle the match.
-    if recorded_name and name in (recorded_name, recorded_name + " payment"):
-        return None
-    prefix = "statement merchant: "
-    if name and any(
-        note.startswith(prefix) and name == merchant_name(note[len(prefix) :])
-        for note in entry.get("notes") or ()
-    ):
-        return None
-    return "The merchant names do not match. Check the transaction."
+    return None
 
 
 def review_conflicts(items, actual, account, currency, used, fixed):

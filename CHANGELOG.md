@@ -12,6 +12,16 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-30
+
+### Fixed
+
+- Statements settle a row again when the amount and the dates point to one entry, whatever its description and reference say. Since 0.4.3 the bank's name had to equal your description, so nearly every row asked. A foreign amount that differs, or two entries that fit equally well, still asks.
+
+### Upgrade notes
+
+No application or ledger changes are required. A statement that waits in **Queue** is matched again when you open it, and keeps the choices you saved.
+
 ## [0.4.7] - 2026-12-30
 
 ### Fixed

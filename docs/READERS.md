@@ -238,11 +238,9 @@ currency and signed amount can match within two days when every other candidate
 and every other row that could use it is at least three days farther away.
 Close groups pair only where the assignment is unique across all minimum-distance
 pairings. An original-currency match can convert to the billed amount under
-the same rules. Conflicting references or original amounts and currencies
-block automatic matching. The normalized merchant must match the full
-description (optionally followed by “payment”) or an explicit statement
-merchant note. Candidates remain available for the
-owner to decide. See [card matching](../scripts/statements/README.md) for
+the same rules. Conflicting original amounts and currencies block automatic
+matching; different names and references don't, because they seldom equal what the
+bank prints. Candidates remain available for the owner to decide. See [card matching](../scripts/statements/README.md) for
 refunds and historical allocations.
 Uncertain matches can be applied pending with `imported-after-start` when
 applicable or the existing duplicate reasons.

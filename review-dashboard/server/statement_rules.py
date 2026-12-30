@@ -22,7 +22,7 @@ from reconcile_statement import (
 )
 from store import entries, posting
 
-MATCH_RULE_VERSION = 5
+MATCH_RULE_VERSION = 6
 
 
 def _purchase_expenses(entry, account, currency, *, expected=None):
