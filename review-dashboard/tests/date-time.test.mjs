@@ -10,12 +10,15 @@ test("local dates, browser context and rendered save times follow each viewer zo
     import {renderToStaticMarkup} from 'react-dom/server';
     import {createTestServer} from './tests/test-isolation.mjs';
     import {buildSentence} from './app/live/builder.ts';
-    import {localDate, clientTime, formatTimestamp, formatCalendarDate, setDateLocale} from './scripts/date-time.mjs';
+    import {localDate, homeDate, clientTime, formatTimestamp, formatCalendarDate, setDateLocale} from './scripts/date-time.mjs';
     const east = process.env.TZ === 'Asia/Kolkata';
     const now = new Date('2026-10-29T19:00:00Z');
     const today = east ? '2026-10-30' : '2026-10-29';
     assert.equal(localDate(now), today);
     assert.equal(localDate(new Date('2026-10-30T02:00:00Z')), east ? '2026-10-30' : '2026-10-29');
+    assert.equal(homeDate('Asia/Kolkata', now), '2026-10-30', "the home day, wherever the browser is");
+    assert.equal(homeDate('America/Chicago', now), '2026-10-29');
+    for (const zone of [undefined, '', 'No/Such_Zone']) assert.equal(homeDate(zone, now), today);
     const context = clientTime(now);
     assert.equal(context.client_time, east ? '2026-10-30T00:30:00+05:30' : '2026-10-29T14:00:00-05:00');
     assert.equal(context.client_zone, Intl.DateTimeFormat().resolvedOptions().timeZone);

@@ -436,6 +436,7 @@ export async function runSuite({
             localStorage.removeItem("ledger-add-v1");
             for (const key of Object.keys(sessionStorage))
               if (
+                key === "ledger-add-v1" ||
                 key.startsWith("ledger-add-visit-") ||
                 key.startsWith("ledger-form-") ||
                 key.startsWith("ledger-direct-writes-")

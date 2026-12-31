@@ -55,10 +55,10 @@ that fails and keep its output.
 ### Fixed
 
 - A long bank description under **Suggested rules** no longer makes the page scroll sideways on a phone.
-- Words typed in **Add** in two tabs are no longer lost. If another tab changed or sent the item, the words here become a separate item.
+- Words typed in **Add** in two tabs are no longer lost. Each tab keeps its own words, also after a reload. If another tab changed or sent the item, the words here become a separate item.
 - **Continue** no longer says an item has "already been sent" when only the server's reply was lost.
 - After midnight, **Add** uses the new day as today. A date you chose stays.
-- "At Cafe 24 90" is read as 90, income is called Income in **Understood as**, and a shop named after a person is no longer read as that person.
+- "At Cafe 24 90" and "3 pound cakes 90" are read as 90, income is called Income in **Understood as**, and a shop named after a person is no longer read as that person.
 - **Stop** answers at once when the item is queued again.
 - **Queue** has no empty line under its title on a phone.
 - Payment suggestions are tried again when the first request fails.

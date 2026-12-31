@@ -96,8 +96,8 @@ function composerFixture(overrides = {}) {
       buildDraftPieces: (text) => ({ fields: { what: { value: text } } }),
     },
     "./persistence": {
-      readStored: () => saved,
-      writeStored: (_key, next) => {
+      readTabStored: () => saved,
+      writeTabStored: (_key, next) => {
         saved = next;
         return true;
       },
@@ -1071,7 +1071,9 @@ function sharedServer() {
       throw new ApiError(409, "Changed in another tab.", { detail: { kind: "other_page" } });
   };
   const change = (d, page, values) => {
-    Object.assign(d, values, { edited_by: page.tab, updated_at: String(++clock).padStart(9, "0") });
+    // A change of the guesses alone leaves whose words they are.
+    if (values.text !== d.text) d.edited_by = page.tab;
+    Object.assign(d, values, { updated_at: String(++clock).padStart(9, "0") });
     return copy(d);
   };
   const sent = ["queued", "working", "added"];
@@ -1099,16 +1101,18 @@ function sharedServer() {
       const files = [...items.get(key).files, { ...file, id: token }];
       return change(items.get(key), page, { files });
     },
-    request: async (path) => {
+    request: async (path, options) => {
       const d = items.get(path.split("/")[1]);
+      own(d, JSON.parse(options.body).page);
       d.state = "queued";
       return { blocked: false, statements: [], drafts: [copy(d)] };
     },
   };
+  let latest = null; // The copy every tab of the browser can read.
   const persistence = (stored) => ({
-    readStored: () => stored.value,
-    writeStored: (_key, next) => {
-      stored.value = structuredClone(next);
+    readTabStored: () => (stored.value ??= latest ?? {}),
+    writeTabStored: (_key, next) => {
+      stored.value = latest = structuredClone(next);
       return true;
     },
     findRecoveryDraft: (_local, list) => list.findLast((d) => d.state === "editing"),
@@ -1318,6 +1322,111 @@ test("A reload keeps unsent words when another page sent or changed their item",
     } finally {
       reloaded.h.close();
     }
+  }
+});
+
+async function openAdd(server, stored) {
+  const page = server.page(stored);
+  await page.h.settle();
+  await page.h.current.restore();
+  await page.h.settle();
+  return page;
+}
+
+test("A second tab never takes the first tab's later words for its own", async () => {
+  const server = sharedServer(),
+    a = await openAdd(server);
+  a.type("Ginger tea 20");
+  await a.h.advance(350);
+  const b = await openAdd(server);
+  try {
+    assert.equal(b.h.current.form.text, "Ginger tea 20");
+    a.type("Notebooks 900");
+    await a.h.advance(350);
+    b.type("Ginger tea 25");
+    await b.h.advance(350);
+    await b.h.advance(350);
+    assert.match(b.h.current.notice, /now a separate item/);
+    assert.deepEqual(server.words(), [
+      ["Notebooks 900", "editing", 0],
+      ["Ginger tea 25", "editing", 0],
+    ]);
+  } finally {
+    a.h.close();
+    b.h.close();
+  }
+});
+
+test("After a reload, declining a rule leaves an item that can still be sent", async () => {
+  for (const usual of [undefined, { rule_id: "f".repeat(16), date: "2026-11-02" }]) {
+    const server = sharedServer(),
+      stored = { value: null },
+      first = await openAdd(server, stored);
+    first.type("Rent 900");
+    await first.h.advance(350);
+    first.h.close();
+    const page = await openAdd(server, stored);
+    try {
+      page.h.current.update((form) => ({ ...form, declined_rules: ["a".repeat(16)] }));
+      page.h.render();
+      await page.h.advance(350);
+      assert.equal(await page.h.current.save(usual), true, page.h.current.error);
+      assert.deepEqual(server.words(), [["Rent 900", "queued", 0]]);
+    } finally {
+      page.h.close();
+    }
+  }
+});
+
+test("A reload shows this tab's unsaved words, not those of another tab", async () => {
+  const server = sharedServer(),
+    stored = { value: null },
+    a = await openAdd(server, stored),
+    b = await openAdd(server);
+  a.api.create = async () => {
+    throw new Error("The server cannot be reached.");
+  };
+  a.type("Rent 900");
+  await a.h.advance(350);
+  b.type("Tea 20");
+  await b.h.advance(350);
+  a.h.close();
+  const reloaded = await openAdd(server, stored);
+  try {
+    assert.equal(reloaded.h.current.form.text, "Rent 900");
+    await reloaded.h.advance(350);
+    assert.deepEqual(server.words(), [
+      ["Tea 20", "editing", 0],
+      ["Rent 900", "editing", 0],
+    ]);
+  } finally {
+    reloaded.h.close();
+    b.h.close();
+  }
+});
+
+test("A reload that cuts off a save's reply carries on with the same item", async () => {
+  const server = sharedServer(),
+    stored = { value: null },
+    a = await openAdd(server, stored);
+  a.type("Tea 2");
+  await a.h.advance(350);
+  a.api.edit = async (...args) => {
+    await server.api.edit(...args);
+    return new Promise(() => {});
+  };
+  a.type("Tea 20");
+  await a.h.advance(350);
+  a.type("Tea 205");
+  a.h.close();
+  assert.deepEqual(server.words(), [["Tea 20", "editing", 0]]);
+  const reloaded = await openAdd(server, stored);
+  try {
+    await reloaded.h.advance(350);
+    assert.equal(reloaded.h.current.form.text, "Tea 205");
+    assert.deepEqual(server.words(), [["Tea 205", "editing", 0]]);
+  } finally {
+    reloaded.h.close();
   }
 });
 

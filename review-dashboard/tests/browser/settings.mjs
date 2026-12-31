@@ -19,6 +19,9 @@ async function homeTimeZone({ page, base, expect, snap }) {
   for (const next of ["Asia/Tokyo", ""]) {
     await openPanel(page);
     await expect(zone).toHaveValue(before);
+    // Opening a section moves the focus to its first field, a moment later on a phone.
+    if (page.viewportSize().width <= 760)
+      await expect(page.locator("#settings-name")).toBeFocused();
     await zone.focus();
     await page.keyboard.type(next || "Same");
     await expect(zone).toHaveValue(next);

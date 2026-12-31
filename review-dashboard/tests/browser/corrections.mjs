@@ -61,7 +61,10 @@ export async function runCorrections({
   await page.reload();
   await expect(words).toHaveValue("Birch rent yesterday please");
   await expect(guess).toHaveCount(0);
-  await page.evaluate(() => localStorage.removeItem("ledger-add-v1"));
+  await page.evaluate(() => {
+    localStorage.removeItem("ledger-add-v1");
+    sessionStorage.removeItem("ledger-add-v1");
+  });
   await page.reload();
   await expect(words).toHaveValue("Birch rent yesterday please");
   await expect(guess).toHaveCount(0);

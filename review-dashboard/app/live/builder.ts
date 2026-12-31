@@ -318,14 +318,21 @@ const CURRENCY_NAMES: Record<string, string[]> = {
   peso: ["MXN", "PHP"],
   buck: [],
 };
+const LINKING = /^(?:for|on|at|to|from|with|via|by|in|and|of|paid)$/i;
 const CURRENCY_WORDS = new RegExp(`^(${Object.keys(CURRENCY_NAMES).join("|")})s?$`, "i");
+/** The thing after a currency word: "3 pound cakes", but not "12 dollars for lunch". */
+const countedNoun = (after: string) => {
+  const noun = after.match(/^\s*\p{L}+\s+(\p{L}+)/u)?.[1];
+  return !!noun && !LINKING.test(noun);
+};
 /** "12 dollars": the ledger's own dollars, if it has some. "2 pounds of flour 90" is a weight. */
 function namedCurrency(before: string, after: string, own: (string | undefined)[]) {
   const word = after
     .match(/^\s*(\p{L}+)/u)?.[1]
     .match(CURRENCY_WORDS)?.[1]
     .toLowerCase();
-  if (!word || (word === "pound" && /\d/.test(before + after))) return "";
+  // "5 pounds potatoes" is a weight too.
+  if (!word || (word === "pound" && (/\d/.test(before + after) || countedNoun(after)))) return "";
   const codes = CURRENCY_NAMES[word];
   return own.find((code) => code && codes.includes(code)) || codes[0] || "";
 }
@@ -354,9 +361,17 @@ function countsThings(text: string, at: number, number: string) {
       Number(found[0].replace(/\D/g, "")),
     ),
   );
-  if (/\bfor\s*$/i.test(before) && later >= Number(number) * (Number(number) > 12 ? 10 : 2))
+  // "coffee at 9 120": the hour.
+  if (/\b(?:for|at)\s*$/i.test(before) && later >= Number(number) * (Number(number) > 12 ? 10 : 2))
     return true;
-  if (!after || CURRENCY_WORDS.test(after[1])) return false;
+  if (!after) return false;
+  // "3 pound cakes 250" and "2 pounds potatoes 90": the larger number was paid.
+  if (CURRENCY_WORDS.test(after[1]))
+    return (
+      later > Number(number) &&
+      (/^pounds?$/i.test(after[1]) ||
+        (!/s$/i.test(after[1]) && !!after[2] && !LINKING.test(after[2])))
+    );
   const alone = !/\d/.test(text.slice(0, at) + text.slice(at + number.length));
   if (/\bat\s+$/i.test(before) && !/^(?:for|on|with|via|from|per)$/i.test(after[1])) return true;
   return after
@@ -364,7 +379,7 @@ function countsThings(text: string, at: number, number: string) {
     .some(
       (word, index, both) =>
         word &&
-        (index === 0 || !/^(?:for|on|at|to|from|with|via|by|in|and|of)$/i.test(both[0])) &&
+        (index === 0 || !LINKING.test(both[0])) &&
         (/^(?:years?|months?|weeks?|days?|kg|pack|pair|dozen)$/i.test(word) ||
           (!(alone && Number(number) > 12) &&
             /[^s]s$/i.test(word) &&

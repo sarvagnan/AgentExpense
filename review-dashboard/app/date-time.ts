@@ -4,6 +4,7 @@ export {
   clientTime,
   deviceZone,
   localDate,
+  homeDate,
   formatTimestamp,
   formatCalendarDate,
   setDateLocale,

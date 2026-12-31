@@ -5,6 +5,8 @@ import {
   validatePiece,
   writeStored,
   readStored,
+  readTabStored,
+  writeTabStored,
   answerKey,
   findRecoveryDraft,
   restorePieceEdits,
@@ -24,6 +26,36 @@ test("edited numeric pieces, currency and dates validate without blocking blank 
   for (const good of ["2024-02-29", "2026-10-30", ""])
     assert.equal(validatePiece("date", good), "");
   assert.equal(validatePiece("outlet", "Fable Fuels"), "");
+});
+test("each tab reads its own copy first, and a new window the latest one", () => {
+  const box = () => {
+    const values = new Map();
+    return {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: (key) => values.delete(key),
+    };
+  };
+  const { localStorage, sessionStorage } = globalThis;
+  try {
+    const [first, second, opened, fresh] = [box(), box(), box(), box()];
+    globalThis.localStorage = box();
+    globalThis.sessionStorage = opened;
+    assert.equal(readTabStored("words"), null);
+    globalThis.sessionStorage = first;
+    writeTabStored("words", "Rent 900");
+    globalThis.sessionStorage = second;
+    writeTabStored("words", "Tea 20");
+    assert.equal(readTabStored("words"), "Tea 20");
+    globalThis.sessionStorage = first;
+    assert.equal(readTabStored("words"), "Rent 900");
+    globalThis.sessionStorage = opened;
+    assert.deepEqual(readTabStored("words"), {}, "an open tab's own copy, though empty");
+    globalThis.sessionStorage = fresh;
+    assert.equal(readTabStored("words"), "Tea 20");
+  } finally {
+    Object.assign(globalThis, { localStorage, sessionStorage });
+  }
 });
 test("storage denial is explicit and answer keys isolate each draft and question", () => {
   const original = globalThis.localStorage;

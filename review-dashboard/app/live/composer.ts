@@ -22,7 +22,7 @@ import {
   type Draft,
 } from "./api";
 import { buildDraftPieces, buildSentence, type PatternData } from "./builder";
-import { readStored, writeStored, findRecoveryDraft, restorePieceEdits } from "./persistence";
+import { readTabStored, writeTabStored, findRecoveryDraft, restorePieceEdits } from "./persistence";
 import { draftsChanged } from "./use-drafts";
 const KEY = "ledger-add-v1";
 type UsualRequest = {
@@ -47,8 +47,8 @@ type Recovery = {
   declined_rules?: string[];
   fileChoices?: Record<string, FileChoice>;
   uploads?: { key: string; name: string; error: string; cancelled?: boolean }[];
-  /** The page that kept these words, and whether the server had them. */
-  page?: AddPage & { saved: boolean };
+  /** The page that kept these words, whether the server had them, and what it sent last. */
+  page?: AddPage & { saved: boolean; sent?: string };
 };
 export type Pending = {
   key: string;
@@ -62,7 +62,7 @@ export type Pending = {
 };
 const blank = (): Recovery => ({ id: null, text: "", edits: {}, declined_rules: [] });
 function recover(): Recovery {
-  const x = readStored<Recovery>(KEY);
+  const x = readTabStored<Recovery>(KEY);
   return x &&
     typeof x.text === "string" &&
     (!x.id || /^[a-f0-9]{32}$/.test(x.id)) &&
@@ -144,10 +144,24 @@ export function useComposer(active: boolean) {
     restoration = useRef<Promise<void> | null>(null);
   // Two open pages can hold one unfinished item. The server refuses a page that has not
   // seen the other's newer words, and `settle` decides what happens to the words here.
-  const earlierTab = useRef(form.page?.tab),
-    seen = useRef(form.page?.seen);
+  const earlier = useRef(form.page),
+    seen = useRef(form.page?.seen),
+    sentText = useRef(form.page?.sent);
   const page = (): AddPage => ({ tab, seen: seen.current });
-  const mine = (d: Draft) => !d.edited_by || [tab, earlierTab.current].includes(d.edited_by);
+  // A save whose reply a reload cut off is still this page's: the words are the ones it sent.
+  const mine = (d: Draft) =>
+    !d.edited_by ||
+    d.edited_by === tab ||
+    (d.edited_by === earlier.current?.tab && d.text === earlier.current.sent);
+  /** The server took a change of this page. */
+  function took(d: Draft) {
+    if (d.updated_at && d.updated_at > (seen.current || "")) seen.current = d.updated_at;
+    return d;
+  }
+  function sending(text: string) {
+    sentText.current = text;
+    persist();
+  }
   current.current = form;
   draftRef.current = draft;
   syncedRef.current = synced;
@@ -192,7 +206,7 @@ export function useComposer(active: boolean) {
       clearTimeout(localTimer.current);
       localTimer.current = null;
     }
-    const ok = writeStored(KEY, {
+    const ok = writeTabStored(KEY, {
       ...next,
       uploads: items.map((p) => ({
         key: p.key,
@@ -200,7 +214,7 @@ export function useComposer(active: boolean) {
         error: p.error,
         cancelled: p.cancelled,
       })),
-      page: { ...page(), saved: fingerprint(next) === syncedRef.current },
+      page: { ...page(), saved: fingerprint(next) === syncedRef.current, sent: sentText.current },
     });
     setLocalOK(ok);
     return ok;
@@ -326,9 +340,11 @@ export function useComposer(active: boolean) {
     const value = current.current;
     if (!creation.current) {
       const createdPieces = pieces(value, hasFiles);
+      sending(value.text);
       creation.current = api
         .create(value.text, createdPieces, value.updatedAt || 0, value.declined_rules, page())
         .then((d) => {
+          took(d);
           update({ ...current.current, id: d.id });
           setDraftNow(d);
           lastPatched.current = {
@@ -364,6 +380,7 @@ export function useComposer(active: boolean) {
       choicesKey !== prevChoices && (Object.keys(choices).length > 0 || prevChoices !== "{}")
         ? choices
         : undefined;
+    sending(copy.text);
     const saved = await api.edit(
       d.id,
       copy.text,
@@ -373,6 +390,7 @@ export function useComposer(active: boolean) {
       sendChoices,
       page(),
     );
+    took(saved);
     lastPatched.current = {
       id: d.id,
       pieces: piecesKey,
@@ -666,6 +684,7 @@ export function useComposer(active: boolean) {
         undefined,
         page(),
       );
+      took(uploaded);
       if (item.controller?.signal.aborted) {
         const ticket = ++fileRequest.current;
         removalEpoch.current++;
@@ -762,6 +781,7 @@ export function useComposer(active: boolean) {
         if (movedOn(e)) settle(await api.get(id), current.current);
         throw e;
       });
+      took(updated);
       if (current.current.id === id && current.current.fileChoices?.[file.id]) {
         const fileChoices = { ...current.current.fileChoices };
         delete fileChoices[file.id];
@@ -957,7 +977,10 @@ export function useComposer(active: boolean) {
             body: { ...usual, ...clientTime(), file_kinds: fileKinds, page: page() },
             submitted,
           };
-        await saveUsual(usualRetry.current!, d);
+        const attempt = usualRetry.current!;
+        // The day and the answers stay as first sent; what this page has seen may be newer.
+        attempt.body = { ...attempt.body, page: page() };
+        await saveUsual(attempt, d);
       } else if (d.files.length) {
         type Continued = { blocked: boolean; statements: StatementSession[]; drafts: Draft[] };
         const path = `drafts/${d.id}/continue`,

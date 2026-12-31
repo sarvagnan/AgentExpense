@@ -14,6 +14,32 @@ export function writeStored(key: string, value: unknown): boolean {
     return false;
   }
 }
+/** A tab's own copy, so that two open tabs never read each other's after a reload. A new
+ * window starts from the latest copy of any tab, and has its own from then on. */
+export function readTabStored<T>(key: string): T | null {
+  try {
+    const own = sessionStorage.getItem(key);
+    if (own) return JSON.parse(own) as T;
+    const latest = readStored<T>(key);
+    sessionStorage.setItem(key, JSON.stringify(latest ?? {}));
+    return latest;
+  } catch {
+    return readStored<T>(key);
+  }
+}
+/** Kept when either copy was written. An older copy never stays in front of a newer one. */
+export function writeTabStored(key: string, value: unknown): boolean {
+  const shared = writeStored(key, value);
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    try {
+      sessionStorage.removeItem(key);
+    } catch {}
+    return shared;
+  }
+}
 export const answerKey = (id: string, index: number, question: string) =>
   `ledger-answer-v1:${id}:${index}:${question}`;
 export function validatePiece(key: string, value: string): string {

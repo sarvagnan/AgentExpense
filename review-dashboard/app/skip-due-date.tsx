@@ -11,8 +11,8 @@ import {
   type Ref,
 } from "react";
 import { nextOccurrence, ruleAmounts, ruleStatus } from "../scripts/recurring-ui.mjs";
-import { dashboard, subscribeData, type DashboardData } from "./data";
-import { formatCalendarDate, localDate } from "./date-time";
+import { dashboard, homeToday, subscribeData, type DashboardData } from "./data";
+import { formatCalendarDate } from "./date-time";
 import { rulesApi, useRuleOperation, type Rule } from "./live/rules-api";
 import { dayShort, ErrorText } from "./ui";
 import "./styles/skip-due-date.css";
@@ -33,7 +33,7 @@ export const canSkip = (rule: Rule) =>
   (rule.lifecycle || "active") === "active" &&
   !rule.bill &&
   rule.rule_status !== "stale" &&
-  ruleStatus(rule, localDate()) !== "stale";
+  ruleStatus(rule, homeToday()) !== "stale";
 
 export function SkipOffer({
   rule,
@@ -63,7 +63,7 @@ export function SkipOffer({
         Skip this due date
       </button>
       <span id={words}>
-        {rule.date <= localDate() ? "Not paid" : "Not paying"} on {due}? Skip it and wait for {next}
+        {rule.date <= homeToday() ? "Not paid" : "Not paying"} on {due}? Skip it and wait for {next}
         .
       </span>
     </span>
@@ -197,7 +197,7 @@ export function MatchSkip({
 }) {
   const skips = useContext(Context);
   const rule = skips?.rules.get(target);
-  if (!skips || !rule || rule.date !== due || due > localDate() || !canSkip(rule)) return null;
+  if (!skips || !rule || rule.date !== due || due > homeToday() || !canSkip(rule)) return null;
   return (
     <>
       <SkipOffer
@@ -228,7 +228,7 @@ export function ForecastSkip({
   if (
     !skips ||
     !rule ||
-    item.date > localDate() ||
+    item.date > homeToday() ||
     forecast.items.find((other) => other.ruleId === item.ruleId) !== item
   )
     return null;

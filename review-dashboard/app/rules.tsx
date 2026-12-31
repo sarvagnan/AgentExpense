@@ -6,8 +6,7 @@ import { useActionGuard, useInteractionSnapshot } from "./live/interaction";
 import { ActionFeedback } from "./live/pending-actions";
 import { useEffect, useState } from "react";
 import "./styles/live.css";
-import { dashboard } from "./data";
-import { localDate } from "./date-time";
+import { dashboard, homeToday } from "./data";
 import { entryHref, ruleHref, useLastPaymentLinks } from "./entry-links";
 import { ErrorText, dayLabel, Icon, money, PageHeader, useColumnWidths, useQueryState } from "./ui";
 import {
@@ -389,9 +388,9 @@ export function RuleRow({
     status =
       life === "active" && !rule.bill && rule.rule_status === "stale"
         ? "stale"
-        : ruleStatus(rule, localDate()),
+        : ruleStatus(rule, homeToday()),
     skippable = canSkip(rule),
-    due = rule.date <= localDate();
+    due = rule.date <= homeToday();
   const skip = (
     <SkipOffer
       rule={rule}

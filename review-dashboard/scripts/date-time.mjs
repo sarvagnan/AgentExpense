@@ -57,6 +57,18 @@ const pad = (value) => String(value).padStart(2, "0");
 export const localDate = (now = new Date()) =>
   `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 
+/** The day where the ledger is at home. Without a home zone, or with one this browser does not
+ * know, it is the device's.
+ * @param {string | null} [zone] */
+export function homeDate(zone, now = new Date()) {
+  if (!zone) return localDate(now);
+  try {
+    return new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format(now);
+  } catch {
+    return localDate(now);
+  }
+}
+
 export const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export function clientTime(now = new Date()) {

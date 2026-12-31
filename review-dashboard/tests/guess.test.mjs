@@ -186,6 +186,19 @@ test("people at a table are not the price, and a shop named after a person is a 
   );
 });
 
+test("a currency word before a thing, or a weight, is not the price", () => {
+  for (const [text, amount] of [
+    ["3 pound cakes 250", "250"],
+    ["2 buck converters 350", "350"],
+    ["2 pounds potatoes 90", "90"],
+    ["coffee at 9 120", "120"],
+    ["dinner for 4 at 8 2500", "2500"],
+    ["12 dollars for lunch", "12"],
+  ])
+    assert.equal(guess(text).amount, amount, text);
+  assert.equal(buildSentence("5 pounds potatoes", data).fields.currency.value, "INR");
+});
+
 test("an account named after a person is that person, not what the money was for", () => {
   const flat = "Robin:Accounts Payable:Coffee";
   const from = {
