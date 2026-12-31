@@ -177,7 +177,7 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
     ).toHaveCount(1);
   }
   await page.locator(".settings-return").click();
-  await monthKeys(page, expect, go);
+  if (persona !== "empty") await monthKeys(page, expect, go); // It has no earlier month.
   await modelSelection(page, expect, snap);
   record("Owner settings and reversible preview");
 }
