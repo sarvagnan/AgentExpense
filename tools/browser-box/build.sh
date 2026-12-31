@@ -65,7 +65,12 @@ uv sync --locked --python "$BOX_PYTHON" --directory review-dashboard/server
 UV_TOOL_BIN_DIR=/usr/local/bin uv tool install --python "$BOX_PYTHON" "maturin==${BOX_MATURIN}"
 # Locked application packages use the npm registry; uv uses the registries in uv.lock.
 # These are image-build inputs only. No package registry is contacted by a run.
-npm --prefix review-dashboard ci --ignore-scripts --no-audit --no-fund
+# npm skips an optional package whose download fails and says nothing; the bundler is one.
+for attempt in 1 2 3; do
+  npm --prefix review-dashboard ci --ignore-scripts --no-audit --no-fund
+  if (cd review-dashboard && node --input-type=module -e 'await import("rolldown")'); then break; fi
+  test "$attempt" -lt 3
+done
 mkdir -p /root/.cache/expense-playwright
 npm --prefix /root/.cache/expense-playwright install --save-exact --no-audit --no-fund "playwright@${BOX_PLAYWRIGHT}"
 /root/.cache/expense-playwright/node_modules/.bin/playwright install --with-deps chromium-headless-shell firefox webkit
