@@ -454,10 +454,13 @@ export async function runLedgerCheck({
       "Owner reason immediately before Discard",
     );
     await form.getByRole("button", { name: "Cancel", exact: true }).click();
+    // Leaving before the discard is saved would cancel it and keep the edits.
+    const discarded = page.waitForResponse((r) => r.url().endsWith("/cancel-edit"));
     await page
       .getByRole("alertdialog")
       .getByRole("button", { name: "Discard changes", exact: true })
       .click();
+    await discarded;
     await go("queue/?draft=" + proposalId);
     await page.getByRole("button", { name: "Continue editing", exact: true }).click();
     await expect(form.getByLabel("Notes", { exact: true })).toHaveValue(
