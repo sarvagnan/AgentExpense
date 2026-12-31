@@ -47,7 +47,7 @@ type Recovery = {
   declined_rules?: string[];
   fileChoices?: Record<string, FileChoice>;
   uploads?: { key: string; name: string; error: string; cancelled?: boolean }[];
-  /** The page that kept these words, whether the server had them, and what it sent last. */
+  /** The page that kept these words, whether the server had them, and the words and choices it sent last. */
   page?: AddPage & { saved: boolean; sent?: string };
 };
 export type Pending = {
@@ -88,6 +88,9 @@ const EMPTY: PatternData = { people: [] };
 const tab = crypto.randomUUID().replaceAll("-", "");
 const editsKey = (edits: Record<string, string> = {}) =>
   JSON.stringify(Object.entries(edits).sort());
+/** An item's words with the choices made for them. */
+const wordsKey = (text: string, pieces: Parameters<typeof restorePieceEdits>[0]) =>
+  JSON.stringify([text, editsKey(restorePieceEdits(pieces))]);
 const SENT = "The earlier words were already sent.",
   CHANGED = "This item was changed in another tab.",
   APART = "The words here are now a separate item.";
@@ -146,20 +149,21 @@ export function useComposer(active: boolean) {
   // seen the other's newer words, and `settle` decides what happens to the words here.
   const earlier = useRef(form.page),
     seen = useRef(form.page?.seen),
-    sentText = useRef(form.page?.sent);
+    sentWords = useRef(form.page?.sent);
   const page = (): AddPage => ({ tab, seen: seen.current });
-  // A save whose reply a reload cut off is still this page's: the words are the ones it sent.
+  // A save whose reply a reload cut off is still this page's: the words and
+  // choices are the ones it sent.
   const mine = (d: Draft) =>
     !d.edited_by ||
     d.edited_by === tab ||
-    (d.edited_by === earlier.current?.tab && d.text === earlier.current.sent);
+    (d.edited_by === earlier.current?.tab && wordsKey(d.text, d.pieces) === earlier.current.sent);
   /** The server took a change of this page. */
   function took(d: Draft) {
     if (d.updated_at && d.updated_at > (seen.current || "")) seen.current = d.updated_at;
     return d;
   }
-  function sending(text: string) {
-    sentText.current = text;
+  function sending(...words: Parameters<typeof wordsKey>) {
+    sentWords.current = wordsKey(...words);
     persist();
   }
   current.current = form;
@@ -214,7 +218,7 @@ export function useComposer(active: boolean) {
         error: p.error,
         cancelled: p.cancelled,
       })),
-      page: { ...page(), saved: fingerprint(next) === syncedRef.current, sent: sentText.current },
+      page: { ...page(), saved: fingerprint(next) === syncedRef.current, sent: sentWords.current },
     });
     setLocalOK(ok);
     return ok;
@@ -257,9 +261,7 @@ export function useComposer(active: boolean) {
     else if (localTimer.current === null) localTimer.current = setTimeout(() => persist(), 0);
   }
   const sameWords = (d: Draft, value: Recovery) =>
-    d.text === value.text &&
-    editsKey(restorePieceEdits(d.pieces)) ===
-      editsKey(restorePieceEdits(pieces(value, !!d.files.length)));
+    wordsKey(d.text, d.pieces) === wordsKey(value.text, pieces(value, !!d.files.length));
   /** The words here become an item of their own. Files already in the other item stay there. */
   function separate(why: string) {
     const files = !!draftRef.current?.files.length;
@@ -340,7 +342,7 @@ export function useComposer(active: boolean) {
     const value = current.current;
     if (!creation.current) {
       const createdPieces = pieces(value, hasFiles);
-      sending(value.text);
+      sending(value.text, createdPieces);
       creation.current = api
         .create(value.text, createdPieces, value.updatedAt || 0, value.declined_rules, page())
         .then((d) => {
@@ -380,7 +382,7 @@ export function useComposer(active: boolean) {
       choicesKey !== prevChoices && (Object.keys(choices).length > 0 || prevChoices !== "{}")
         ? choices
         : undefined;
-    sending(copy.text);
+    sending(copy.text, nextPieces);
     const saved = await api.edit(
       d.id,
       copy.text,

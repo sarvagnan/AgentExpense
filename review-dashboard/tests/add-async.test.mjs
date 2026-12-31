@@ -93,7 +93,10 @@ function composerFixture(overrides = {}) {
       buildSentence: (text) => ({
         fields: { what: { value: text }, ...overrides.fields?.(text) },
       }),
-      buildDraftPieces: (text) => ({ fields: { what: { value: text } } }),
+      buildDraftPieces: (text, _patterns, _meta, edits) => ({
+        fields: { what: { value: text } },
+        edits,
+      }),
     },
     "./persistence": {
       readTabStored: () => saved,
@@ -1080,14 +1083,14 @@ function sharedServer() {
   const api = {
     list: async () => [...items.values()].map(copy),
     get: async (key) => copy(items.get(key)),
-    create: async (text, _pieces, client_updated_at, _declined, page) => {
+    create: async (text, pieces, client_updated_at, _declined, page) => {
       const d = { id: String(items.size + 1).repeat(32), state: "editing", files: [] };
       items.set(d.id, d);
-      return change(d, page, { text, client_updated_at });
+      return change(d, page, { text, pieces, client_updated_at });
     },
-    edit: async (key, text, _pieces, client_updated_at, _declined, _choices, page) => {
+    edit: async (key, text, pieces, client_updated_at, _declined, _choices, page) => {
       own(items.get(key), page, "editing");
-      return change(items.get(key), page, { text, client_updated_at });
+      return change(items.get(key), page, { text, pieces, client_updated_at });
     },
     save: async (key, page) => {
       own(items.get(key), page, "editing", ...sent);
@@ -1116,7 +1119,7 @@ function sharedServer() {
       return true;
     },
     findRecoveryDraft: (_local, list) => list.findLast((d) => d.state === "editing"),
-    restorePieceEdits: () => ({}),
+    restorePieceEdits: (pieces) => pieces?.edits || {},
   });
   return {
     items,
@@ -1351,6 +1354,33 @@ test("A second tab never takes the first tab's later words for its own", async (
       ["Notebooks 900", "editing", 0],
       ["Ginger tea 25", "editing", 0],
     ]);
+  } finally {
+    a.h.close();
+    b.h.close();
+  }
+});
+
+test("Choices made in the first tab are not replaced by a second tab's words", async () => {
+  const server = sharedServer(),
+    a = await openAdd(server);
+  a.type("Tea 20");
+  await a.h.advance(350);
+  const b = await openAdd(server);
+  try {
+    a.h.current.update((form) => ({ ...form, edits: { amount: "25" } }));
+    a.h.render();
+    await a.h.advance(350);
+    b.type("Tea 20 with cake");
+    await b.h.advance(350);
+    await b.h.advance(350);
+    assert.match(b.h.current.notice, /now a separate item/);
+    assert.deepEqual(
+      [...server.items.values()].map((d) => [d.text, d.pieces.edits]),
+      [
+        ["Tea 20", { amount: "25" }],
+        ["Tea 20 with cake", {}],
+      ],
+    );
   } finally {
     a.h.close();
     b.h.close();

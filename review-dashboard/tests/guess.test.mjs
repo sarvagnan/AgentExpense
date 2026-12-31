@@ -194,6 +194,13 @@ test("a currency word before a thing, or a weight, is not the price", () => {
     ["coffee at 9 120", "120"],
     ["dinner for 4 at 8 2500", "2500"],
     ["12 dollars for lunch", "12"],
+    ["2 pounds of flour 90", "90"],
+    ["6 pounds 50", "6"],
+    ["50 rupee auto to sector 62", "50"],
+    ["20 rupee parking 45 min", "20"],
+    ["eggs at 8 rupees 30 pcs", "8"],
+    ["tea at 10 rupees 20 cups", "10"],
+    ["12 dollar uber 30 min", "12"],
   ])
     assert.equal(guess(text).amount, amount, text);
   assert.equal(buildSentence("5 pounds potatoes", data).fields.currency.value, "INR");

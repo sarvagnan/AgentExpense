@@ -361,17 +361,16 @@ function countsThings(text: string, at: number, number: string) {
       Number(found[0].replace(/\D/g, "")),
     ),
   );
+  // "3 pound cakes 250", "2 pounds of flour 90" and "2 buck converters 350": the larger number
+  // was paid. Other currency words only name the money: "50 rupee auto to sector 62" cost 50.
+  if (after && CURRENCY_WORDS.test(after[1])) {
+    const thing = !!after[2] && (!LINKING.test(after[2]) || /^of$/i.test(after[2]));
+    return later > Number(number) && thing && /^(?:pounds?|buck)$/i.test(after[1]);
+  }
   // "coffee at 9 120": the hour.
   if (/\b(?:for|at)\s*$/i.test(before) && later >= Number(number) * (Number(number) > 12 ? 10 : 2))
     return true;
   if (!after) return false;
-  // "3 pound cakes 250" and "2 pounds potatoes 90": the larger number was paid.
-  if (CURRENCY_WORDS.test(after[1]))
-    return (
-      later > Number(number) &&
-      (/^pounds?$/i.test(after[1]) ||
-        (!/s$/i.test(after[1]) && !!after[2] && !LINKING.test(after[2])))
-    );
   const alone = !/\d/.test(text.slice(0, at) + text.slice(at + number.length));
   if (/\bat\s+$/i.test(before) && !/^(?:for|on|with|via|from|per)$/i.test(after[1])) return true;
   return after
