@@ -28,6 +28,7 @@ from review_decisions import (
     recent_exchange,
     reply_proposal,
     review_feedback,
+    suggestions_current,
 )
 from review_references import issue_references
 from rules_service import digest
@@ -557,6 +558,67 @@ def verified_answer(review, lines, owner):
     )
 
 
+def reply_work(rows, owner):
+    """The finding, exchange and audit lines that a reply answers."""
+    issue = owner["review_issue_id"]
+    covered = [
+        row["line_id"]
+        for row in rows
+        if row.get("verdict") == "covered" and row["review_issue_id"] == issue
+    ]
+    finding = dict(
+        open_issues(rows)[issue], covered_lines=covered, refresh=owner.get("refresh")
+    )
+    return finding, recent_exchange(messages(rows, issue, include_carry=True))
+
+
+def reply_records(weekly, work, revision, issue, exchange, *, snapshot, documents=None):
+    """Sign the records a reply rests on, as a weekly batch signs its own."""
+    from review_decisions import targets
+    from weekly_review_batch import scope
+
+    lines = [issue["line_id"], *issue["covered_lines"]]
+    review, _, versions = scope(
+        weekly.root,
+        work,
+        revision,
+        snapshot,
+        dict(lines=lines, rules={}),
+        documents=documents,
+    )
+    _, linked = targets(review.lines[issue["line_id"]])
+    rules = [
+        rule
+        for rule in review.documents[review.ledger / "data/forecast.json"]
+        if rule["id"] in linked
+    ]
+    return review, digest([issue, exchange, versions, rules])
+
+
+def reply_current(weekly, job, revision, rows, owner):
+    """Whether a reply still fits after saves made while it was written."""
+    from review_lookup import committed_snapshot
+
+    if job["revision"] == revision:
+        return True
+    issue, exchange = reply_work(rows, owner)
+    with TemporaryDirectory(dir=weekly.folder, prefix="work-") as scratch:
+        work = Path(scratch)
+        snapshot = committed_snapshot(weekly.root, work, revision)
+        review, signed = reply_records(
+            weekly, work, revision, issue, exchange, snapshot=snapshot
+        )
+        suggestion = job["answer"]["suggestion"]
+        return signed == job.get("records") and (
+            not suggestion
+            or suggestions_current(
+                weekly.settings,
+                review,
+                dict(lines=[dict(job["answer"], line=issue["line_id"])]),
+            )
+        )
+
+
 def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
     from adapters import get_adapter
     from review_lookup import (
@@ -578,7 +640,7 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
         for message in exchange:
             for file in message.get("message_evidence", []):
                 evidence[digest(file["path"])[:32]] = {**file, "line": issue["line_id"]}
-        lines = [issue["line_id"], *issue.get("covered_lines", [])]
+        lines = [issue["line_id"], *issue["covered_lines"]]
         grant = issue_grant(
             weekly.root,
             work,
@@ -589,6 +651,15 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
             line_limit=max(3, len(lines)),
         )
         review = ReviewLookup(weekly.root, grant, receipts=work / "receipts.jsonl")
+        _, records = reply_records(
+            weekly,
+            work,
+            revision,
+            issue,
+            exchange,
+            snapshot=review.ledger,
+            documents=review.documents,
+        )
         from review_decisions import targets
 
         source = review.lines[issue["line_id"]]
@@ -762,13 +833,23 @@ def prepare(weekly, revision, issue, exchange, deadline, *, feedback=""):
                     "Keep the newer entry details and refresh only the original correction."
                 )
         task.remaining()
-        return answer
+        return answer, records
 
 
 def turn(weekly, state, revision, rows, owner):
     issue = owner["review_issue_id"]
     job = job_for(state, owner)
     if job.get("answer"):
+        try:
+            current = reply_current(weekly, job, revision, rows, owner)
+        except RevisionMoved:
+            raise
+        except (OSError, ValueError, KeyError):
+            current = False  # The next attempt reads the source again and says why.
+    if job.get("answer") and not current:
+        state["followups"].pop(issue)
+    elif job.get("answer"):
+        job["revision"] = revision
         ledger_writer = writer(weekly.settings)
         try:
             with ledger_writer.session(blocking=False) as fd:
@@ -776,9 +857,10 @@ def turn(weekly, state, revision, rows, owner):
                 if (
                     pending(latest).get(issue) == owner
                     and not capped(latest, issue, weekly.today())
-                    and job["revision"] == (fd.revision)
                     and weekly.accepts_profile(job["profile"])
                 ):
+                    if fd.revision != revision:
+                        return True  # Another save landed; check the reply against it.
                     answer = job["answer"]
                     row = audit.event(
                         "review-message",
@@ -816,17 +898,11 @@ def turn(weekly, state, revision, rows, owner):
     else:
         deadline = time.monotonic() + min(180, weekly.settings.timeout)
         try:
-            exchange = recent_exchange(messages(rows, issue, include_carry=True))
-            finding = open_issues(rows)[issue]
-            covered = [
-                row["line_id"]
-                for row in rows
-                if row.get("verdict") == "covered" and row["review_issue_id"] == issue
-            ]
-            answer = prepare(
+            finding, exchange = reply_work(rows, owner)
+            answer, records = prepare(
                 weekly,
                 revision,
-                dict(finding, covered_lines=covered, refresh=owner.get("refresh")),
+                finding,
                 exchange,
                 deadline,
                 feedback=job.get("validation_error", ""),
@@ -842,7 +918,12 @@ def turn(weekly, state, revision, rows, owner):
                 answer["text"] = (
                     "I couldn’t prepare this edit. No changes were saved. You can edit the record yourself or explain the change."
                 )
-            job.update(answer=answer, revision=revision, profile=weekly.profile)
+            job.update(
+                answer=answer,
+                records=records,
+                revision=revision,
+                profile=weekly.profile,
+            )
             reviewer = getattr(weekly, "call_settings", weekly.settings).for_role(
                 "review"
             )

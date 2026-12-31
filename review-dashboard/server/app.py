@@ -3304,30 +3304,28 @@ def create_app(
 
     @app.get("/api/entries/{entry_id}/retention")
     def entry_retention(entry_id: str):
-        with value_error_response(409):
-            from format3_store import pinned_export
+        from format3_store import at_latest, pinned_export
 
-            for attempt in range(2):
-                revision, inputs = committed_retention()
-                entry = next(
-                    (e for e in entries(inputs["documents"]) if e["id"] == entry_id),
-                    None,
+        def read():
+            revision, inputs = committed_retention()
+            entry = next(
+                (e for e in entries(inputs["documents"]) if e["id"] == entry_id),
+                None,
+            )
+            if entry is None:
+                raise ValueError("Unknown entry")
+            if not any(source.startswith("Bills/") for source in entry["evidence"]):
+                return retention.entry_status(entry=entry, **inputs)
+            with (
+                request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT),
+                pinned_export(settings.ledger, revision) as generation,
+            ):
+                return retention.entry_status(
+                    entry=entry, evidence_root=generation, **inputs
                 )
-                if entry is None:
-                    raise ValueError("Unknown entry")
-                if not any(source.startswith("Bills/") for source in entry["evidence"]):
-                    return retention.entry_status(entry=entry, **inputs)
-                try:
-                    with (
-                        request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT),
-                        pinned_export(settings.ledger, revision) as generation,
-                    ):
-                        return retention.entry_status(
-                            entry=entry, evidence_root=generation, **inputs
-                        )
-                except ValueError as exc:
-                    if attempt or str(exc) != "revision_unavailable":
-                        raise
+
+        with value_error_response(409):
+            return at_latest(read)
 
     def committed_trash():
         from retention_service import limits

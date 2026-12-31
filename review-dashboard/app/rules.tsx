@@ -9,7 +9,7 @@ import "./styles/live.css";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
 import { entryHref, ruleHref, useLastPaymentLinks } from "./entry-links";
-import { ErrorText, dayLabel, Icon, money, PageHeader, useQueryState } from "./ui";
+import { ErrorText, dayLabel, Icon, money, PageHeader, useColumnWidths, useQueryState } from "./ui";
 import {
   cadenceLabel,
   mainPostings,
@@ -53,32 +53,51 @@ export function RuleAmounts({ rule }: { rule: Rule }) {
   );
 }
 export function RuleSummary({ rule }: { rule: Rule }) {
-  const pay = payer(rule, dashboard.meta.accounts);
   return (
     <>
       <strong>
         <RuleAmounts rule={rule} />
       </strong>
-      <span>
-        {mainPostings(rule, dashboard.meta.accounts).some(
-          (p: RulePosting) => dashboard.meta.accounts[p.account]?.kind === "investment",
-        )
-          ? "Money set aside · "
-          : ""}
-        {mainPostings(rule, dashboard.meta.accounts)
-          .map((p: RulePosting) => accountFieldLabel(p.account))
-          .join(", ")}
-      </span>
-      <span>
-        {pay
-          ? dashboard.meta.accounts[pay.account]?.label || pay.account
-          : "Choose a paying account when adding"}
-      </span>
+      <RulePurpose rule={rule} />
+      <RulePayer rule={rule} />
     </>
+  );
+}
+function RulePurpose({ rule }: { rule: Rule }) {
+  return (
+    <span>
+      {mainPostings(rule, dashboard.meta.accounts).some(
+        (p: RulePosting) => dashboard.meta.accounts[p.account]?.kind === "investment",
+      )
+        ? "Money set aside · "
+        : ""}
+      {mainPostings(rule, dashboard.meta.accounts)
+        .map((p: RulePosting) => accountFieldLabel(p.account))
+        .join(", ")}
+    </span>
+  );
+}
+function RulePayer({ rule }: { rule: Rule }) {
+  const pay = payer(rule, dashboard.meta.accounts);
+  return (
+    <span>
+      {pay
+        ? dashboard.meta.accounts[pay.account]?.label || pay.account
+        : "Choose a paying account when adding"}
+    </span>
   );
 }
 const scheduleLabel = (rule: Rule) =>
   `${cadenceLabel(rule.schedule)} · day ${rule.schedule["anchor-day"] || Number(rule.date.slice(8))}`;
+/** Each column with the order its first click gives. */
+const COLUMNS = [
+  ["name", "Rule", "asc"],
+  ["amount", "Amount", "desc"],
+  ["account", "Paying account", "asc"],
+  ["schedule", "Schedule", "asc"],
+  ["due", "Next due", "asc"],
+  ["paid", "Last paid", "desc"],
+] as const;
 export default function Rules({ online }: { online: boolean | null }) {
   const { data: liveData, error, ready, refresh } = useRules(online),
     [settling, setSettling] = useState<string[]>([]),
@@ -86,8 +105,16 @@ export default function Rules({ online }: { online: boolean | null }) {
     [dismissed, setDismissed] = useState<string[]>([]);
   const [data, interaction, release] = useInteractionSnapshot(liveData, ready),
     guard = useActionGuard();
-  const [sort, setSort] = useQueryState("sort", "due"),
+  const [chosen, setSort] = useQueryState("sort", "due"),
     [direction, setDirection] = useQueryState("direction", "asc");
+  const sort = COLUMNS.find(([key]) => key === chosen)?.[0] ?? "due",
+    descending = direction === "desc";
+  // The rule's name takes the spare width; its grip trades width with Amount.
+  const { widths, resizer } = useColumnWidths(
+    "ledger-rules-columns",
+    { amount: 136, account: 170, schedule: 150, due: 122, paid: 122 },
+    { amount: 96, account: 120, schedule: 104, due: 108, paid: 108 },
+  );
   // A skipped rule keeps its place in the list while this page is open, so its result stays in view.
   const [places, setPlaces] = useState<Record<string, string>>({});
   const byId = new Map(data.rules.map((rule) => [rule.id, rule]));
@@ -178,20 +205,22 @@ export default function Rules({ online }: { online: boolean | null }) {
           Sort rules
           <select
             className="field"
-            value={["due", "name", "amount", "account"].includes(sort) ? sort : "due"}
+            value={sort}
             onChange={(e) => setSort(e.target.value, "replace")}
           >
             <option value="due">Next due</option>
             <option value="name">Name</option>
             <option value="amount">Amount</option>
             <option value="account">Paying account</option>
+            <option value="schedule">Schedule</option>
+            <option value="paid">Last paid</option>
           </select>
         </label>
         <label className="rules-sort">
           Order
           <select
             className="field"
-            value={direction === "desc" ? "desc" : "asc"}
+            value={descending ? "desc" : "asc"}
             onChange={(e) => setDirection(e.target.value, "replace")}
           >
             <option value="asc">Ascending</option>
@@ -209,23 +238,63 @@ export default function Rules({ online }: { online: boolean | null }) {
             <p>Add a regular payment, or make your first rule here.</p>
           </div>
         ) : (
-          ordered.map((rule) => (
-            <RuleRow
-              key={rule.id}
-              rule={rule}
-              paymentHref={paymentHref}
-              readonly={readonly}
-              busy={settling.includes(rule.id)}
-              onEdit={setEditing}
-              settle={(action, proposal) => settle(rule, action, proposal)}
-              onMatched={async () => {
-                await refresh();
-                release();
-              }}
-              retry={retry}
-              owner={op.owner}
-            />
-          ))
+          <table className="data-table rules-table" role="table" aria-label="Rules">
+            <colgroup>
+              <col />
+              {COLUMNS.slice(1).map(([key]) => (
+                <col key={key} style={{ width: widths[key] }} />
+              ))}
+            </colgroup>
+            <thead role="rowgroup">
+              <tr role="row">
+                {COLUMNS.map(([key, label, first]) => (
+                  <th
+                    key={key}
+                    role="columnheader"
+                    className={key === "amount" ? "th-num" : ""}
+                    aria-label={label}
+                    aria-sort={sort === key ? (descending ? "descending" : "ascending") : "none"}
+                  >
+                    <button
+                      type="button"
+                      className="sort-button"
+                      title={`Sort by ${label.toLowerCase()}`}
+                      onClick={() => {
+                        setSort(key, "replace");
+                        setDirection(
+                          sort === key ? (descending ? "asc" : "desc") : first,
+                          "replace",
+                        );
+                      }}
+                    >
+                      {label}
+                      <span className="sort-indicator" aria-hidden="true">
+                        {sort === key ? (descending ? "▼" : "▲") : ""}
+                      </span>
+                    </button>
+                    {key === "name" ? resizer(key, label, "amount") : resizer(key, label)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            {ordered.map((rule) => (
+              <RuleRow
+                key={rule.id}
+                rule={rule}
+                paymentHref={paymentHref}
+                readonly={readonly}
+                busy={settling.includes(rule.id)}
+                onEdit={setEditing}
+                settle={(action, proposal) => settle(rule, action, proposal)}
+                onMatched={async () => {
+                  await refresh();
+                  release();
+                }}
+                retry={retry}
+                owner={op.owner}
+              />
+            ))}
+          </table>
         )}
       </div>
       <section className="rules-suggestions" aria-label="Suggested rules">
@@ -297,6 +366,8 @@ export default function Rules({ online }: { online: boolean | null }) {
   );
 }
 
+/** One rule: a row of facts and a row with its notices and actions on a wide screen, and a
+ * card below that. It stays one element, so turning a phone never closes a dialog in it. */
 export function RuleRow({
   rule,
   paymentHref = entryHref,
@@ -334,142 +405,167 @@ export function RuleRow({
     />
   );
   return (
-    <article
+    <tbody
       className="panel rule-row"
       id={`rule-${rule.id}`}
+      role="rowgroup"
       tabIndex={-1}
       aria-label={rule.description}
     >
-      <header>
-        <h2>{rule.description}</h2>
-        <span className={`rule-status ${status}`}>{statusLabel(status)}</span>
-      </header>
-      <div className="rule-summary">
-        <RuleSummary rule={rule} />
-      </div>
-      <dl className="rule-dates">
-        <div>
-          <dt>Schedule</dt>
-          <dd>{scheduleLabel(rule)}</dd>
-        </div>
-        <div>
-          <dt>Next due</dt>
-          <dd>{dayLabel(rule.next_due || rule.date)}</dd>
-        </div>
-        <div>
-          <dt>Last paid</dt>
-          <dd>
-            {rule.last_payment ? (
-              <a href={paymentHref(rule.last_payment.id)}>{dayLabel(rule.last_payment.date)}</a>
-            ) : (
-              "No payment recorded"
-            )}
-          </dd>
-        </div>
-      </dl>
-      {rule.origin && rule.origin.kind !== "owner" && (
-        <div className="rule-origin">
-          <strong>Made automatically</strong>
-          <p>
-            {originReason(rule.origin)}
-            {rule.origin["came-back"] ? " Returned after two new payments." : ""}
-          </p>
-          <span>
-            {rule.review_state === "owner-kept"
-              ? "Kept by you"
-              : rule.review_state === "owner-removed"
-                ? "Removed by you"
-                : rule.review?.rule_verdict === "confirm"
-                  ? "Confirmed in weekly review"
-                  : rule.review?.rule_verdict === "propose-removal"
-                    ? "Removal proposed"
-                    : "Waiting for weekly review"}
-          </span>
-        </div>
-      )}
-      {rule.review?.rule_verdict === "propose-removal" && life !== "removed" && (
-        <div className="rule-proposal">
-          <p>
-            <strong>Weekly review proposes removal</strong> · {rule.review.reason}
-          </p>
+      <tr role="row" className="rule-facts">
+        <th role="rowheader" scope="row" className="rule-name">
+          <h2>{rule.description}</h2>
+          <span className={`rule-status ${status}`}>{statusLabel(status)}</span>
+        </th>
+        <td role="cell" className="rule-amount">
+          <strong>
+            <RuleAmounts rule={rule} />
+          </strong>
+        </td>
+        <td role="cell" className="rule-accounts">
+          <RulePayer rule={rule} />
+          <RulePurpose rule={rule} />
+        </td>
+        <td role="cell" className="rule-date">
+          <span className="rule-label">Schedule</span>
+          {scheduleLabel(rule)}
+        </td>
+        <td role="cell" className="rule-date">
+          <span className="rule-label">Next due</span>
+          {dayLabel(rule.next_due || rule.date)}
+        </td>
+        <td role="cell" className="rule-date">
+          <span className="rule-label">Last paid</span>
+          {rule.last_payment ? (
+            <a href={paymentHref(rule.last_payment.id)}>{dayLabel(rule.last_payment.date)}</a>
+          ) : (
+            "No payment recorded"
+          )}
+        </td>
+      </tr>
+      <tr role="row" className="rule-more">
+        <td role="cell" colSpan={COLUMNS.length}>
+          {rule.origin && rule.origin.kind !== "owner" && (
+            <div className="rule-origin">
+              <strong>Made automatically</strong>
+              <p>
+                {originReason(rule.origin)}
+                {rule.origin["came-back"] ? " Returned after two new payments." : ""}
+              </p>
+              <span>
+                {rule.review_state === "owner-kept"
+                  ? "Kept by you"
+                  : rule.review_state === "owner-removed"
+                    ? "Removed by you"
+                    : rule.review?.rule_verdict === "confirm"
+                      ? "Confirmed in weekly review"
+                      : rule.review?.rule_verdict === "propose-removal"
+                        ? "Removal proposed"
+                        : "Waiting for weekly review"}
+              </span>
+            </div>
+          )}
+          {rule.review?.rule_verdict === "propose-removal" && life !== "removed" && (
+            <div className="rule-proposal">
+              <p>
+                <strong>Weekly review proposes removal</strong> · {rule.review.reason}
+              </p>
+              <div className="rule-actions">
+                <button
+                  className="button"
+                  disabled={readonly || busy}
+                  onClick={() => settle("removed", rule.review?.id)}
+                >
+                  Remove
+                </button>
+                <button
+                  className="button"
+                  disabled={readonly || busy}
+                  onClick={() => settle("kept", rule.review?.id)}
+                >
+                  Keep
+                </button>
+                {busy && <span role="status">Working on this rule…</span>}
+              </div>
+            </div>
+          )}
+          {rule.skipped && (
+            <SkipUndo rule={rule} disabled={readonly || busy} act={(action) => settle(action)} />
+          )}
+          {status === "stale" && (
+            <p className="live-hint">
+              The last payment covers this due date. Move past it to expect the next one.
+            </p>
+          )}
           <div className="rule-actions">
-            <button
-              className="button"
-              disabled={readonly || busy}
-              onClick={() => settle("removed", rule.review?.id)}
-            >
-              Remove
+            {skippable && due && skip}
+            <button className="button" disabled={readonly || busy} onClick={() => onEdit(rule)}>
+              Edit rule
             </button>
-            <button
-              className="button"
+            <FixInWordsButton
+              records={[rule.id]}
+              subject={`the recurring rule “${rule.description}”`}
               disabled={readonly || busy}
-              onClick={() => settle("kept", rule.review?.id)}
-            >
-              Keep
-            </button>
-            {busy && <span role="status">Working on this rule…</span>}
+            />
+            {life === "active" && !rule.bill && (
+              <MatchButton
+                again
+                target={rule.id}
+                label="Match saved payment"
+                disabled={readonly || busy}
+                onSaved={onMatched}
+              />
+            )}
+            {(life === "active" || life === "paused") && (
+              <button
+                className="button"
+                disabled={readonly || busy}
+                onClick={() => settle(life === "paused" ? "resumed" : "paused")}
+              >
+                {life === "paused" ? "Resume" : "Pause"}
+              </button>
+            )}
+            {["active", "paused"].includes(life) && (
+              <button
+                className="button"
+                disabled={readonly || busy}
+                onClick={() => settle("ended")}
+              >
+                End
+              </button>
+            )}
+            {["ended", "removed"].includes(life) && (
+              <button
+                className="button"
+                disabled={readonly || busy}
+                onClick={() => settle("restored")}
+              >
+                Restore
+              </button>
+            )}
+            {life !== "removed" && rule.review?.rule_verdict !== "propose-removal" && (
+              <button
+                className="button"
+                disabled={readonly || busy}
+                onClick={() => settle("removed")}
+              >
+                Remove
+              </button>
+            )}
+            {status === "stale" && (
+              <button
+                className="button"
+                disabled={readonly || busy}
+                onClick={() => settle("catch-up")}
+              >
+                Move past last payment
+              </button>
+            )}
+            {skippable && !due && skip}
           </div>
-        </div>
-      )}
-      {rule.skipped && (
-        <SkipUndo rule={rule} disabled={readonly || busy} act={(action) => settle(action)} />
-      )}
-      {status === "stale" && (
-        <p className="live-hint">
-          The last payment covers this due date. Move past it to expect the next one.
-        </p>
-      )}
-      <div className="rule-actions">
-        {skippable && due && skip}
-        <button className="button" disabled={readonly || busy} onClick={() => onEdit(rule)}>
-          Edit rule
-        </button>
-        <FixInWordsButton
-          records={[rule.id]}
-          subject={`the recurring rule “${rule.description}”`}
-          disabled={readonly || busy}
-        />
-        {life === "active" && !rule.bill && (
-          <MatchButton
-            again
-            target={rule.id}
-            label="Match saved payment"
-            disabled={readonly || busy}
-            onSaved={onMatched}
-          />
-        )}
-        {(life === "active" || life === "paused") && (
-          <button
-            className="button"
-            disabled={readonly || busy}
-            onClick={() => settle(life === "paused" ? "resumed" : "paused")}
-          >
-            {life === "paused" ? "Resume" : "Pause"}
-          </button>
-        )}
-        {["active", "paused"].includes(life) && (
-          <button className="button" disabled={readonly || busy} onClick={() => settle("ended")}>
-            End
-          </button>
-        )}
-        {["ended", "removed"].includes(life) && (
-          <button className="button" disabled={readonly || busy} onClick={() => settle("restored")}>
-            Restore
-          </button>
-        )}
-        {life !== "removed" && rule.review?.rule_verdict !== "propose-removal" && (
-          <button className="button" disabled={readonly || busy} onClick={() => settle("removed")}>
-            Remove
-          </button>
-        )}
-        {status === "stale" && (
-          <button className="button" disabled={readonly || busy} onClick={() => settle("catch-up")}>
-            Move past last payment
-          </button>
-        )}
-        {skippable && !due && skip}
-      </div>
-      <ActionFeedback owner={owner} scope="rules" resource={rule.id} onRetry={retry} />
-    </article>
+          <ActionFeedback owner={owner} scope="rules" resource={rule.id} onRetry={retry} />
+        </td>
+      </tr>
+    </tbody>
   );
 }

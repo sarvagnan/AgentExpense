@@ -1244,8 +1244,7 @@
 .rule-saved {
   max-width: 1130px;
 }
-.rule-saved header,
-.rule-row header {
+.rule-saved header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1264,10 +1263,129 @@
   gap: 8px;
   margin-bottom: 20px;
 }
-.rules-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+/* Rules: cards, each a table row group, up to the width where the columns fit. */
+@media (max-width: 1100px) {
+  .rules-table {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .rules-table > :is(colgroup, thead) {
+    display: none;
+  }
+  .rule-row,
+  .rule-more,
+  .rule-more > td {
+    display: block;
+  }
+  .rules-table .rule-row :is(th, td) {
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    white-space: normal;
+  }
+  .rule-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    margin-bottom: 16px;
+    font-size: 14px;
+  }
+  /* The dates start a line of their own. */
+  .rule-facts::after {
+    content: "";
+    flex-basis: 100%;
+    order: 1;
+    margin-top: -4px;
+  }
+  .rule-facts > .rule-name {
+    flex: 1 0 100%;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .rule-facts > .rule-accounts {
+    display: contents;
+  }
+  /* A card names what is paid for before the paying account. */
+  .rule-accounts > :first-child {
+    order: 1;
+  }
+  .rules-table .rule-facts > .rule-date {
+    order: 2;
+    flex: 0 0 calc((100% - 36px) / 3);
+    min-width: 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .rule-label {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+}
+@media (min-width: 1101px) {
+  /* The headings sort the table. */
+  .rules-toolbar > .rules-sort {
+    display: none;
+  }
+  .rules-list:has(> .rules-table) {
+    overflow: auto;
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-panel);
+    background: var(--surface);
+  }
+  .rules-table {
+    table-layout: fixed;
+  }
+  .rules-table .rule-facts > * {
+    padding-top: 12px;
+    border-bottom: 0;
+    vertical-align: top;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .rule-facts > .rule-name {
+    color: inherit;
+  }
+  .rule-facts h2 {
+    margin-bottom: 6px;
+    font: var(--text-body-strong);
+  }
+  .rule-facts > .rule-amount {
+    text-align: right;
+  }
+  .rule-accounts > span {
+    display: block;
+  }
+  .rule-accounts > span:last-child {
+    color: var(--text-secondary);
+  }
+  .rule-label {
+    display: none;
+  }
+  .rules-table .rule-more > td {
+    height: auto;
+    padding: 0 var(--space-4) var(--space-2);
+  }
+  .rules-table .rule-row:not(:last-child) > .rule-more > td {
+    border-bottom: 1px solid var(--separator);
+  }
+  .rule-more .rule-actions {
+    margin-top: 8px;
+  }
+  /* One line is kept for a result, so saving one rule does not move the buttons of the next. */
+  .rule-more .action-feedback {
+    block-size: auto;
+    min-block-size: 1lh;
+    max-block-size: none;
+    padding-block: 0;
+  }
 }
 .rule-row {
   padding: 20px;
@@ -1290,21 +1408,6 @@
 .rule-status.overdue {
   color: var(--negative);
 }
-.rule-dates {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 16px 0;
-}
-.rule-dates dt {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.rule-dates dd {
-  margin: 6px 0 0;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
 .rule-origin p {
   margin: 8px 0;
 }
@@ -1317,6 +1420,11 @@
 }
 .rules-suggestions > .panel {
   margin-top: 14px;
+}
+.rule-changes {
+  margin: 6px 0;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
 }
 .rule-editor .settings-body {
   gap: 16px;
@@ -1348,14 +1456,14 @@
   min-width: 0;
 }
 @media (max-width: 760px) {
-  .rules-list {
-    grid-template-columns: 1fr;
+  .rules-table {
+    grid-template-columns: minmax(0, 1fr);
   }
   .rule-row {
     padding: 16px;
   }
-  .rule-dates {
-    grid-template-columns: 1fr 1fr;
+  .rules-table .rule-facts > .rule-date {
+    flex-basis: calc((100% - 18px) / 2);
   }
   .rule-guess {
     padding: 14px;

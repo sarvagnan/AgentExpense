@@ -458,10 +458,14 @@ entries in Trash. Historical reversal audit records remain valid and continue to
 exclude their original/reversing entries from payment history. There is no current
 reversal operation or reversing-entry command.
 
-Rules can be sorted by Next due (default), Name, Amount or Paying account, in
-ascending or descending order. `sort=due|name|amount|account` and
-`direction=asc|desc` preserve the choice in the URL. Changing either select
-replaces the current history entry, so keyboard selection does not add Back steps. Amount orders currency groups
+Above 1100 px Rules is a table with resizable columns, and its headings sort it. Below
+that each rule is a card, and two selects sort them. Rules can be sorted by Next due
+(default), Name, Amount, Paying account, Schedule or Last paid, in ascending or
+descending order. `sort=due|name|amount|account|schedule|paid` and
+`direction=asc|desc` preserve the choice in the URL. Changing the order
+replaces the current history entry, so keyboard selection does not add Back steps. Schedule
+orders by how often a rule repeats, then its day of the month. Rules with no payment come
+last under Last paid. Amount orders currency groups
 first, then native amounts within each group; saved bills use their exact amount
 and varying rules use the stored median. Multi-currency rules compare their sorted
 currency lists before their respective amounts. Suggested rules retain their own

@@ -1005,9 +1005,14 @@ def check_suggestion(settings, review, item, *, incomplete=None):
 
 
 def suggestions_current(settings, review, answer):
+    from review_checks import still_applies
+
     for row in answer["lines"]:
         suggestion = row.get("suggestion", QUESTION)
         if suggestion["kind"] == "question-only":
+            fact = suggestion.get("confirmation")
+            if fact and not still_applies(fact, review.entries_by_id):
+                return False
             continue
         try:
             if suggestion["kind"] == "changes":

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { ruleOperation } from "./idle.mjs";
+import { ruleRow } from "./rules-list.mjs";
 
 /** Skip an overdue payment on its card and in the Forecast list, and undo it after a reload. */
 export async function checkSkips({
@@ -24,7 +25,7 @@ export async function checkSkips({
   const skipped = `Skipped ${november}. Next due ${december}.`;
   const saved = (button) => ruleOperation(page, button, 180000);
   const button = (within, label) => within.getByRole("button", { name: label, exact: true });
-  const card = page.getByRole("article", { name, exact: true });
+  const card = ruleRow(page, name);
   const order = () => page.locator(".rules-list h2").allTextContents();
   const audits = async () =>
     (await stage.audit())
@@ -35,16 +36,11 @@ export async function checkSkips({
   await expect(card).toContainText(offer);
   await expect(card.locator(".rule-actions button").first()).toHaveText("Skip this due date");
   // A later date is offered last, and a stale rule or one that is not active has no offer.
-  await expect(
-    page
-      .getByRole("article", { name: "Birch rent", exact: true })
-      .locator(".rule-actions button")
-      .last(),
-  ).toHaveText("Skip this due date");
+  await expect(ruleRow(page, "Birch rent").locator(".rule-actions button").last()).toHaveText(
+    "Skip this due date",
+  );
   for (const other of ["Fern rent", "Juniper ended"])
-    await expect(
-      button(page.getByRole("article", { name: other, exact: true }), "Skip this due date"),
-    ).toHaveCount(0);
+    await expect(button(ruleRow(page, other), "Skip this due date")).toHaveCount(0);
   await snap("rules-skip-offer");
   const places = await order();
   await saved(button(card, "Skip this due date"));

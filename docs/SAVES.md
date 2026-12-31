@@ -306,7 +306,9 @@ queued or retried hand save keeps its claim for that write. Kept correction form
 retain their original entry version. An outdated server draft opens the current
 entry and retains the old edits in Queue. A browser recovery copy from an older
 version remains available for copying, with saving refused. Discard kept edits
-explicitly starts from the current saved entry. A late Add restore or save cannot
+explicitly starts from the current saved entry. A rule edit refused because the rule
+changed reads it again and lists what changed; Keep my edits puts the typing on the
+current rule, and nothing is saved until Save rule. A late Add restore or save cannot
 clear newer words. An autosave rechecks draft ownership when a held draft read returns: a usual-payment retry or newer composer prevents that old read from writing next-expense words onto the earlier payment. An ordinary Add save returns focus to the input only while
 its initiating interaction is still current; a newer chosen focus stays put.
 A late Settings or rule save cannot close a form that now holds

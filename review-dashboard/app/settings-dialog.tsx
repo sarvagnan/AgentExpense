@@ -104,14 +104,21 @@ export function BasicSettings({
   });
   const scheduleDirty = useRef(false),
     scheduleRetry = useRef({ signature: "", id: "" });
+  // The page's own copy can lag behind a save, so nothing is chosen from it.
+  const [scheduleRead, setScheduleRead] = useState(false),
+    [scheduleError, setScheduleError] = useState("");
   useEffect(() => {
     if (area !== "schedule") return;
     let active = true;
     void request<typeof schedule>("review/weekly?limit=1", { conditional: true }).then(
       ({ enabled, day }) => {
-        if (active && !scheduleDirty.current) setSchedule({ enabled, day });
+        if (!active) return;
+        if (!scheduleDirty.current) setSchedule({ enabled, day });
+        setScheduleRead(true);
       },
-      () => {},
+      (e) => {
+        if (active) setScheduleError(e.message);
+      },
     );
     return () => {
       active = false;
@@ -323,7 +330,11 @@ export function BasicSettings({
     clearSettingsDraft();
     onClose();
   };
-  const canSave = !busy && (area !== "ledger" || !!name.trim()) && (!changed || !!effects);
+  const canSave =
+    !busy &&
+    (area !== "ledger" || !!name.trim()) &&
+    (area !== "schedule" || scheduleRead) &&
+    (!changed || !!effects);
   return (
     <form
       className="settings-form"
@@ -398,6 +409,7 @@ export function BasicSettings({
               <input
                 type="checkbox"
                 checked={schedule.enabled}
+                disabled={!scheduleRead}
                 onChange={(e) => {
                   scheduleDirty.current = true;
                   setSchedule({ ...schedule, enabled: e.target.checked });
@@ -413,7 +425,7 @@ export function BasicSettings({
                 aria-labelledby="settings-review-day-label"
                 className="field"
                 value={schedule.day}
-                disabled={!schedule.enabled}
+                disabled={!scheduleRead || !schedule.enabled}
                 onChange={(e) => {
                   scheduleDirty.current = true;
                   setSchedule({ ...schedule, day: e.target.value });
@@ -427,6 +439,7 @@ export function BasicSettings({
             <p className="live-hint">
               Scheduled reviews run when the worker is idle, using the server’s local day.
             </p>
+            <ErrorText className="live-error">{scheduleError}</ErrorText>
           </section>
         )}
         {area === "retention" && (

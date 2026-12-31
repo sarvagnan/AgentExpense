@@ -287,9 +287,8 @@ class DataRefresh:
     def prepare_requests(self):
         try:
             self.serve_requests()
-        except (
-            Exception
-        ) as exc:  # Never leave waiters or close() behind an unexpected error.
+        except BaseException as exc:
+            # Never leave waiters or close() behind. A panic in the Rust core is not an Exception.
             with self.condition:
                 self.preparer, self.error, self.stale = None, str(exc), True
                 self.safe_write()

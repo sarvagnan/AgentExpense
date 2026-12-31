@@ -15,13 +15,14 @@ import test_review
 import test_weekly_review_decisions as decisions
 from lookups import LookupStore
 from review_lookup import ReviewLookup, issue_grant
-from store import dump
+from store import dump, entries, load
 import drafts as drafts_module
 from review_followup import (
     InvalidReply,
     checked_reply,
     job_for,
     pending,
+    reply_current,
     reply_id,
     turn,
 )
@@ -726,6 +727,99 @@ class WeeklyReviewFollowupTests(Fixture):
             self.assertEqual([r["actor"] for r in messages], ["reviewer"])
             self.assertEqual(messages[0]["suggestion"]["form"], first)
             self.assertNotIn(issue, pending(saved_rows))
+
+    def test_only_a_change_to_its_own_records_discards_a_reply(self):
+        item = self.purchase()
+        other = entry(
+            token_hex(8),
+            "2026-11-02",
+            "Maple stationery",
+            [posting("Expenses:Food", "3.00"), posting("Assets:Cash", "-3.00")],
+        )
+        dump(self.ledger / "data/expenses/2026.json", [item, other])
+        renamed = wire_entry(self.reader, item)
+        renamed["entry"]["description"] = "Willow pottery workshop"
+        issue = self.question(item["id"])
+
+        def save(client, target, note):
+            saved = next(e for e in entries(load(self.view)) if e["id"] == target["id"])
+            proposal = wire_entry(self.reader, saved)
+            proposal["entry"]["notes"] = [note]
+            response = client.post(
+                f"/api/entries/{saved['id']}/corrections/{token_hex(16)}",
+                json=dict(version=entry_hash(saved), proposal=proposal, reason=""),
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+
+        with self.client(worker=False, timeout=15) as client:
+            weekly = client.app.state.worker.weekly
+            weekly.ready = True
+            asked = self.answer_owner(client, issue, "Use the full name.")
+            during = [other]
+
+            def reply(task):
+                # Each save lands while the reviewer writes.
+                if during:
+                    target = during.pop(0)
+                    save(client, target, f"Saved with {len(during)} left.")
+                return Result(
+                    dict(
+                        text="The receipt gives the full name.",
+                        outcome="edit",
+                        suggestion=dict(
+                            kind="entry",
+                            target=item["id"],
+                            answer={**renamed, "billing-period": None},
+                        ),
+                    )
+                )
+
+            def step():
+                weekly.next_check = 0
+                weekly.tick()
+
+            def replies():
+                return [
+                    r
+                    for r in audit.records(self.view)
+                    if r["kind"] == "review-message" and r["actor"] == "reviewer"
+                ]
+
+            adapter = Mock(run=Mock(side_effect=reply))
+            with patch("adapters.get_adapter", return_value=adapter):
+                step()
+                save(client, other, "Saved before the reply is filed.")
+                step()
+                self.assertEqual([r["reply_to"] for r in replies()], [asked])
+                self.assertEqual(adapter.run.call_count, 1)
+
+                # A save between the check and its own save only repeats the check.
+                def overtaken(*args):
+                    current = reply_current(*args)
+                    if overtaking:
+                        save(client, overtaking.pop(), "Saved during the check.")
+                    return current
+
+                overtaking = [other]
+                self.answer_owner(client, issue, "Is that the shop?")
+                with patch("review_followup.reply_current", side_effect=overtaken):
+                    step()
+                    step()
+                    self.assertEqual(len(replies()), 1)
+                    step()
+                self.assertEqual(len(replies()), 2)
+                self.assertEqual(adapter.run.call_count, 2)
+
+                asked = self.answer_owner(client, issue, "Check it once more.")
+                during[:] = [item]
+                step()
+                step()
+                self.assertEqual(len(replies()), 2)
+                renamed["entry"]["notes"] = ["Saved with 0 left."]
+                step()
+                step()
+                self.assertEqual(replies()[-1]["reply_to"], asked)
+                self.assertEqual(adapter.run.call_count, 4)
 
     def test_verified_outcome_needs_owner_answer_and_complete_lookup(self):
         item = self.purchase()

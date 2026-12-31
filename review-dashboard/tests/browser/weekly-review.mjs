@@ -85,7 +85,9 @@ export async function runWeeklyReview({
       errors,
     ),
   );
-  await page.route(weekly, (route) => {
+  let scheduleRead = Promise.resolve();
+  await page.route(weekly, async (route) => {
+    if (route.request().url().endsWith("limit=1")) await scheduleRead;
     if (route.request().method() === "POST") {
       actions.push(route.request().postDataJSON());
       status.active = {
@@ -113,8 +115,16 @@ export async function runWeeklyReview({
   try {
     await page.clock.install({ time: clock });
     await go("review");
+    // Nothing can be chosen from the page's own copy before the server's schedule arrives.
+    let answer;
+    scheduleRead = new Promise((done) => (answer = done));
     await openPanel(page, "schedule");
     const settings = page.getByRole("dialog", { name: "Settings" });
+    await expect(settings.getByLabel("Run a review every week")).toBeDisabled();
+    await expect(settings.getByLabel("Day", { exact: true })).toBeDisabled();
+    await expect(settings.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await snap("weekly-review-schedule-loading", { target: page });
+    answer();
     await expect(
       settings.getByText("Fixture reviewer · fixture-review-model · high", { exact: true }),
     ).toBeVisible();

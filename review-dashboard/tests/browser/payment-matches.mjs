@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { expectInjectedHttp } from "./expected-errors.mjs";
 import { ruleOperation } from "./idle.mjs";
+import { ruleRow } from "./rules-list.mjs";
 
 export async function runPaymentMatches(tools) {
   if (tools.persona !== "asha") return;
@@ -142,7 +143,7 @@ async function checkPaymentMatches({
   await expect(offer).toHaveCount(0);
 
   await go("forecast/?section=rules");
-  const rule = page.getByRole("article", { name: "Fern rent", exact: true });
+  const rule = ruleRow(page, "Fern rent");
   // The payment no longer counts for the rule, so its due date can be skipped.
   await expect(rule).toContainText("Not paid on");
   await expect(rule.getByRole("button", { name: "Skip this due date" })).toBeEnabled();

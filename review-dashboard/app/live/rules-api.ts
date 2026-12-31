@@ -280,6 +280,7 @@ export function useRuleOperation(
     operate,
     busy,
     error,
+    clearError: () => setError(""),
     owner,
   };
 }

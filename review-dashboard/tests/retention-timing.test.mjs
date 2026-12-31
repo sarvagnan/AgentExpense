@@ -225,6 +225,53 @@ test("Settings submits every edited field into the FIFO before a later action ca
     h.close();
   }
 });
+test("Settings offers the weekly schedule only once the ledger's own value is read", async () => {
+  const read = deferred(),
+    sent = [];
+  const h = component("../app/settings-dialog.tsx", "BasicSettings", {
+    "./data": {
+      dashboard: {
+        meta: {
+          // Published before the last save: the ledger already has the schedule on.
+          ledger: { id: "fictional", name: "Willow", defaultCurrency: "INR", modules: {} },
+          accounts: {},
+        },
+      },
+    },
+    "./live/api": {
+      json,
+      request: async (path, options) => {
+        if (path === "review/weekly?limit=1") return read.promise;
+        sent.push([path, JSON.parse(options.body).enabled]);
+        return {};
+      },
+    },
+    "./ui": { announce() {}, plural: (n, word) => `${n} ${word}` },
+    "./live/interaction": "actual",
+    "../../schema/currencies.json": ["INR"],
+    "./live/agent-status": { agentIdentity: () => "" },
+  });
+  const props = { area: "schedule", onDirty() {}, onClose() {}, agent: { state: "ready" } };
+  const weekly = () => h.all().find((n) => n.type === "input" && n.props.type === "checkbox");
+  const save = () => h.all().find((n) => n.type === "button" && n.props.type === "submit");
+  try {
+    h.render(props);
+    await h.settle();
+    assert.deepEqual([weekly().props.disabled, save().props.disabled], [true, true]);
+    read.resolve({ enabled: true, day: "Friday" });
+    await h.settle();
+    assert.deepEqual([weekly().props.disabled, weekly().props.checked], [false, true]);
+    weekly().props.onChange({ target: { checked: false } });
+    await h.settle();
+    h.all()
+      .find((n) => n.type === "form")
+      .props.onSubmit({ preventDefault() {} });
+    await h.settle();
+    assert.deepEqual(sent, [["settings/weekly-review", false]]);
+  } finally {
+    h.close();
+  }
+});
 const covered = {
   item_id: item.id,
   covered_dates: [{ id: "f".repeat(16), description: "Willow club", occurrence: "2026-10-15" }],

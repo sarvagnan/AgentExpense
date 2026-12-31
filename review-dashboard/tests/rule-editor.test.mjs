@@ -22,7 +22,7 @@ const clubRule = {
   notes: [],
   schedule: { every: "month", interval: 1, from: "2026-11-15" },
 };
-function editor(rule, operate, onClose = () => {}) {
+function editor(rule, operate, onClose = () => {}, { now, writes = [] } = {}) {
   let revision = 0;
   const harness = hookHarness("../app/rule-editor.tsx", {
     "react/jsx-runtime": jsx,
@@ -34,6 +34,7 @@ function editor(rule, operate, onClose = () => {}) {
         },
         begin: () => revision,
         unchanged: (ticket) => ticket === revision,
+        mounted: () => true,
       }),
     },
     "./data": {
@@ -46,18 +47,33 @@ function editor(rule, operate, onClose = () => {}) {
       },
     },
     "./date-time": { localDate: () => "2026-11-15" },
-    "./ui": { Dialog: () => null, useDocumentScrollLock() {} },
+    "./ui": {
+      Dialog: () => null,
+      useDocumentScrollLock() {},
+      dayLabel: (day) => day,
+      accountLabel: (path) => path,
+      money: (value, code) => `${value} ${code}`,
+    },
     "./live/account-field": {},
     "../scripts/recurring-ui.mjs": {
       complexRule: (value) => value.postings.length > 2,
       unbalancedAmounts,
-      mainPostings: () => [postings[0]],
-      payer: () => postings[1],
+      mainPostings: (value) => value.postings.filter((p) => Number(p.amount) > 0),
+      payer: (value) => value.postings.find((p) => Number(p.amount) < 0),
       varyingDetails: () => undefined,
       ruleDestinations: () => ["Expenses:Club"],
     },
     "./live/rules-api": {
-      useRuleOperation: () => ({ operate }),
+      useRuleOperation: () => ({ operate, clearError() {} }),
+      rulesApi: { list: async () => ({ rules: now ? [now] : [] }) },
+    },
+    "./live/direct-writes": {
+      writeSnapshot: () => writes,
+      dismissWrite: (id) =>
+        writes.splice(
+          writes.findIndex((item) => item.id === id),
+          1,
+        ),
     },
     "./account-picker": { AccountPicker: () => null, unsettledAccount: () => false },
   });
@@ -172,4 +188,131 @@ test("a late payment for an earlier due date leaves the next one unpaid", () => 
   };
   assert.equal(ruleStatus(late, "2026-11-20"), "overdue");
   assert.equal(nextDueForPayment(late, "2026-11-16"), "2026-12-15");
+});
+
+const text = (node) =>
+  node == null || typeof node === "boolean"
+    ? ""
+    : Array.isArray(node)
+      ? node.map(text).join("")
+      : typeof node === "object"
+        ? text(node.props?.children)
+        : String(node);
+
+test("after a refusal the edits go on from the rule as it is now", async () => {
+  const mine = { ...clubRule, version: "v1", notes: ["Bring shoes"], evidence: ["Leaflet"] };
+  const now = {
+    ...mine,
+    version: "v2",
+    date: "2026-12-15",
+    description: "Willow dance club",
+    evidence: ["Leaflet", "New terms"],
+    postings: [
+      { ...postings[0], amount: "25.00" },
+      { ...postings[1], amount: "-25.00" },
+    ],
+  };
+  const saved = [],
+    writes = [];
+  let closed = false;
+  const { harness, render } = editor(
+    mine,
+    async (body) => {
+      saved.push(body);
+      if (body.version === now.version) return true;
+      writes.push({
+        id: "refused",
+        path: "rules/operations/1",
+        body: JSON.stringify(body),
+        state: "failed",
+      });
+      return false;
+    },
+    () => {
+      closed = true;
+    },
+    { now, writes },
+  );
+  const field = (tree, id) => find(tree, (node) => node.props.id === id);
+  const button = (tree, label) =>
+    find(tree, (node) => node.type === "button" && text(node) === label);
+  field(render(), "rule-description").props.onChange({
+    target: { value: "Willow club, Tuesdays" },
+  });
+  let tree = render();
+  find(tree, (node) => node.type === "form").props.onChangeCapture({
+    target: { closest: () => null },
+  });
+  submit(render());
+  await harness.settle();
+  tree = render();
+  assert.deepEqual(writes, [], "The refusal, which Retry can only repeat, is gone");
+  assert.equal(field(tree, "rule-description").props.value, "Willow club, Tuesdays");
+  assert.equal(button(tree, "Save rule").props.disabled, true);
+  assert.deepEqual(Array.from(find(tree, (node) => node.type === "ul").props.children, text), [
+    "Description: Willow club → Willow dance club. You have Willow club, Tuesdays, which stays.",
+    "Amount: 20.00 → 25.00",
+    "Next date: 2026-11-15 → 2026-12-15",
+    "Files and references: Leaflet → Leaflet; New terms",
+  ]);
+  button(tree, "Keep my edits").props.onClick();
+  tree = render();
+  assert.equal(button(tree, "Keep my edits"), undefined);
+  submit(tree);
+  await harness.settle();
+  const { version, rule } = saved[1];
+  assert.deepEqual(
+    [version, rule.description, rule.date, rule.postings[0].amount, Array.from(rule.notes)],
+    ["v2", "Willow club, Tuesdays", "2026-12-15", "25.00", ["Bring shoes"]],
+  );
+  assert.equal(rule.evidence, undefined, "Files saved meanwhile stay on the rule");
+  assert.equal(closed, true);
+});
+
+test("a kept split replaces newer amounts only when the split itself was edited", async () => {
+  const split = [
+    { ...postings[0], amount: "15.00" },
+    { ...postings[0], amount: "5.00" },
+    postings[1],
+  ];
+  const mine = { ...clubRule, version: "v1", postings: split };
+  const now = {
+    ...mine,
+    version: "v2",
+    postings: [split[0], { ...split[1], amount: "6.00" }, { ...split[2], amount: "-21.00" }],
+  };
+  for (const edited of [false, true]) {
+    const saved = [],
+      writes = [];
+    const { harness, render } = editor(
+      mine,
+      async (body) => {
+        saved.push(body);
+        writes.push({
+          id: "1",
+          path: "rules/operations/1",
+          body: JSON.stringify(body),
+          state: "failed",
+        });
+        return false;
+      },
+      undefined,
+      { now, writes },
+    );
+    const rows = (tree) => find(tree, (node) => node.type?.name === "PostingRows").props;
+    if (edited)
+      rows(render()).onChange([
+        split[0],
+        { ...split[1], amount: "7.00" },
+        { ...split[2], amount: "-22.00" },
+      ]);
+    submit(render());
+    await harness.settle();
+    find(
+      render(),
+      (node) => node.type === "button" && text(node) === "Keep my edits",
+    ).props.onClick();
+    assert.equal(rows(render()).rows[1].amount, edited ? "7.00" : "6.00");
+    harness.close();
+  }
 });

@@ -34,6 +34,8 @@ that fails and keep its output.
 - **Add** guesses from all earlier entries that resemble your words, and from what you typed for them, instead of copying the last one. An order gets the shop's category rather than one item's. An amount is filled in only when it repeats. Repayments, card bills, rewards and top-ups name the account the money went to or came from.
 - A number in **Explorer**'s search finds that exact amount, not part of one.
 - **Find Its Entries in Explorer** lists the account's entries from every month.
+- **Rules** is a table on wide screens, with **Schedule**, **Next due** and **Last paid** in columns you can sort. Phones keep the cards.
+- If a rule changes while you edit it, the editor shows what changed and lets you keep your edits.
 - **Send answer** is always available, and shows what is missing if you press it too early.
 - **Cancel reading** on a statement is now called **Discard**, because that is what it does.
 - **Same expense** says before you confirm that the app can't undo it.
@@ -62,6 +64,12 @@ that fails and keep its output.
 - **Finish it yourself** opens income, repayments and rewards as money that came in. Its form always took the money from the account.
 - **Add** knows a person by name when the account is called "Casey:Accounts Payable:Dinner". It took "Dinner" for the person, and then missed the word in "Dinner 450".
 - A payment date chosen just as a usual payment appears in **Add** no longer returns to today.
+- A weekly review reply is no longer thrown away and written again when something unrelated is saved.
+- An entry reopened in **Review** just after **Follow-up** can be saved, and unsent edits are kept.
+- **Keep as is** in **Review** holds until the entry itself changes.
+- **Settings** waits for the server's weekly review schedule, so a change to it is no longer ignored.
+- **Delete** no longer disappears from an entry when several saves happen at once.
+- The page no longer waits 12 seconds after a crash while its data is prepared.
 - Opening and closing an entry in a long account history no longer redraws every row.
 - **Queue** items no longer leave empty space for messages, and buttons stay in place when you press them.
 - The ledger check warning no longer covers buttons, and goes away while its item is open.

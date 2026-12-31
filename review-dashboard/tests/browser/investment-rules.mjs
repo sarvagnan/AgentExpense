@@ -1,6 +1,7 @@
 import { chooseAccount } from "./account-picker.mjs";
 import assert from "node:assert/strict";
 import { ruleOperation } from "./idle.mjs";
+import { expectRulesSort, ruleRow, sortRulesBy } from "./rules-list.mjs";
 
 /** The investment destination, saved rule and cash budget in every persona/engine/size. */
 export async function runInvestmentRules({
@@ -44,7 +45,7 @@ export async function runInvestmentRules({
   await published();
   await go("forecast/?section=rules");
   await expect(page.getByRole("button", { name: "New rule", exact: true })).toBeEnabled();
-  const row = (name) => page.getByRole("article", { name, exact: true });
+  const row = (name) => ruleRow(page, name);
   await expect(row("SIP contribution")).toContainText("Money set aside");
   await row("SIP contribution").getByRole("button", { name: "Edit rule", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Edit rule", exact: true }),
@@ -59,17 +60,14 @@ export async function runInvestmentRules({
   await ruleOperation(page, editor.getByRole("button", { name: "Save rule", exact: true }));
   await expect(editor).toHaveCount(0);
   await expect(row("SIP reserve contribution")).toContainText("Money set aside");
-  await page.getByRole("combobox", { name: "Sort rules", exact: true }).selectOption("amount");
-  await page.getByRole("combobox", { name: "Order", exact: true }).selectOption("desc");
+  await sortRulesBy(page, expect, "Amount", "descending");
   const names = await page.locator(".rules-list .rule-row h2").allTextContents();
   assert.ok(names.indexOf("SIP reserve contribution") < names.indexOf("Birch rent"));
   await published();
   await page.reload();
   await expect(page.getByRole("button", { name: "New rule", exact: true })).toBeEnabled();
   await expect(page.locator(".data-refresh-notice")).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Sort rules", exact: true })).toHaveValue(
-    "amount",
-  );
+  await expectRulesSort(page, expect, "Amount", "descending");
   await expect(row("SIP reserve contribution")).toContainText("5,000");
   await overflow("Investment rule list");
   await snap("investment-rules");

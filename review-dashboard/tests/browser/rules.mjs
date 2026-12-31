@@ -2,11 +2,13 @@ import { checkUnsettledText, chooseAccount, typeFullPath } from "./account-picke
 import { checkUsualBar } from "./usual-bar.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
 import { checkSkips } from "./skip-due-date.mjs";
+import { checkRulesTable, ruleRow } from "./rules-list.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { expectInjectedHttp } from "./expected-errors.mjs";
 import { apiGet, ruleOperation, waitDraft, freshRules, networkIdle } from "./idle.mjs";
 
 export async function runRules(args) {
@@ -342,8 +344,8 @@ async function checkRules({
   record("6c2 normal additions offer Edit rule, Don’t make a rule and Resume paused match");
   await go("forecast/?section=rules");
   await expect(page.getByRole("button", { name: "New rule", exact: true })).toBeEnabled();
-  await expect(page.getByRole("article", { name: "Birch rent", exact: true })).toBeVisible();
-  const row = (name) => page.getByRole("article", { name, exact: true });
+  const row = (name) => ruleRow(page, name);
+  await expect(row("Birch rent")).toBeVisible();
   await expect(row("Birch rent").locator(".rule-status")).toHaveText("On track");
   await expect(row("Fern rent").locator(".rule-status")).toHaveText("Already paid");
   await expect(row("Hawthorn dues").locator(".rule-status")).toHaveText("Due");
@@ -417,6 +419,18 @@ async function checkRules({
   await clickOp(editor().getByRole("button", { name: "Save rule", exact: true }));
   await expect(editor()).toHaveCount(0);
   await expect(row("Hawthorn annual dues")).toContainText("Yearly");
+  await checkRefusedEdit({
+    page,
+    base,
+    expect,
+    row,
+    editor,
+    clickOp,
+    snap,
+    overflow,
+    record,
+    seed,
+  });
   await row("Lantern journal").getByRole("button", { name: "Edit rule", exact: true }).click();
   const posting = (n) => editor().getByRole("group", { name: "Posting " + n, exact: true });
   await expect(posting(1).getByLabel("Cost covers", { exact: true })).toHaveValue("total");
@@ -501,6 +515,7 @@ async function checkRules({
   await reload();
   await expect(suggestions).not.toContainText("Olive workshop");
   await overflow("Rules");
+  if (width > 1100) await checkRulesTable({ page, expect, reload, overflow, record });
   await page.setViewportSize({ width: 320, height: 915 });
   await overflow("Rules at 320px");
   await page.setViewportSize({ width, height: width > 760 ? 1000 : 915 });
@@ -599,4 +614,63 @@ async function checkRules({
     await words().fill("");
     record("An unrelated writer leaves Usual and Save bill enabled on a valid cache");
   }
+}
+
+/** Another tab saves a rule while its editor is open: the typing goes on from the new rule. */
+async function checkRefusedEdit({
+  page,
+  base,
+  expect,
+  row,
+  editor,
+  clickOp,
+  snap,
+  overflow,
+  record,
+  seed,
+}) {
+  const amount = (dialog) => dialog.getByLabel(`Amount (${seed.currency})`, { exact: true });
+  const edit = (list) => list.getByRole("button", { name: "Edit rule", exact: true }).click();
+  const open = async () => {
+    await edit(row("Hawthorn annual dues"));
+    await editor().getByLabel("Description", { exact: true }).fill("Hawthorn yearly dues");
+  };
+  await open();
+  const other = await page.context().newPage();
+  await other.clock.install({ time: new Date("2026-11-02T12:00:00Z") });
+  await other.goto(base + "forecast/?section=rules");
+  await edit(ruleRow(other, "Hawthorn annual dues"));
+  const otherEditor = other.getByRole("dialog", { name: "Edit rule", exact: true });
+  await amount(otherEditor).fill("41.00");
+  await ruleOperation(other, otherEditor.getByRole("button", { name: "Save rule" }), 180000);
+  await expect(otherEditor).toHaveCount(0);
+  await other.close();
+  await page.route(
+    "**/api/rules/operations/*",
+    async (route) => {
+      expectInjectedHttp(page, route.request().url(), 409);
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await editor().getByRole("button", { name: "Save rule", exact: true }).click();
+  const notice = editor()
+    .getByRole("status")
+    .filter({ hasText: "This rule changed after you opened it" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toBeFocused();
+  await expect(notice).toContainText("Amount");
+  await expect(notice).toContainText("41");
+  await expect(editor().getByLabel("Description", { exact: true })).toHaveValue(
+    "Hawthorn yearly dues",
+  );
+  await overflow("Changed rule notice");
+  await snap("rules-changed-notice");
+  await notice.getByRole("button", { name: "Keep my edits", exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(amount(editor())).toHaveValue("41.00");
+  await clickOp(editor().getByRole("button", { name: "Save rule", exact: true }));
+  await expect(editor()).toHaveCount(0);
+  await expect(row("Hawthorn yearly dues")).toContainText("41.00");
+  record("A rule changed elsewhere shows what changed, and the open edit saves on top of it");
 }

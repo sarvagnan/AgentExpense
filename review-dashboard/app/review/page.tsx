@@ -2,7 +2,7 @@ import { MatchButton } from "../payment-match";
 import { dismissWrite, retryWrite, writeSnapshot, type DirectWrite } from "../live/direct-writes";
 import { useActionGuard } from "../live/interaction";
 import { ActionFeedback, PendingLabel } from "../live/pending-actions";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { dashboard } from "../data";
 import { entryHref } from "../entry-links";
 import { reviewKeys } from "../../scripts/account-metadata.mjs";
@@ -341,8 +341,34 @@ function CheckAgain({
     </>
   );
 }
+type Advanced = Record<string, { version: string; ticket: number }>;
+/** The rows as Follow-up left them, until a read that began after it arrives. */
+function advanceRows(data: Snapshot, advanced: Advanced): Snapshot {
+  if (!Object.keys(advanced).length) return data;
+  const now = (entry: Entry) => {
+    const next = Object.hasOwn(advanced, entry.version) && advanced[entry.version];
+    return next ? { ...entry, version: next.version } : entry;
+  };
+  return {
+    ...data,
+    items: data.items.map((item) => ({ ...item, entries: item.entries.map(now) })),
+    entries: Object.fromEntries(Object.entries(data.entries).map(([id, e]) => [id, now(e)])),
+  };
+}
 export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
-  const { data, error, ledgerBusy, refresh, readTicket, issued, receipts } = live;
+  const { data: loaded, error, ledgerBusy, refresh, readTicket, issued, receipts } = live;
+  const [advanced, setAdvanced] = useState<Advanced>({});
+  const data = useMemo(
+    () =>
+      loaded &&
+      advanceRows(
+        loaded,
+        Object.fromEntries(
+          Object.entries(advanced).filter(([, receipt]) => receipt.ticket >= readTicket),
+        ),
+      ),
+    [loaded, advanced, readTicket],
+  );
   const guard = useActionGuard();
   const entryForId = (id: string, snapshot = data) =>
     snapshot && Object.hasOwn(snapshot.entries, id) ? snapshot.entries[id] : undefined;
@@ -561,6 +587,26 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
     },
     [issued],
   );
+  /** Follow-up changes an entry's version and nothing in the entry. Rows, an open form and
+   * unsent edits that began from the version before it go on from the one it left. */
+  const rememberFollowup = (action: Action, result: ActionResult) => {
+    if (action.action !== "followup") return;
+    for (const { entry_id, before_version, after_version } of result.changes || []) {
+      if (!before_version || !after_version) continue;
+      const ticket = issued.current;
+      setAdvanced((old) => ({ ...old, [before_version]: { version: after_version, ticket } }));
+      setSelected((old) =>
+        old?.version === before_version ? { ...old, version: after_version } : old,
+      );
+      const edits = latestDrafts.current[entry_id];
+      if (edits?.version !== before_version) continue;
+      const next = { ...latestDrafts.current, [entry_id]: { ...edits, version: after_version } };
+      latestDrafts.current = next;
+      setDrafts(next);
+      persist(keys.drafts, next);
+    }
+  };
+  const followupSaved = useEffectEvent(rememberFollowup);
   const showPendingResult = useCallback((action: Action, result: ActionResult) => {
     const changes = result.changes || [];
     setRefused(result.refused_entries || {});
@@ -602,6 +648,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         return;
       if (running.current) return;
       rememberReviewed(action, detail.result);
+      followupSaved(action, detail.result);
       setOutbox(null);
       persist(outboxKey, null);
       if (action.entry_ids) showPendingResult(action, detail.result);
@@ -691,6 +738,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
           }
         }
       }
+      rememberFollowup(action, result);
       if (action.action === "import") {
         adoptDrafts(action.payload as Export);
         setPreview(null);

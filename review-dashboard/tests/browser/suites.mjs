@@ -37,6 +37,7 @@ import { runReview } from "./review.mjs";
 import { runWorkflows } from "./workflows.mjs";
 import { gzipSync } from "node:zlib";
 import { apiGet, networkIdle, trackRequests } from "./idle.mjs";
+import { ruleRow } from "./rules-list.mjs";
 
 const profiled = (run) => (tools, timed) => timed(run.name, () => run(tools));
 const weeklyReview = (tools, timed) =>
@@ -686,8 +687,7 @@ export async function runSuite({
           assert.equal((await api("drafts/" + draft)).state, "editing");
           record("Saves: Delete, Restore, Remove for good and Queue discard and restore");
           await go("forecast/?section=rules");
-          await page
-            .getByRole("article", { name: "Willow Energy", exact: true })
+          await ruleRow(page, "Willow Energy")
             .getByRole("button", { name: "Edit rule", exact: true })
             .click();
           const ruleEdit = page.getByRole("dialog", { name: "Edit rule", exact: true });

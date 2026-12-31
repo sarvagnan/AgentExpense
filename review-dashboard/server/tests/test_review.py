@@ -541,6 +541,33 @@ class ReviewTests(Fixture):
             ["separate", "check-again"] * 2,
         )
 
+    def test_keep_as_is_holds_until_the_entry_itself_changes(self):
+        one, two, line = self.separated()
+        rows = entries(self.load())
+        for row in rows:
+            if row["id"] in (one, two):
+                row["status"] = "pending"
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Two fictional pending entries")
+
+        def waiting():
+            items = snapshot(self.view)["items"]
+            return {i["id"] for i in items if i["kind"] == "pending"} & {one, two}
+
+        self.assertEqual(waiting(), {one, two})
+        # Both sides: only one of the two entries carries the link between them.
+        for kept in (one, two):
+            apply(self.settings, self.body("keep-pending", kept, entry_ids=[kept]))
+        self.assertEqual(waiting(), set())
+        self.check_again(line)
+        apply(self.settings, self.body("separate", one, two))
+        self.assertEqual(waiting(), set())
+        rows = entries(self.load())
+        next(e for e in rows if e["id"] == one)["notes"].append("A newer note")
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Edit one fictional entry")
+        self.assertEqual(waiting(), {one})
+
     def refuses_to_check_again(self, line):
         self.assertEqual(self.offered(), [])
         with self.assertRaisesRegex(ValueError, "deleted or merged"):

@@ -98,6 +98,13 @@ export function hookHarness(file, dependencies = {}, globals = {}) {
     useCallback(fn, deps) {
       return hooks.useMemo(() => fn, deps);
     },
+    // Calls the function of the latest render, as React does.
+    useEffectEvent(fn) {
+      const i = index++;
+      slots[i] ??= { call: (...args) => slots[i].fn(...args) };
+      slots[i].fn = fn;
+      return slots[i].call;
+    },
     // The harness exercises effects and I/O, with rendering at one priority.
     useDeferredValue(value) {
       return value;

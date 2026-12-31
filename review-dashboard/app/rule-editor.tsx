@@ -1,4 +1,4 @@
-import { retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
+import { dismissWrite, retryWrite, writeSnapshot, type DirectWrite } from "./live/direct-writes";
 import { useActionGuard } from "./live/interaction";
 import {
   useRetainedState,
@@ -14,6 +14,7 @@ import {
   ErrorText,
   Dialog,
   Icon,
+  accountLabel,
   money,
   dayLabel,
   evidenceHref,
@@ -26,11 +27,12 @@ import {
   complexRule,
   mainPostings,
   payer,
+  statusLabel,
   varyingDetails,
   ruleDestinations,
   unbalancedAmounts,
 } from "../scripts/recurring-ui.mjs";
-import { type Rule, type RulePosting, useRuleOperation } from "./live/rules-api";
+import { rulesApi, type Rule, type RulePosting, useRuleOperation } from "./live/rules-api";
 import type { ReviewLink } from "./review/weekly-api";
 import { SuggestionBanner } from "./review/suggestion-diff";
 const metadata = () => dashboard.meta.accounts;
@@ -50,8 +52,89 @@ const completePosting = (p: RulePosting) => ({
     : null,
 });
 const isAmount = (text: string) => /^-?[0-9]+(\.[0-9]+)?$/.test(text) && Number(text) !== 0;
+/** The saved rule in the shape of this form, so an edit can be compared with a newer rule. */
+function formOf(rule: Rule | undefined) {
+  const accounts = metadata(),
+    main = rule ? mainPostings(rule, accounts)[0] : null,
+    pay = rule ? payer(rule, accounts) : null,
+    date = rule?.date || localDate();
+  return {
+    description: rule?.description || "",
+    amount: main?.amount || "",
+    account: pay?.account || "",
+    category: main?.account || "",
+    mode: rule?.amount === "varies" ? ("varies" as const) : ("fixed" as const),
+    rows: rule && complexRule(rule, accounts) ? rule.postings : null,
+    every: rule?.schedule.every || ("month" as const),
+    interval: rule?.schedule.interval || 1,
+    date,
+    anchor: rule?.schedule["anchor-day"] || Number(date.slice(8)),
+    notes: rule?.notes?.join("\n") ?? "",
+    sources: rule?.evidence ?? [],
+    lifecycle: rule?.lifecycle || "active",
+  };
+}
+type Form = ReturnType<typeof formOf>;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const MONEY = ["amount", "account", "category", "mode", "rows"] as const;
+const FIELD_LABELS: [keyof Form, string][] = [
+  ["lifecycle", "Status"],
+  ["description", "Description"],
+  ["mode", "Amount type"],
+  ["amount", "Amount"],
+  ["account", "Paying account"],
+  ["category", "Category or investment"],
+  ["rows", "Amounts and accounts"],
+  ["every", "Schedule"],
+  ["interval", "Every"],
+  ["date", "Next date"],
+  ["anchor", "Day of month"],
+  ["notes", "Notes"],
+  ["sources", "Files and references"],
+];
+/** The edited form on top of a newer saved rule: what the person typed stays, the rest follows. */
+function rebase(typed: Form, before: Form | null, now: Form): Form {
+  const edited = (key: keyof Form) => !before || !same(typed[key], before[key]);
+  const next: Form = { ...typed, lifecycle: now.lifecycle };
+  const take = <K extends keyof Form>(key: K) => {
+    if (!edited(key)) next[key] = now[key];
+  };
+  // Split postings replace the simple fields, so they follow or stay as one.
+  if (typed.rows || before?.rows || now.rows) {
+    if (!MONEY.some(edited)) for (const key of MONEY) take(key);
+  } else for (const key of MONEY) take(key);
+  for (const key of ["description", "every", "interval", "date", "anchor", "notes"] as const)
+    take(key);
+  if (before)
+    next.sources = [
+      ...now.sources.filter(
+        (source) => typed.sources.includes(source) || !before.sources.includes(source),
+      ),
+      ...typed.sources.filter(
+        (source) => !before.sources.includes(source) && !now.sources.includes(source),
+      ),
+    ];
+  return next;
+}
+function shown(key: keyof Form, form: Form) {
+  const value = form[key];
+  if (key === "rows")
+    return (
+      form.rows
+        ?.map((p) => `${accountLabel(p.account)} ${money(Number(p.amount), p.commodity)}`)
+        .join(", ") || "Not split"
+    );
+  if (key === "lifecycle")
+    return form.lifecycle === "active" ? "Active" : statusLabel(form.lifecycle);
+  if (key === "mode") return form.mode === "varies" ? "Varies" : "Same each time";
+  if (key === "every") return form.every === "year" ? "Yearly" : "Monthly";
+  if (key === "date") return dayLabel(form.date);
+  if ((key === "account" || key === "category") && value) return accountLabel(String(value));
+  if (key === "notes") return form.notes.split("\n").filter(Boolean).join("; ") || "None";
+  return (Array.isArray(value) ? value.join("; ") : String(value)) || "None";
+}
 export function RuleEditor({
-  rule,
+  rule: opened,
   onClose,
   onSaved,
   review,
@@ -69,6 +152,9 @@ export function RuleEditor({
   useDocumentScrollLock();
   const guard = useActionGuard();
   const accounts = metadata();
+  // Read again after a refusal, so the edits below can go on from the rule as it is now.
+  const [current, setCurrent] = useState<{ after?: string; rule: Rule }>();
+  const rule = current && current.after === opened?.version ? current.rule : opened;
   const destinations = useMemo(() => new Set(ruleDestinations(accounts)), [accounts]);
   const allowPaying = useCallback(
     (path: string) => ["bank", "card", "cash", "wallet"].includes(accounts[path]?.kind || ""),
@@ -76,41 +162,30 @@ export function RuleEditor({
   );
   const complex = !!rule && complexRule(rule, accounts),
     main = rule ? mainPostings(rule, accounts)[0] : null,
-    pay = rule ? payer(rule, accounts) : null;
+    pay = rule ? payer(rule, accounts) : null,
+    saved = formOf(rule);
   const formKey = `rule-${rule?.id || "new"}-${review ? review.link.review_suggestion_id + "-" : ""}`;
   const [description, setDescription] = useRetainedState(
       formKey + "description",
-      rule?.description || "",
+      saved.description,
     ),
-    [amount, setAmount] = useRetainedState(formKey + "amount", main?.amount || ""),
-    [account, setAccount] = useRetainedState(formKey + "account", pay?.account || ""),
-    [category, setCategory] = useRetainedState(formKey + "category", main?.account || ""),
-    [every, setEvery] = useRetainedState<"month" | "year">(
-      formKey + "every",
-      rule?.schedule.every || "month",
-    ),
-    [interval, setInterval] = useRetainedState(formKey + "interval", rule?.schedule.interval || 1),
-    [date, setDate] = useRetainedState(formKey + "date", rule?.date || localDate()),
-    [anchor, setAnchor] = useRetainedState(
-      formKey + "anchor",
-      rule?.schedule["anchor-day"] || Number((rule?.date || localDate()).slice(8)),
-    );
-  const [mode, setMode] = useRetainedState<"fixed" | "varies">(
-    formKey + "mode",
-    rule?.amount === "varies" ? "varies" : "fixed",
-  );
-  const originalNotes = rule?.notes?.join("\n") ?? "";
+    [amount, setAmount] = useRetainedState(formKey + "amount", saved.amount),
+    [account, setAccount] = useRetainedState(formKey + "account", saved.account),
+    [category, setCategory] = useRetainedState(formKey + "category", saved.category),
+    [every, setEvery] = useRetainedState<"month" | "year">(formKey + "every", saved.every),
+    [interval, setInterval] = useRetainedState(formKey + "interval", saved.interval),
+    [date, setDate] = useRetainedState(formKey + "date", saved.date),
+    [anchor, setAnchor] = useRetainedState(formKey + "anchor", saved.anchor);
+  const [mode, setMode] = useRetainedState<"fixed" | "varies">(formKey + "mode", saved.mode);
+  const originalNotes = saved.notes;
   const [notes, setNotes] = useRetainedState(formKey + "notes", originalNotes);
   const noteLines = notes === originalNotes ? (rule?.notes ?? []) : notes ? notes.split("\n") : [];
   const invalidNote = nextOccurrenceNote.test(notes.replace(/[İı]/g, "i"));
   // The full postings replace the simple amount, account and category fields when set.
-  const [rows, setRows] = useRetainedState<RulePosting[] | null>(
-    formKey + "postings",
-    complex ? rule!.postings : null,
-  );
+  const [rows, setRows] = useRetainedState<RulePosting[] | null>(formKey + "postings", saved.rows);
   const full = !!rows,
     postingRows = rows?.map(completePosting) ?? [];
-  const savedSources = rule?.evidence ?? [];
+  const savedSources = saved.sources;
   const [sources, setSources] = useRetainedState<string[]>(formKey + "sources", savedSources);
   const [newSource, setNewSource] = useRetainedState(formKey + "new-source", "");
   const allSources = [...new Set([...sources, newSource.trim()].filter(Boolean))];
@@ -129,6 +204,7 @@ export function RuleEditor({
     "sources",
     "new-source",
     "version",
+    "base",
   ].map((key) => formKey + key);
   const [baseVersion, setBaseVersion] = useRetainedState<string | null>(
     formKey + "version",
@@ -137,35 +213,104 @@ export function RuleEditor({
   const [explanation, setExplanation] = useState("");
   const [question, setQuestion] = useState<string>();
   const [keptOnOpen, setKeptOnOpen] = useState(() => hasRetained(fields));
+  // The saved rule these edits began from. An older kept edit has only its version.
+  const [base, setBase] = useRetainedState<{ version?: string; form: Form } | null>(
+    formKey + "base",
+    { version: rule?.version, form: saved },
+  );
+  const began = () => {
+    setBaseVersion(baseVersion);
+    setBase(base);
+  };
   const stale = !!rule && !!baseVersion && baseVersion !== rule.version;
+  const typed: Form = {
+      description,
+      amount,
+      account,
+      category,
+      mode,
+      rows,
+      every,
+      interval,
+      date,
+      anchor,
+      notes,
+      sources,
+      lifecycle: saved.lifecycle,
+    },
+    before = base?.version === baseVersion ? base!.form : null,
+    merged = stale ? rebase(typed, before, saved) : typed;
+  const changes = stale
+    ? FIELD_LABELS.filter(([key]) => !same((before ?? typed)[key], saved[key])).map(
+        ([key, label]) => ({
+          key,
+          label,
+          before: before && shown(key, before),
+          now: shown(key, saved),
+          yours: same(merged[key], saved[key]) ? null : shown(key, merged),
+        }),
+      )
+    : [];
   const close = () => {
     clearRetained(fields);
     onClose();
   };
+  const fill = (form: Form) => {
+    setDescription(form.description);
+    setAmount(form.amount);
+    setAccount(form.account);
+    setCategory(form.category);
+    setEvery(form.every);
+    setInterval(form.interval);
+    setDate(form.date);
+    setAnchor(form.anchor);
+    setMode(form.mode);
+    setNotes(form.notes);
+    setRows(form.rows);
+    setSources(form.sources);
+    setBaseVersion(rule?.version || null);
+    setBase({ version: rule?.version, form: saved });
+  };
   const discard = () => {
     setKeptOnOpen(false);
-    setDescription(rule?.description || "");
-    setAmount(main?.amount || "");
-    setAccount(pay?.account || "");
-    setCategory(main?.account || "");
-    setEvery(rule?.schedule.every || "month");
-    setInterval(rule?.schedule.interval || 1);
-    setDate(rule?.date || localDate());
-    setAnchor(rule?.schedule["anchor-day"] || Number((rule?.date || localDate()).slice(8)));
-    setMode(rule?.amount === "varies" ? "varies" : "fixed");
-    setNotes(originalNotes);
-    setRows(complex ? rule!.postings : null);
-    setSources(savedSources);
+    fill(saved);
     setNewSource("");
-    setBaseVersion(rule?.version || null);
     clearRetained(fields);
   };
+  const notice = useRef<HTMLDivElement>(null);
+  /** A refused save leaves the form as typed. Read the rule again to go on from it. */
+  async function readCurrent() {
+    if (!rule || review) return;
+    const refused = writeSnapshot().findLast(
+      (item) =>
+        item.path.startsWith("rules/operations/") &&
+        JSON.parse(item.body).rule_id === rule.id &&
+        item.state === "failed" &&
+        !item.outcomeUnknown,
+    );
+    if (!refused) return;
+    const now = await rulesApi
+      .list()
+      .then((data) => data.rules.find((item) => item.id === rule.id))
+      .catch(() => undefined);
+    if (!now?.version || now.version === rule.version || !guard.mounted()) return;
+    // The notice replaces the refusal, whose Retry could only be refused again.
+    dismissWrite(refused.id);
+    op.clearError();
+    began();
+    setCurrent({ after: opened?.version, rule: now });
+  }
+  useEffect(() => {
+    // Never while the person is typing: the line above Save then says where to look.
+    if (stale && !document.activeElement?.matches("input, textarea, select"))
+      notice.current?.focus();
+  }, [stale]);
   // Buttons change these fields without a change event, so they record the edit themselves.
   const touched =
     <T,>(set: (value: T) => void) =>
     (value: T) => {
       guard.touch();
-      setBaseVersion(baseVersion);
+      began();
       set(value);
     };
   const saveTicket = useRef<number | null>(null);
@@ -293,11 +438,8 @@ export function RuleEditor({
           ...review?.link,
         }
       : { action: "made", rule: { ...patch, status: "confirmed" } };
-    if (
-      (await op.operate(body, retainedSnapshot(fields))) &&
-      guard.unchanged(ticket) &&
-      latest.current === submitted
-    ) {
+    if (!(await op.operate(body, retainedSnapshot(fields)))) await readCurrent();
+    else if (guard.unchanged(ticket) && latest.current === submitted) {
       clearRetained(fields);
       onClose();
     }
@@ -344,7 +486,7 @@ export function RuleEditor({
       <form
         onChangeCapture={(event) => {
           // Searching for an account changes nothing until one is chosen.
-          if (!(event.target as Element).closest(".account-picker")) setBaseVersion(baseVersion);
+          if (!(event.target as Element).closest(".account-picker")) began();
         }}
         {...guard.interaction}
         className="settings-form rule-editor"
@@ -357,20 +499,49 @@ export function RuleEditor({
         <div className="settings-body">
           {review && <SuggestionBanner before={review.baseline} after={review.form} />}
           {(stale || keptOnOpen) && (
-            <div className="live-notice" role="status">
+            <div className="live-notice" role="status" tabIndex={-1} ref={notice}>
               <div>
                 {stale && (
                   <>
-                    <strong>The saved rule changed</strong>
+                    <strong>This rule changed after you opened it</strong>
+                    {changes.length ? (
+                      <ul className="rule-changes">
+                        {changes.map((change) => (
+                          <li key={change.key}>
+                            {change.label}:{" "}
+                            {change.before === null
+                              ? change.now
+                              : `${change.before} → ${change.now}`}
+                            {change.yours !== null && `. You have ${change.yours}, which stays.`}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p>Nothing in this form changed.</p>
+                    )}
                     <p>
-                      Your kept edits are still below. Compare or copy them before starting from the
-                      current saved rule.
+                      Keep my edits leaves what you typed and takes the rest from the saved rule.
+                      Nothing is saved until you choose Save rule.
                     </p>
                   </>
                 )}
-                <button type="button" className="button" onClick={discard}>
-                  Discard kept edits
-                </button>
+                <div className="rule-actions">
+                  {stale && (
+                    <button
+                      type="button"
+                      className="button primary"
+                      onClick={() => {
+                        guard.touch();
+                        fill(merged);
+                      }}
+                    >
+                      Keep my edits
+                    </button>
+                  )}
+                  <button type="button" className="button" onClick={discard}>
+                    Discard kept edits
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -440,7 +611,8 @@ export function RuleEditor({
                   void op
                     .operate({ action: "bill-removed", rule_id: rule.id, version: rule.version })
                     .then((ok) => {
-                      if (ok && guard.unchanged(ticket)) onClose();
+                      if (!ok) void readCurrent();
+                      else if (guard.unchanged(ticket)) onClose();
                     });
                 }}
               >
@@ -600,7 +772,11 @@ export function RuleEditor({
             onChange={touched(setSources)}
           />
           <div className="action-error-slot">
-            <ErrorText className="live-error">{op.error}</ErrorText>
+            <ErrorText className="live-error">
+              {stale && !review && !op.error
+                ? "This rule changed after you opened it. Choose what to do at the top of this form."
+                : op.error}
+            </ErrorText>
           </div>
           {review && op.error === "Suggestion is out of date" && (
             <div className="weekly-activity">

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { checkUsualBar } from "./usual-bar.mjs";
 import { apiGet, ruleOperation, freshRules, networkIdle } from "./idle.mjs";
+import { ruleRow } from "./rules-list.mjs";
 
 export async function runVarying({
   page,
@@ -59,7 +60,7 @@ export async function runVarying({
   const openRules = async () => {
     await go("forecast/?section=rules");
     await expect(page.getByRole("button", { name: "New rule", exact: true })).toBeEnabled();
-    return page.getByRole("article", { name: "Hearth Energy", exact: true });
+    return ruleRow(page, "Hearth Energy");
   };
   await go("add/");
   await type("Hearth Energy");
@@ -179,7 +180,7 @@ export async function runVarying({
   await expect(editor).toHaveCount(0);
   assert.equal((await rule()).bill, null);
   await snap("varying-rules-estimate");
-  row = page.getByRole("article", { name: "Hearth Energy", exact: true });
+  row = ruleRow(page, "Hearth Energy");
   await row.getByRole("button", { name: "Edit rule", exact: true }).click();
   editor = page.getByRole("dialog", { name: "Edit rule", exact: true });
   await editor.getByLabel("Same each time", { exact: true }).check();

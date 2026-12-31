@@ -121,16 +121,20 @@ def version(entry, touched):
     return digest([entry, touched.get(entry["id"])])
 
 
-def pending_versions(lines, actual, touched):
-    """Carry a keep decision across filing the cited export only.
-    Compare the entire entry with its original evidence restored. A later
-    financial edit, note, replacement file or decision still invalidates it.
+def kept_as_is(lines, actual):
+    """The Keep as is answers, each as the version it was given for and its audit line.
+
+    An answer about the entry replaces it. One about its pair does not. Filing the cited
+    export carries it: compare the entire entry with its original evidence restored.
     """
     kept = {}
     for line in lines:
-        if line["kind"] == "review-action" and line["action"] == "keep-pending":
+        if line["kind"] == "review-action":
             for change in line["changes"]:
-                kept[change["entry_id"]] = change["after_version"]
+                if line["action"] == "keep-pending":
+                    kept[change["entry_id"]] = change["after_version"], line["id"]
+                elif change.get("decision"):
+                    kept.pop(change["entry_id"], None)
         elif line["kind"] == "change" and line.get("note") == "Filed historical export":
             for edit in line["entries"]:
                 key = edit["id"]
@@ -139,13 +143,19 @@ def pending_versions(lines, actual, touched):
                 if key not in kept or not entry or set(fields) != {"evidence"}:
                     continue
                 evidence = fields["evidence"]
-                if (
-                    entry["evidence"] == evidence["after"]
-                    and version(dict(entry, evidence=evidence["before"]), touched)
-                    == kept[key]
+                if entry["evidence"] == evidence["after"] and still_kept(
+                    dict(entry, evidence=evidence["before"]), kept
                 ):
-                    kept[key] = version(entry, touched)
+                    kept[key] = digest([entry, kept[key][1]]), kept[key][1]
     return kept
+
+
+def still_kept(entry, kept):
+    """Until the entry changes. A later decision about its pair leaves it as it was."""
+    if entry["id"] not in kept:
+        return False
+    after, line_id = kept[entry["id"]]
+    return digest([entry, line_id]) == after
 
 
 def review_postings(entry, points):
@@ -461,17 +471,13 @@ def recent_doubts(lines, identities, at):
     }
 
 
-def waiting_item(entry, entry_summary, accounts, doubts, paired, kept_pending):
+def waiting_item(entry, entry_summary, accounts, doubts, paired, kept):
     identity = entry["id"]
     pending = entry["status"] == "pending"
     if identity in paired or not (pending or identity in doubts):
         return None
     public = entry_summary(identity)
-    if (
-        pending
-        and identity in kept_pending
-        and kept_pending[identity] == public["version"]
-    ):
+    if pending and still_kept(entry, kept):
         return None
     details = pending_details(entry, public, accounts) if pending else {}
     if identity in doubts:
@@ -521,7 +527,7 @@ def snapshot(
     accounts = documents[root / "data/accounts.json"]["accounts"]
     points = points_codes(accounts)
     by_id = {e["id"]: e for e in actual}
-    kept_pending = pending_versions(lines, by_id, touched)
+    kept = kept_as_is(lines, by_id)
     bank_members = statement_members(documents, root)
     public = {}
 
@@ -562,9 +568,7 @@ def snapshot(
                 )
             )
     for entry in actual:
-        if item := waiting_item(
-            entry, entry_summary, accounts, doubts, paired, kept_pending
-        ):
+        if item := waiting_item(entry, entry_summary, accounts, doubts, paired, kept):
             items.append(item)
     for statement in statements:
         for row in statement.get("members", []):
@@ -679,7 +683,7 @@ def snapshot(
 def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
     """Build only the entry summaries and waiting items needed for ``target_ids``."""
     _, touched = decision_state(lines)
-    kept_pending = pending_versions(lines, actual, touched)
+    kept = kept_as_is(lines, actual)
     accounts = documents[root / "data/accounts.json"]["accounts"]
     points = points_codes(accounts)
     bank_members = statement_members(documents, root)
@@ -702,7 +706,7 @@ def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
     items = []
     for identity in selected_ids:
         if item := waiting_item(
-            actual[identity], public.__getitem__, accounts, doubts, paired, kept_pending
+            actual[identity], public.__getitem__, accounts, doubts, paired, kept
         ):
             items.append(item)
     return dict(entries=public, items=items), touched
