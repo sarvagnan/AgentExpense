@@ -199,6 +199,9 @@
   color: var(--warning);
   font-weight: 600;
 }
+.draft-status.state-stopped {
+  font-weight: 600;
+}
 .draft-status.state-added {
   color: var(--positive);
 }
@@ -224,6 +227,10 @@
 .draft-question label > strong,
 .just-added-row .result-note {
   white-space: pre-line;
+}
+.draft-question label > strong {
+  display: block;
+  margin-block-end: var(--space-1);
 }
 .draft-question .button {
   justify-self: start;
@@ -1875,12 +1882,15 @@ html:has(.add-page) {
   gap: var(--space-1);
 }
 .queue-pieces small {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary);
 }
 .piece-conflict {
   color: var(--warning);
   border-color: var(--warning);
+}
+.answer-note[role="alert"] {
+  color: var(--negative);
 }
 .queue-next {
   padding-bottom: var(--space-4);
@@ -2054,12 +2064,35 @@ html:has(.add-page) {
 .ledger-check-note:empty {
   display: none;
 }
-/* One reserved slot under Apply: the ledger check's wait or the applying status arrives in it, moving nothing below. */
-.statement-apply-note {
-  min-height: calc(3 * 18px + 8px);
-}
+/* Under Apply: the ledger check's wait, the applying status or an error, each only while it applies. */
 .statement-apply-note > p {
   margin: 8px 0 0;
+}
+/* In Apply's dialog the save's progress takes the place of the last sentence, so no button moves. */
+.statement-apply-message {
+  display: grid;
+}
+.statement-apply-message > * {
+  grid-area: 1 / 1;
+}
+.statement-apply-message:has(> .action-feedback:not(:empty)) > p {
+  visibility: hidden;
+}
+/* In a Queue item and its cards a message comes after the buttons, and takes room only while it shows. */
+:is(.queue-next, .receipt-inline, .rule-saved, .statements-page)
+  :is(.action-feedback, .action-error-slot) {
+  block-size: auto;
+  min-block-size: 0;
+  max-block-size: none;
+  padding-block: 0;
+}
+:is(.queue-next, .receipt-inline, .rule-saved, .statements-page)
+  :is(.action-feedback, .action-error-slot):empty {
+  display: none;
+}
+:is(.queue-next, .receipt-inline, .rule-saved) :is(.action-feedback, .action-error-slot),
+.statement-messages > * {
+  margin-block-start: var(--space-2);
 }
 .ledger-check-detail .queue-next > p {
   margin: 0 0 8px;
@@ -2116,9 +2149,12 @@ html:has(.add-page) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
 }
-.statement-session-heading > .action-feedback {
+.statement-session-heading > .statement-messages {
   grid-column: 1 / -1;
   grid-row: 2;
+}
+.statement-session-heading > .statement-messages:not(:has(> :not(:empty))) {
+  display: none;
 }
 .statement-session-heading > .statement-actions {
   grid-column: 2;
@@ -2133,7 +2169,7 @@ html:has(.add-page) {
     grid-column: 1;
     grid-row: 2;
   }
-  .statement-session-heading > .action-feedback {
+  .statement-session-heading > .statement-messages {
     grid-row: 3;
   }
 }
@@ -2172,9 +2208,29 @@ html:has(.add-page) {
   flex-wrap: wrap;
 }
 
+/* Wide enough for "Stopping…", so the press never resizes it. */
+.stop-agent .button {
+  min-inline-size: 12ch;
+}
+.stop-agent .button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+.stop-agent > .live-error {
+  margin-block-start: var(--space-2);
+}
+/* Alone in its row, so that a refusal under the button cannot move it sideways. */
+.detail-footer > .stop-agent {
+  flex: 1 1 100%;
+  display: grid;
+  justify-items: end;
+}
 .agent-progress {
   margin-block: var(--space-2);
   overflow-wrap: anywhere;
+}
+.statement-current > .agent-progress {
+  margin-inline: 16px;
 }
 .agent-progress p {
   margin-block: 0 var(--space-2);

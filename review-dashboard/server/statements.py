@@ -18,8 +18,10 @@ import tempfile
 import threading
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
+import agent
 import agent_timeouts
 from agent import now
+from agent_stop import AgentStops, FINISHED
 from draft_time import client_context, ensure_context
 from settings import APPLICATION
 from transactions import Transaction
@@ -287,6 +289,7 @@ class Statements:
         # The worker's test: True when an agent reading must move to its agent lane.
         self.defer_agent = None
         self.changed = threading.Condition(self.mutex)
+        self.stops = AgentStops(self.mutex)
         self.save_progress = None
         self.in_flight = set()
         self.discard_pending = set()
@@ -361,6 +364,8 @@ class Statements:
                 if prior.get("handover_until", "") > session.get("handover_until", ""):
                     session["handover_until"] = prior["handover_until"]
                     session["handover_draft"] = prior["handover_draft"]
+            if self.stops.stopping(session["id"]):
+                session["stop_requested"] = True  # A restart still finds the Stop.
             session["updated_at"] = now()
             if "plan" in session:
                 session["checklist_revision"] = checklist_revision(session)
@@ -945,10 +950,22 @@ class Statements:
             ]
         self.put(session)
 
+    def stopped(self, session):
+        """The owner stopped the agent's reading: the file waits for Retry."""
+        with self.mutex:
+            self.stops.close(session["id"])
+            session.pop("stop_requested", None)
+            if run := session.pop("reading_run", None):
+                agent.stopped(run)
+                session["runs"].append(run)
+            agent_timeouts.reset(session)
+            session.update(
+                state="couldnt_read", failure_reason="stopped", error=None, waiting=None
+            )
+            self.put(session)
+
     def read_agent(self, session, *, cancel=None):
         """Unknown formats use the same FIFO/pause, with no parser repair fallback."""
-        import agent
-
         if session.get("no_agent"):
             raise ValueError(
                 "This statement needs a new reading. Remove it and add the file again."
@@ -1003,15 +1020,26 @@ class Statements:
                 return
             pause = getattr(self, "agent_pause", None)
             selected = (pause.select() or self.settings) if pause else self.settings
-            session["reading_run"] = agent.started_run(selected)
-            self.put(session)
+            session.pop("stop_requested", None)
+            with self.mutex:
+                session["reading_run"] = agent.started_run(selected)
+                stop = self.stops.open(
+                    session["id"],
+                    session["queued_at"],
+                    *([] if cancel is None else [cancel]),
+                )
+                self.put(session)
             try:
                 answer, record = agent.run(
-                    selected, task, self.folder(session["id"]), cancel=cancel
+                    selected, task, self.folder(session["id"]), cancel=stop
                 )
+                stop.accept(record, FINISHED)
             except agent.AgentFailure as exc:
                 session.pop("reading_run", None)
                 session["runs"].append(exc.record)
+                if stop.settle(FINISHED):
+                    self.stopped(session)
+                    return
                 if cancel is not None and cancel.is_set():
                     agent_timeouts.reset(session)
                     session["runs"][-1].update(
@@ -1625,6 +1653,8 @@ class Statements:
                 logging.getLogger(__name__).exception(
                     "Pending statement checklist could not be refreshed"
                 )
+            if s["state"] == "reading" and s.get("stop_requested"):
+                self.stopped(s)
             if s["state"] == "reading" and s.get("reading_run"):
                 run = s.pop("reading_run")
                 run.update(
@@ -1853,6 +1883,7 @@ class Statements:
             self.put(s)
         finally:
             self.in_flight.discard(s["id"])
+            self.stops.close(s["id"])
         return True
 
     def file_others(self, s):

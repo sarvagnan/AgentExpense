@@ -81,6 +81,7 @@ ledger locations are refused.
 | POST `api/drafts/{id}/save` | JSON `{client_time, client_zone}`; save time and FIFO queue |
 | POST `api/drafts/{id}/answer` | `{answer: "…"}` from question state; queue again |
 | POST `api/drafts/{id}/retry` | Failed draft or receipt reading; reset timeout/check-repair counts and requeue; resolved fixes refuse Retry |
+| POST `api/drafts/{id}/stop` | `{attempt}`, the item’s `queued_at`; [stop the agent](#stopping-the-agent) on a working item or its receipt reading |
 | POST `api/drafts/{id}/receipt-dismiss` | End a failed receipt reading; keep its saved payment/evidence and queue a record-only dismissal audit |
 | DELETE `api/drafts/{id}` | Move an unfinished item to Trash (204) |
 
@@ -227,6 +228,25 @@ audit record is committed; if the ledger itself is invalid, that ordinary record
 stays pending until a correction lets verification pass. Connection, authentication and usage-limit failures
 retain the shared provider pause.
 
+### Stopping the agent
+
+The owner’s Stop works on every item the agent is working on: an addition, Fix in
+words, a ledger-check fix, a statement and a background receipt. The item then shows
+Stopped, with its words, files, answers and earlier runs, and the actions of a failed
+one. The run’s outcome is `stopped`. It is no failure: nothing pauses, no timeout
+counts and no `failed` audit line is written.
+
+`agent_stop.py` decides who wins, under the mutex of the drafts or the statements. A
+Stop that comes before the worker accepts the agent’s answer ends the run, and the
+answer is dropped. After that the Stop answers 409, “Too late to stop. It is being
+saved.”, and the save finishes. The request names the attempt by its `queued_at`, so a
+late Stop never ends the run that Retry started. The route waits up to three seconds
+for the agent’s processes to end, then returns the item. `stop_requested` is stored, so
+a restart in between leaves the item Stopped instead of running it again.
+
+Stopped is stored as `state: "failed"` with `stopped: true` (also in
+`receipt_reading`), and for a statement as `state: "couldnt_read"` with
+`failure_reason: "stopped"`. Read each flag together with its state.
 
 The gate runs offline checks, then one fictional live probe for a new fingerprint
 (adapter/interface/program/version, flags, model, effort, allow-lists and policy source).
@@ -377,6 +397,7 @@ source citations, signed bank summaries, overlap and start-date rules.
 | POST `api/statements/{id}/review` | Found statement → checklist |
 | PATCH `api/statements/{id}/rows/{serial}` | `{action:"match",entry_id}`, `{action:"account",account}`, `{action:"pending"}` or `{action:"reset"}` |
 | POST `api/statements/{id}/apply` | Queue checked apply, 202; all needs-you rows must be decided |
+| POST `api/statements/{id}/stop` | `{attempt}`, the session’s `queued_at`; [stop the agent](#stopping-the-agent) reading this file |
 | DELETE `api/statements/{id}` | Move the session to Trash and cancel reading, 204 |
 | POST `api/statements/{id}/restore` | Restore a discarded session |
 | POST `api/drafts/{id}/statements` | Hand recognised evidence over; soft discard draft |
@@ -416,6 +437,7 @@ records cancellation before or after arrival; the same token cannot create a lat
 session. Upload ownership stays in the app across route changes. A full browser
 departure during transmission warns about the unfinished upload.
 
+`POST statements/{id}/stop` ends the agent’s reading and keeps the file, for Retry.
 `DELETE statements/{id}` also cancels reading without waiting for extraction;
 late reader results cannot resurrect a discarded or restored generation.
 `POST statements/{id}/cancel` cancels queued Apply until `apply_started` is true.

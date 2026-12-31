@@ -269,13 +269,17 @@ def read(worker, draft):
             return
     for source in reading["sources"]:
         safe_evidence(settings.ledger, source)
+    from agent_stop import FINISHED, SAVING
+
     cancel = threading.Event()
+    stop = worker.drafts.agent_run(draft, cancel)
     worker.receipt_cancellations[reading["entry_id"]] = cancel
     task = {**draft, "receipt_task": reading}
     try:
         answer, run = agent.run(
-            settings, task, worker.drafts.folder(draft["id"]), cancel=cancel
+            settings, task, worker.drafts.folder(draft["id"]), cancel=stop
         )
+        stop.accept(run, SAVING)
     except agent.AgentFailure as exc:
         worker.receipt_cancellations.pop(reading["entry_id"], None)
         if cancel.is_set():
@@ -284,6 +288,9 @@ def read(worker, draft):
         reading["run"] = exc.record
         reading.setdefault("runs", []).append(exc.record)
         reading.setdefault("attempt_runs", []).append(exc.record)
+        if stop.settle(FINISHED):
+            worker.drafts.stopped(draft)
+            return
         if exc.kind == "timeout":
             if agent_timeouts.failed(reading, exc.kind):
                 message = agent_timeouts.reason(settings.timeout, receipt=True)

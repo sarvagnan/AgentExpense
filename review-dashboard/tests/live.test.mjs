@@ -410,6 +410,24 @@ test("each draft state renders its content and permitted actions", async () => {
 
   assert.match(render({}), /The agent is reading this item/);
   assert.doesNotMatch(render({}), /Discard/);
+  assert.match(render({}), />Stop<\/button>/);
+  assert.match(render({ stop_requested: true }), />Stopping…<\/button>/);
+  assert.match(
+    render({ ledger_fix: { state: "working", title: "Fix" }, correction: info }),
+    />Stop</,
+  );
+  assert.match(
+    render({ proposal: { entry: null } }),
+    /aria-disabled="true"[^>]*>Stop<.*Too late to stop/,
+  );
+  // A Stop is remembered with the state it belongs to: an answer later leaves no trace of it.
+  for (const state of ["queued", "question"])
+    assert.doesNotMatch(render({ state, stopped: true, stop_requested: true }), /[Ss]top/);
+  const stopped = render({ state: "failed", stopped: true });
+  assert.match(stopped, /You stopped the agent/);
+  assert.doesNotMatch(stopped, /couldn’t|>Stop</);
+  for (const name of ["Discard", "Finish it yourself", "Retry"])
+    assert.match(stopped, new RegExp(`>${name}</button>`));
   assert.match(render({ state: "queued" }), /waiting for the agent to start/);
   assert.match(render({ waiting: "Waiting for a clean ledger" }), /Waiting for a clean ledger/);
   assert.match(

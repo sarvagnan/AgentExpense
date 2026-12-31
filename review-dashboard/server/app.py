@@ -134,6 +134,8 @@ API_READ_SLOTS = 16
 API_WRITE_SLOTS = 8
 API_TYPING_SLOTS = 4
 API_COMMITTED_READ_SLOTS = 8
+# How long a Stop waits for the agent to end before it answers.
+STOP_WAIT = 3
 GZIP_MINIMUM_SIZE = 1024
 COMMITTED_GET = re.compile(
     r"/api/(?:accounts/details|drafts|entries/[^/]+/retention|review(?:/details|/weekly|/sources/[^/]+)?"
@@ -205,6 +207,12 @@ class UnsentAnswer(BaseModel):
     question_index: int = Field(ge=0)
     updated_at: int = Field(default=0, ge=0)
     answer: str = Field(max_length=100_000)
+
+
+class StopAgent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # The item's queued time when it was shown: an old Stop never ends a later attempt.
+    attempt: str = Field(min_length=1, max_length=100)
 
 
 class CurrencyChange(BaseModel):
@@ -362,14 +370,14 @@ FORMAT3_REVIEW_ROUTE = re.compile(
 FORMAT3_DRAFT_ROUTE = re.compile(
     r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|bill|continue|interpret|answer|"
     r"unsent-answer|currency|approve-accounts|claim|hand-form|release|resolve-refusal|retry|"
-    r"cancel-edit|receipt-choice|receipt-dismiss|"
+    r"cancel-edit|receipt-choice|receipt-dismiss|stop|"
     r"files(?:/[^/]+)?|uploads/[^/]+))?"
 )
 FORMAT3_EDIT_ROUTE = re.compile(
     r"/api/entries/[a-f0-9]{16}/(?:correction-form|corrections/[a-f0-9]{32})"
 )
 FORMAT3_STATEMENT_ROUTE = re.compile(
-    r"/api/statements(?:/[a-f0-9]{32}/(?:unlock|account|mapping|retry|review|rows/[^/]+|"
+    r"/api/statements(?:/[a-f0-9]{32}/(?:unlock|account|mapping|retry|stop|review|rows/[^/]+|"
     r"apply|cancel)|/uploads/[a-f0-9]{32})?|/api/drafts/[a-f0-9]{32}/statements|"
     r"/api/setup/(?:import|statements/[a-f0-9]{32}/account)"
 )
@@ -1270,6 +1278,13 @@ def create_app(
         except (FileNotFoundError, ValueError):
             raise HTTPException(404, "Unknown item")
 
+    def stop_settled(owner, identity):
+        """Answer once the agent has ended, so the page shows Stopped at once. The Stop is
+        kept already: an agent that takes longer still ends, and the next poll shows it."""
+        owner.changed.wait_for(
+            lambda: not owner.stops.stopping(identity), timeout=STOP_WAIT
+        )
+
     def require(draft, *states):
         if draft.get("discard_requested"):
             raise HTTPException(409, "This item is waiting to move to Trash")
@@ -1287,6 +1302,7 @@ def create_app(
     def queue(draft, proposal=None):
         draft.pop("refusal", None)
         draft.pop("prepared_choices", None)
+        draft.pop("stopped", None)
         draft.update(
             state="queued",
             save_attempt=now(),
@@ -2948,7 +2964,8 @@ def create_app(
                 )
             draft.setdefault(
                 "hand_reason",
-                (worker.pause.status() or {}).get("reason")
+                (draft.get("stopped") and "stopped by the owner")
+                or (worker.pause.status() or {}).get("reason")
                 or (draft.get("runs") or [{}])[-1].get("failure_kind")
                 or {
                     "queued": "waiting for the agent",
@@ -3177,6 +3194,7 @@ def create_app(
         with drafts.mutex:
             draft = get(identity)
             if draft.get("receipt_reading", {}).get("state") == "failed":
+                draft["receipt_reading"].pop("stopped", None)
                 draft["receipt_reading"].update(
                     state="queued",
                     queued_at=now(),
@@ -3237,6 +3255,23 @@ def create_app(
                         file_ids=[f["id"] for f in locked],
                     )
                 raise HTTPException(409, detail) from exc
+
+    @app.post("/api/drafts/{identity}/stop")
+    def stop_agent(identity: str, body: StopAgent):
+        with drafts.mutex:
+            draft = get(identity)
+            reading = draft.get("receipt_reading", {})
+            item = reading if draft["state"] == "added" else draft
+            if (
+                item.get("state") != "failed"
+                or not item.get("stopped")
+                or item["queued_at"] != body.attempt
+            ):
+                with value_error_response(409):
+                    drafts.stops.request(identity, body.attempt)
+                drafts.put(draft)
+                stop_settled(drafts, identity)
+            return public(get(identity))
 
     @app.post("/api/drafts/{identity}/receipt-dismiss")
     def dismiss_receipt(identity: str):
@@ -3530,6 +3565,7 @@ def create_app(
             "error",
             "duplicate_of",
             "trashed_at",
+            "failure_reason",
         )
         item = {k: session[k] for k in keys if k in session}
         if statement := session.get("statement"):
@@ -3715,6 +3751,21 @@ def create_app(
             statements.put(session, force=True)
         worker.wake.set()
         return session
+
+    @app.post("/api/statements/{identity}/stop")
+    def stop_statement(identity: str, body: StopAgent):
+        with statements.mutex:
+            session = statement_get(identity)
+            if (
+                session["state"] != "couldnt_read"
+                or session.get("failure_reason") != "stopped"
+                or session["queued_at"] != body.attempt
+            ):
+                with value_error_response(409):
+                    statements.stops.request(identity, body.attempt)
+                statements.put(session)
+                stop_settled(statements, identity)
+            return statement_get(identity)
 
     @app.post("/api/statements/{identity}/review")
     def review_statement(identity: str):

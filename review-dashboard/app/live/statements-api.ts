@@ -88,6 +88,10 @@ export type StatementSession = {
   duplicate_of?: string;
   apply_started?: boolean;
   failure_reason?: string;
+  queued_at?: string;
+  /** The agent's run on this file now. */
+  reading_run?: { start: string };
+  stop_requested?: boolean;
   checklist_revision?: string;
   replanned?: { time: string; reset: number };
   /** The list only: the ledger changed since this checklist was made. Opening it rebuilds it. */
@@ -136,6 +140,7 @@ export type StatementQueueItem = Pick<
   | "error"
   | "discarded_until"
   | "duplicate_of"
+  | "failure_reason"
   | "trashed_at"
 > & {
   statement?: Pick<
@@ -160,12 +165,14 @@ const readList = conditionalList<StatementList>("statements");
 // Older servers ignore the view. Drop their rows and plans before caching or
 // comparing the poll, including when a tab spans an upgrade or rollback.
 export function statementCaption(s: StatementQueueItem): StatementQueueItem {
-  const { id, state, original_name, created_at, error, duplicate_of, trashed_at, statement } = s;
+  const { id, state, original_name, created_at, error, duplicate_of, trashed_at, statement } = s,
+    { failure_reason } = s;
   if (!id || !state || typeof original_name !== "string" || !created_at)
     throw new Error("The statement list was incomplete. Try again.");
   const item: StatementQueueItem = { id, state, original_name, created_at, error };
   if (duplicate_of) item.duplicate_of = duplicate_of;
   if (trashed_at) item.trashed_at = trashed_at;
+  if (failure_reason) item.failure_reason = failure_reason;
   if (statement) {
     const { account, accountLabel, currency, periodEnd } = statement;
     item.statement = { account, accountLabel, currency, periodEnd };
@@ -186,6 +193,8 @@ export const statementsApi = {
   },
   mapping: (id: string, enabled: boolean) =>
     request<StatementSession>(`statements/${id}/mapping`, json("POST", { enabled })),
+  stop: (id: string, attempt: string) =>
+    request<StatementSession>(`statements/${id}/stop`, json("POST", { attempt })),
   retry: (id: string) => request<StatementSession>(`statements/${id}/retry`, json("POST")),
   assign: (id: string, account: string) =>
     request<StatementSession>(`statements/${id}/account`, json("POST", { account })),
@@ -226,6 +235,9 @@ export const statementsApi = {
     ),
   handover: (id: string) => request<StatementSession>(`drafts/${id}/statements`, json("POST")),
 };
+/** The owner stopped the agent while it read this file. */
+export const isStoppedReading = (s: StatementQueueItem) =>
+  s.state === "couldnt_read" && s.failure_reason === "stopped";
 export const statementHref = (id: string) => `${import.meta.env.BASE_URL}queue/?session=${id}`;
 export const filedHref = (end: string, account?: string) =>
   `${import.meta.env.BASE_URL}queue/?filed=${end}${account ? `&account=${encodeURIComponent(account)}` : ""}`;

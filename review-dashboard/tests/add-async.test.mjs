@@ -433,7 +433,7 @@ test("A saved usual payment receipt stays visible while Queue and draft reads st
   const read = deferred(),
     live = { drafts: [working], statements: [] };
   const h = resultsHarness({
-    "./api": { isRemoved: () => false, api: { get: () => read.promise } },
+    "./api": { isRemoved: () => false, isStopped: () => false, api: { get: () => read.promise } },
     "./add-visit": { readVisit: () => [{ id, type: "draft" }] },
   });
   try {
@@ -967,8 +967,9 @@ test("Add uses a live statement caption and fetches the filed result when it lea
   const live = { drafts: [], statements: [summary], online: true };
   let gets = 0;
   const h = resultsHarness({
-    "./api": { isRemoved: () => false },
+    "./api": { isRemoved: () => false, isStopped: () => false },
     "./statements-api": {
+      isStoppedReading: () => false,
       statementCaption: (session) => session,
       statementsApi: {
         get: async () => {
@@ -1010,8 +1011,9 @@ test("Add retries only failed details once on unchanged polls, then on focus, an
   const live = { drafts: [], statements: [], online: true };
   const other = "b".repeat(32);
   const h = resultsHarness({
-    "./api": { isRemoved: () => false },
+    "./api": { isRemoved: () => false, isStopped: () => false },
     "./statements-api": {
+      isStoppedReading: () => false,
       statementCaption: (session) => session,
       statementsApi: {
         get: async (key, signal) => {

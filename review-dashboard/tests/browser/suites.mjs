@@ -28,6 +28,7 @@ import { runAttachments } from "./attachments.mjs";
 import { runCorrections } from "./corrections.mjs";
 import { runRules } from "./rules.mjs";
 import { runFinish } from "./finish.mjs";
+import { runQueueStop } from "./queue-stop.mjs";
 import { runReaderWorkflows } from "./readers.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -87,6 +88,7 @@ const fullSuites = [
     runRetention,
   ].map(profiled),
   (tools, timed) => ashaDesktop(tools) && profiled(runStatementPoll)(tools, timed),
+  (tools, timed) => ashaDesktop(tools) && profiled(runQueueStop)(tools, timed),
   profiled(runViewTiming),
   profiled(runExplorerSearch),
   profiled(runAccountGroups),
@@ -135,6 +137,7 @@ export const focusedSuites = {
   },
   "post-direct": { runs: afterLedgerCheck, trace: true },
   "post-ledger-check": { runs: afterLedgerCheck, trace: true },
+  "queue-stop": { runs: [runQueueStop], trace: true, recordErrors: true },
   readers: { runs: [profiled(runReaderWorkflows)], trace: true },
   retention: { runs: [runRetention], trace: true },
   review: { runs: [profiled(runReview)], trace: true },

@@ -305,6 +305,8 @@ async function checkRules({
     .toBe("added");
   await refresh();
   await expect(saved()).toContainText("Made a rule for Pine studio. Monthly");
+  // The rule's save status takes room only while it shows.
+  await expect(saved().locator(".action-feedback")).toBeHidden();
   await expect(saved().getByRole("button", { name: "Edit rule" })).toBeVisible();
   await snap("rule-automatic-made");
   await clickOp(saved().getByRole("button", { name: "Don’t make a rule", exact: true }));

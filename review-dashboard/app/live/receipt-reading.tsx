@@ -5,6 +5,7 @@ import { useState } from "react";
 import { ErrorText, dayLabel, money } from "../ui";
 import { dashboard } from "../data";
 import { EffectAction } from "../review/effect-action";
+import { StopAgent } from "./stop-agent";
 import { BalanceNotice, type BalanceRefusal } from "./balance-refusal";
 import { api, ApiError, type Draft } from "./api";
 export default function ReceiptReading({
@@ -129,10 +130,21 @@ export default function ReceiptReading({
         ) : (
           <p role="status">
             {reading.message ||
-              (["queued", "reading"].includes(reading.state)
+              (reading.state === "queued"
                 ? "The payment is saved. Its filed receipt is waiting to be read."
-                : "Receipt details are being saved.")}
+                : reading.state === "reading"
+                  ? "The payment is saved. The agent is reading its receipt."
+                  : "Receipt details are being saved.")}
           </p>
+        )}
+        {reading.state === "reading" && (
+          <StopAgent
+            attempt={reading.queued_at || ""}
+            requested={draft.stop_requested}
+            effect={compact ? undefined : "Ends the reading. The payment and its receipt stay."}
+            stop={(attempt) => api.stop(draft.id, attempt)}
+            onAction={onAction}
+          />
         )}
         {reading.state === "failed" && (
           <div className="detail-footer">

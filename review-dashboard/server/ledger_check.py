@@ -583,6 +583,7 @@ def propose(worker, draft):
     Nothing is saved here. The answer becomes the Edit entry form; the person checks it
     and saves it through the usual correction (one verified commit)."""
     import agent
+    from agent_stop import FINISHED
     from answers import AnswerError, check as check_answer, to_form
     from corrections import wire_entry
 
@@ -623,6 +624,9 @@ def propose(worker, draft):
             return resolved
 
     while not worker.stop_event.is_set():
+        run = agent.started_run(settings)
+        cancel = drafts.agent_run(draft, worker.stop_event)
+        cancel.begin(run)
         with drafts.mutex:
             draft = drafts.get(draft["id"], include_discarded=True)
             if draft["ledger_fix"].get("state") == "resolved":
@@ -639,17 +643,21 @@ def propose(worker, draft):
                 state="working",
                 form=wire_entry(settings, draft["correction"]["before"]),
             )
-            draft["runs"].append(agent.started_run(settings))
+            draft["runs"].append(run)
             drafts.put(draft)
         try:
             answer, run = agent.run(
                 settings,
                 {**draft, "ledger_fix_task": task},
                 drafts.folder(draft["id"]),
-                cancel=worker.stop_event,
+                cancel=cancel,
             )
+            cancel.accept(run, FINISHED)
         except agent.AgentFailure as exc:
             draft["runs"][-1] = exc.record
+            if exc.kind == "stopped":
+                save("working", state="working")
+                raise
             if worker.stop_event.is_set():
                 from agent_timeouts import reset
 

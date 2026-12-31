@@ -300,7 +300,8 @@ export async function runWorkflows({
   await wait(question, "question");
   await go("queue/?draft=" + question);
   await refresh();
-  await expect(page.getByRole("button", { name: "Send answer", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Send answer", exact: true }).click();
+  await expect(page.locator(".draft-question [role=alert]")).toHaveText("Choose an account first.");
   await page.locator(".draft-question select").selectOption({ index: 1 });
   await expect(page.getByRole("button", { name: "Send answer", exact: true })).toBeEnabled();
   await snap("draft-question");

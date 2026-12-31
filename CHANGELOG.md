@@ -14,6 +14,7 @@ that fails and keep its output.
 
 ### Added
 
+- **Stop** the agent while it works on an item in **Queue**, or reads a receipt in **Just added**. The item stays as Stopped, with your words, files and answers, and you can retry, finish it yourself or discard it.
 - **Explorer**'s search looks through every month, by description, note, account, category, reference or exact amount, with account and date filters. Pick a month to search only that month.
 - Entry details show notes and payment or order numbers.
 - After **These are separate** in **Review**, **Change history** offers **Check these again**, which asks about the pair again.
@@ -33,6 +34,8 @@ that fails and keep its output.
 - **Add** guesses from all earlier entries that resemble your words, and from what you typed for them, instead of copying the last one. An order gets the shop's category rather than one item's. An amount is filled in only when it repeats. Repayments, card bills, rewards and top-ups name the account the money went to or came from.
 - A number in **Explorer**'s search finds that exact amount, not part of one.
 - **Find Its Entries in Explorer** lists the account's entries from every month.
+- **Send answer** is always available, and shows what is missing if you press it too early.
+- **Cancel reading** on a statement is now called **Discard**, because that is what it does.
 - **Same expense** says before you confirm that the app can't undo it.
 - **Help** covers Add, Queue and Trash, in shorter lines.
 - In **Add**, typing the whole name of a rule opens its usual payment, also when other rules share the words.
@@ -58,6 +61,7 @@ that fails and keep its output.
 - In **Add**, counts and names such as "2 tickets", "order 3" or "at 24 Oaks" are no longer read as the amount, and a person is no longer guessed as the one who paid.
 - A payment date chosen just as a usual payment appears in **Add** no longer returns to today.
 - Opening and closing an entry in a long account history no longer redraws every row.
+- **Queue** items no longer leave empty space for messages, and buttons stay in place when you press them.
 - The ledger check warning no longer covers buttons, and goes away while its item is open.
 - **Add** stays still: a late agent notice no longer moves the words, and **Continue** stays put while a statement is attached and read. A refused save is explained once.
 - **Trash**, **Account details** and **Finish it yourself** no longer have empty bands. A restore shows its progress on its own item.

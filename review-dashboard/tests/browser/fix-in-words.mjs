@@ -128,6 +128,21 @@ export async function runFixInWords({
     assert.ok(!queue.some?.((draft) => draft.words));
     record("fix-in-words: question, preview and one save");
 
+    await control("agent-steps", { steps: [{ kind: "held" }, answer("question", "Which one?")] });
+    await page.getByRole("button", { name: "Fix in words" }).click();
+    await field.fill("Move the novel");
+    await dialog.getByRole("button", { name: "Ask the agent" }).click();
+    await detail.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(state).toContainText("You stopped the agent");
+    await expect(messages).toContainText("Move the novel");
+    await expect(page.locator(".draft-queue")).toContainText("Stopped");
+    await snap("words-stopped");
+    await detail.getByRole("button", { name: "Try again" }).click();
+    await expect(state).toContainText("The agent has a question", { timeout: 60000 });
+    await detail.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(page.getByText("Item moved to Trash.").first()).toBeVisible();
+    record("fix-in-words: Stop keeps the words, and Try again asks the agent once more");
+
     await control("agent-steps", {
       steps: [answer("cannot", "Add new accounts in Settings, under Accounts & categories.")],
     });

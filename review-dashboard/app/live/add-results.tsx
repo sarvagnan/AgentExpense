@@ -5,8 +5,9 @@ import { announce, money, useQueryState, EntryLink, Icon } from "../ui";
 import { failureText, ruleQuestionText } from "./plain-text";
 import { plainReason } from "../first-run-state";
 import { ruleHref } from "../entry-links";
-import { api, type Draft, isRemoved } from "./api";
+import { api, type Draft, isRemoved, isStopped } from "./api";
 import {
+  isStoppedReading,
   statementsApi,
   statementCaption,
   statementHref,
@@ -29,12 +30,15 @@ export function draftStatus(d: Draft) {
           : "Added"
       : d.state === "question"
         ? "Needs an answer"
-        : d.state === "failed"
-          ? "Failed"
-          : "Working";
+        : isStopped(d)
+          ? "Stopped"
+          : d.state === "failed"
+            ? "Failed"
+            : "Working";
 }
 export function statementStatus(s: StatementQueueItem) {
   if (s.state === "saved") return "Saved";
+  if (isStoppedReading(s)) return "Stopped";
   return s.state === "applied"
     ? "Applied"
     : ["found", "review"].includes(s.state)
@@ -247,7 +251,7 @@ const statusKind = (status: string) =>
     ? "done"
     : ["Needs an answer", "Needs decisions", "Failed"].includes(status)
       ? "attention"
-      : status === "Not an expense" || status === "Saved"
+      : ["Not an expense", "Saved", "Stopped"].includes(status)
         ? "quiet"
         : "working";
 function Summary({ title, status }: { title: string; status: string }) {
@@ -384,7 +388,7 @@ function ResultRow({
         {ruleQuestionText(d.questions.at(-1)?.question || "Answer in Queue")}
         <Icon name="chevron-right" />
       </a>
-    ) : status === "Failed" ? (
+    ) : status === "Failed" || status === "Stopped" ? (
       <a className="result-link" href={queueHref(d.id)}>
         Retry in Queue
         <Icon name="chevron-right" />
@@ -406,7 +410,7 @@ function ResultRow({
       {status === "Not an expense" && (
         <p className="result-note">{r?.explanation || "Nothing was added."}</p>
       )}
-      {status === "Failed" && (
+      {(status === "Failed" || status === "Stopped") && (
         <p className="result-note">
           Your words and files are kept.
           {failureText(d.error) && (

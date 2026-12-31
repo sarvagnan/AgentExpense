@@ -763,8 +763,14 @@ function statementHarness({ initialId, ...query } = {}) {
         },
       },
       "./api": { api: {}, ApiError: class extends Error {}, isRemoved: () => false },
+      "./stop-agent": { StopAgent: "stop-agent" },
       "./statement-account": { StatementAccount: "statement-account" },
-      "./statements-api": { statementsApi, statementHref: () => "", filedHref: () => "" },
+      "./statements-api": {
+        isStoppedReading: () => false,
+        statementsApi,
+        statementHref: () => "",
+        filedHref: () => "",
+      },
       "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
       "./context": { LiveDraftsContext: { value: null } },
       "./ledger-check": {

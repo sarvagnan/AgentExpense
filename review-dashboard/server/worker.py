@@ -17,6 +17,7 @@ import agent_timeouts
 from daily_refresh import DailyRefresh
 from outcomes import queue_outcome, OutcomeTransaction
 from agent import now
+from agent_stop import FINISHED, SAVING
 from transactions import (
     BalanceRefusal,
     Transaction,
@@ -371,6 +372,12 @@ class Worker:
         for draft in self.drafts.all():
             if draft.pop("discard_requested", None):
                 self.drafts.put(draft)
+            if draft.get("stop_requested") and (
+                draft["state"] == "working"
+                or draft.get("receipt_reading", {}).get("state") == "reading"
+            ):
+                self.drafts.stopped(draft)
+                continue
             if draft.get("receipt_reading", {}).get("state") == "reading":
                 reading = draft["receipt_reading"]
                 reading.update(state="queued", consecutive_timeouts=0)
@@ -737,6 +744,8 @@ class Worker:
                 error=str(exc),
             )
             self.drafts.put(reading)
+        finally:
+            self.drafts.stops.close(reading["id"])
 
     def start_draft(self, draft, lane=None):
         with self.drafts.mutex:
@@ -756,6 +765,10 @@ class Worker:
                 return None, None
             timing = self.drafts.save_requests.pop(draft["id"], None)
             draft.update(state="working", waiting=None)
+            if needs_agent(draft):
+                self.drafts.agent_run(
+                    draft, self.stop_event
+                )  # Stop works from here on.
             self.drafts.put(draft)
             if lane:
                 self.running[lane] = draft["id"]
@@ -783,6 +796,9 @@ class Worker:
                         or draft.get("trashed_at")
                     ):
                         return
+                if self.drafts.stops.stopping(draft["id"]):
+                    self.drafts.stopped(draft)
+                    return
                 if self.stop_event.is_set() and isinstance(exc, agent.AgentFailure):
                     # Cancellation during shutdown is interrupted work, not an
                     # expense failure. Resume this FIFO position after restart.
@@ -832,6 +848,8 @@ class Worker:
                 else:
                     queue_outcome(draft, "failed")
                 self.drafts.put(draft)
+        finally:
+            self.drafts.stops.close(draft["id"])
 
     def agent_loop(self):
         """Model work beside the FIFO line: human operations and ready commits never
@@ -1033,6 +1051,7 @@ class Worker:
                 except Exception:
                     detected = False
                 if detected:
+                    self.drafts.agent_run(draft, self.stop_event).accept({}, FINISHED)
                     draft["statement_file"] = file["id"]
                     self.drafts.completed(
                         draft,
@@ -1058,6 +1077,8 @@ class Worker:
                 for attempt in range(2):
                     selected = self.pause.select()
                     pending = agent.started_run(selected)
+                    cancel = self.drafts.agent_run(draft, self.stop_event)
+                    cancel.begin(pending)
                     draft["runs"].append(pending)
                     self.drafts.put(draft)
                     try:
@@ -1071,7 +1092,7 @@ class Worker:
                                 selected,
                                 {**draft, "_earlier_adds": hints} if hints else draft,
                                 self.drafts.folder(draft["id"]),
-                                cancel=self.stop_event,
+                                cancel=cancel,
                             )
                     except agent.AgentFailure as exc:
                         draft["runs"][-1] = exc.record
@@ -1090,6 +1111,8 @@ class Worker:
                         ):
                             raise
                     else:
+                        draft["runs"][-1] = record
+                        cancel.accept(record, SAVING)
                         agent_timeouts.reset(draft)
                         self.pause.success()
                         draft["answer_failures"] = 0
@@ -1105,7 +1128,6 @@ class Worker:
                             draft["review_checks"] = dict(
                                 proposal=digest(answer), checks=checks
                             )
-                        draft["runs"][-1] = record
                         draft["proposal"] = answer
                         # An approval covers one exact answer; a retry can bring another.
                         if draft.get("account_consent", {}).get(

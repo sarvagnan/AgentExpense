@@ -90,6 +90,9 @@ export type Draft = {
   receipt_reading?: {
     refusal?: BalanceRefusal;
     state: string;
+    queued_at?: string;
+    /** With `failed`: the owner stopped the agent. */
+    stopped?: boolean;
     message?: string;
     version?: string;
     reask?: string;
@@ -131,6 +134,10 @@ export type Draft = {
   description?: string;
   client_updated_at?: number;
   state: "editing" | "queued" | "working" | "question" | "failed" | "added";
+  /** With `failed`: the owner stopped the agent, so nothing went wrong. */
+  stopped?: boolean;
+  /** With `working`: the owner's Stop is ending the agent's work. */
+  stop_requested?: boolean;
   text: string;
   pieces: {
     pattern: string;
@@ -901,6 +908,8 @@ export const api = {
       `drafts/${id}/retry`,
       json("POST", passwords ? { passwords } : replace_edits ? { replace_edits } : undefined),
     ),
+  stop: (id: string, attempt: string) =>
+    request<Draft>(`drafts/${id}/stop`, json("POST", { attempt })),
   keepAnswer: (id: string, question_index: number, answer: string, updated_at = 0) =>
     request<Draft>(
       `drafts/${id}/unsent-answer`,
@@ -919,6 +928,11 @@ export const api = {
       json("DELETE"),
     ),
 };
+/** The owner stopped the agent on this item, or on its receipt. */
+export const isStopped = (d: Draft) =>
+  d.receipt_reading
+    ? d.receipt_reading.state === "failed" && !!d.receipt_reading.stopped
+    : d.state === "failed" && !!d.stopped;
 export const fileUrl = (id: string, file: string) =>
   apiUrl(`drafts/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}`);
 /** XHR exposes upload progress; the browser supplies the multipart boundary. */

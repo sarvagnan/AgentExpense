@@ -267,8 +267,11 @@ test("Queue excludes saved payments from its totals and shows live details while
       money: (v, c) => `${v} ${c}`,
     },
     "../data": { dashboard: { meta: { ledger: { defaultCurrency: "USD" }, accounts: {} } } },
-    "./statements-api": { statementHref: (id) => "/expenses/queue/?session=" + id },
-    "./api": { isRemoved: () => false },
+    "./statements-api": {
+      isStoppedReading: () => false,
+      statementHref: (id) => "/expenses/queue/?session=" + id,
+    },
+    "./api": { isRemoved: () => false, isStopped: () => false },
     "./agent-status": { agentBlocked: () => false },
     "./interaction": {
       useInteractionSnapshot: (v) => [{ ...v, drafts: heldDrafts ?? v.drafts }, {}, () => {}],

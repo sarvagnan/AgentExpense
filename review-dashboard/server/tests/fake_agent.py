@@ -277,6 +277,10 @@ if kind == "exit":
     sys.exit(7)
 if kind == "timeout":
     time.sleep(30)
+if kind == "held":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    config.with_suffix(".held").write_text(json.dumps([os.getpid(), child.pid]))
+    time.sleep(30)
 if kind == "noanswer":
     sys.exit(0)
 if kind == "invalid":

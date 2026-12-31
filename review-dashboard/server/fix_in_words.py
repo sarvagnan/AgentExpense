@@ -16,6 +16,7 @@ import shutil
 
 import agent
 import agent_timeouts
+from agent_stop import FINISHED
 from adapters.base import object_schema
 from audit import TEXT, reject_invisible
 from bookkeeping_policy import personal_rules
@@ -198,6 +199,7 @@ def said(actor, text):
 
 
 def queue(drafts, worker, draft):
+    draft.pop("stopped", None)
     draft["words"].update(changes=None, state="queued")
     draft.update(
         state="queued",
@@ -412,14 +414,17 @@ def propose(worker, draft):
 
     while True:
         words["state"] = "working"
-        draft["runs"].append(agent.started_run(settings))
+        run = agent.started_run(settings)
+        cancel = drafts.agent_run(draft, worker.stop_event)
+        cancel.begin(run)
+        draft["runs"].append(run)
         put()
         try:
             answer, run = agent.run(
                 settings,
                 draft,
                 drafts.folder(draft["id"]),
-                cancel=worker.stop_event,
+                cancel=cancel,
             )
         except agent.AgentFailure as exc:
             draft["runs"][-1] = exc.record
@@ -427,9 +432,10 @@ def propose(worker, draft):
                 raise  # The worker waits, retries or pauses as for any agent work.
             error, shown = str(exc), UNPREPARED
         else:
+            draft["runs"][-1] = run
+            cancel.accept(run, FINISHED)
             agent_timeouts.reset(draft)
             worker.pause.success()
-            draft["runs"][-1] = run
             error = shown = problem(settings, answer)
             if not error:
                 words["exchange"].append(said("agent", answer["message"].strip()))

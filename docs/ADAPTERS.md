@@ -256,7 +256,8 @@ Only the application’s own deadline uses `timeout`. Provider/gateway timeout t
 pause other tasks: two immediate retries per item, then Failed on the third
 consecutive timeout, with its files/words retained and the configured duration in
 the reason. Retry and any non-timeout result reset the count. Server cancellation
-is an interruption. This applies to Add, receipt and statement readings and ledger
+is an interruption, and so is the owner’s Stop, which sets the same `cancel` signal and
+leaves the item Stopped. This applies to Add, receipt and statement readings and ledger
 fix proposals; connections/authentication/usage limits keep the shared pause.
 Every PDF page prepared for an adapter carries an image and its text; there is no
 12-page truncation. Statement extraction retains its own 100-page bound.

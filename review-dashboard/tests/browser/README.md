@@ -492,6 +492,11 @@ the default remains `light,dark`. `BROWSER_CASE` can still select one size/theme
 Set `BROWSER_SHOTS` to a separate directory under `/tmp` to keep captures
 after staging cleanup.
 
+`BROWSER_FOCUS=queue-stop` runs `queue-stop.mjs`: Stop on an expense, a receipt and a
+statement while a fake agent hangs, a refused Stop, Send answer without an answer, a held
+answer, and the place of each button before and after its press. The full run includes it for
+asha at 1440 px.
+
 `BROWSER_FOCUS=ledger-check` runs hledger's background second check (`ledger-check.mjs`),
 also in the default matrix. `serve.py`'s `__test/ledger-check` control feeds the check a
 canned hledger result on the real snapshot (never a broken fixture): `hold` keeps a check

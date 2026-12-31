@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { api, Draft } from "./live/api";
+import { api, isStopped, type Draft } from "./live/api";
+import { StopAgent } from "./live/stop-agent";
 import { AgentProgress } from "./live/agent-progress";
 import { failureText } from "./live/plain-text";
 import { RecordChanges, useChangeSet } from "./change-set";
@@ -168,16 +169,21 @@ export function WordsDetail({
       await work();
       announce(message);
       await onAction();
+      return true;
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   }
   const ask = (reply?: string) =>
-    void act(async () => {
-      await reviewPost("changes/words", { draft: d.id, text: reply });
-      setText("");
-    }, "Sent to the agent.");
+    void act(
+      () => reviewPost("changes/words", { draft: d.id, text: reply }),
+      "Sent to the agent.",
+      // The words stay in the field until the item shows the agent's work on them.
+    ).then((sent) => {
+      if (sent) setText("");
+    });
   const locked = busy || !!state;
   const reply = !waiting && (
     <form
@@ -199,44 +205,54 @@ export function WordsDetail({
       </button>
     </form>
   );
-  const footer = (
-    <div className="detail-footer">
-      <button
-        className="button destructive"
-        disabled={locked || d.state === "working"}
-        onClick={() => void act(() => onDiscard(d.id), "Item moved to Trash.")}
-      >
-        Discard
-      </button>
-      <span className="footer-actions">
-        {d.state === "failed" && (
-          <button className="button primary" disabled={locked || blocked} onClick={() => ask()}>
-            Try again
-          </button>
-        )}
-        {proposed &&
-          (preview || state ? (
-            <button
-              className="button primary"
-              disabled={locked || !preview || !!text.trim()}
-              onClick={() => void set.save()}
-            >
-              {state === "saving"
-                ? "Saving…"
-                : `Save ${plural(preview?.changes.length ?? 0, "change")}`}
+  const footer =
+    d.state === "working" ? (
+      <div className="detail-footer">
+        <StopAgent
+          attempt={d.queued_at || ""}
+          requested={d.stop_requested}
+          stop={(attempt) => api.stop(d.id, attempt)}
+          onAction={onAction}
+        />
+      </div>
+    ) : (
+      <div className="detail-footer">
+        <button
+          className="button destructive"
+          disabled={locked}
+          onClick={() => void act(() => onDiscard(d.id), "Item moved to Trash.")}
+        >
+          Discard
+        </button>
+        <span className="footer-actions">
+          {d.state === "failed" && (
+            <button className="button primary" disabled={locked || blocked} onClick={() => ask()}>
+              Try again
             </button>
-          ) : (
-            <button
-              className="button"
-              disabled={busy}
-              onClick={() => void check({ draft: d.id, issue: "" })}
-            >
-              Check again
-            </button>
-          ))}
-      </span>
-    </div>
-  );
+          )}
+          {proposed &&
+            (preview || state ? (
+              <button
+                className="button primary"
+                disabled={locked || !preview || !!text.trim()}
+                onClick={() => void set.save()}
+              >
+                {state === "saving"
+                  ? "Saving…"
+                  : `Save ${plural(preview?.changes.length ?? 0, "change")}`}
+              </button>
+            ) : (
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => void check({ draft: d.id, issue: "" })}
+              >
+                Check again
+              </button>
+            ))}
+        </span>
+      </div>
+    );
   return (
     <article className="panel draft-detail" aria-label="Item details" data-draft-id={d.id}>
       <div className="panel-header">
@@ -256,7 +272,9 @@ export function WordsDetail({
         </ol>
         <section aria-label="Next step">
           <div role="status">
-            {NEXT[words.state] && <strong>{NEXT[words.state]}</strong>}
+            {NEXT[words.state] && (
+              <strong>{isStopped(d) ? "You stopped the agent" : NEXT[words.state]}</strong>
+            )}
             {waiting && (
               <p className="live-hint">
                 {d.waiting || "You check every change before anything is saved."}
