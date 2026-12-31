@@ -23,6 +23,8 @@ that fails and keep its output.
 - **Skip this due date** moves a rule past a payment that was not made, from **Rules** or **Forecast**, without recording an expense. **Undo** stays available until the rule's schedule changes or a payment is linked to the date.
 - **Forecast** shows variable spending so far this month, the usual amount by this day and what is still expected.
 - In **Add**, the main button of a usual payment is in the save bar, so on a phone it is in view as soon as the payment is recognised. The bar names the payment or says what is still missing, and pressing that text goes to it.
+- **Add** guesses from all earlier entries that resemble your words, and from what you typed for them, instead of copying the last one. An order gets the shop's category rather than one item's. An amount is filled in only when it repeats. Repayments, card bills, rewards and top-ups name the account the money went to or came from.
+- In **Add**, typing the whole name of a rule opens its usual payment, also when other rules share the words.
 
 ### Fixed
 
@@ -42,6 +44,8 @@ that fails and keep its output.
 - Files can no longer be attached to or removed from an edit while it is being saved.
 - **Open entry** in **Just added** opens in a new tab with Cmd-click, Ctrl-click or a middle click.
 - **Just added** and **Fix in words** no longer show the agent's exit code, and questions about a rule show dates and amounts as the rest of the page does.
+- In **Add**, counts and names such as "2 tickets", "order 3" or "at 24 Oaks" are no longer read as the amount, and a person is no longer guessed as the one who paid.
+- A payment date chosen just as a usual payment appears in **Add** no longer returns to today.
 - `make service` installs the unit named in `local.json`, and refuses to take over `expense-dashboard.service` from another installation.
 
 ### Upgrade notes

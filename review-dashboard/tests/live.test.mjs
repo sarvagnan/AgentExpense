@@ -88,12 +88,15 @@ test("Add shows the inherited display category while retaining the suggested pos
     "Expenses:Market:Dining": { category: "Meals" },
     [account]: {},
   };
-  const patterns = await patternsOf({
-    accounts,
-    entries: [payment("2026-01-02", "Corner Store meal", account, 20)],
-  });
+  const patterns = {
+    ...(await patternsOf({
+      accounts,
+      entries: [payment("2026-01-02", "Corner Store meal", account, 20)],
+    })),
+    payments: accounts,
+  };
   const built = buildSentence("Corner Store dinner 20", patterns, {}, false, "2026-01-02");
-  assert.equal(patterns.merchants["corner store"].category, "Meals");
+  assert.equal(patterns.history[0].account, account);
   assert.equal(built.fields.category.shown, "Meals");
   assert.equal(built.fields.category.value, account);
   assert.equal(draftPieces(built).fields.category.value, account);
@@ -160,7 +163,7 @@ test("empty Add suggestions keep the compatibility key and expose no accounts li
     patterns: {},
     people: [],
     payments: {},
-    merchants: {},
+    history: [],
     rules: [],
   });
 });
@@ -613,10 +616,12 @@ test("metadata labels, history names and ambiguity determine composer suggestion
   });
   assert.equal(result.pattern, "fuel");
   assert.equal(result.fields.outlet.value, "Fern Station");
-  assert.equal(history.merchants.rewards, undefined);
+  // Cashback is money that came in, so it says nothing about a payment.
+  assert.equal(buildSentence("Rewards card 10", history).fields.category.value, "Income:Cashback");
+  assert.equal(buildSentence("Fern Station 100", history).fields.category.value, "Expenses:Fuel");
 });
 
-test("merchant defaults use latest actual entry, forecast fallback and no pattern-wide account", async () => {
+test("earlier entries suggest before a rule does, and few entries suggest no account for a kind", async () => {
   const expense = "Expenses:Subscriptions:Paper Lantern",
     other = "Expenses:Subscriptions:Cloud Nest";
   const fuelAccount = "Expenses:Transport:Fuel";
@@ -634,7 +639,8 @@ test("merchant defaults use latest actual entry, forecast fallback and no patter
   });
   const latest = buildSentence("Paper Lantern renewed", built, {}, false, "2026-11-02");
   assert.equal(latest.fields.pay.value, card);
-  assert.equal(latest.fields.amount.value, "12");
+  // 10 and then 12: neither is the usual amount.
+  assert.equal(latest.fields.amount.value, "");
   assert.equal(latest.fields.currency.value, metadata[card].currency);
   assert.equal(latest.fields.category.value, expense);
   const fallback = buildSentence("Cloud Nest subscription", built, {}, false, "2026-11-02");

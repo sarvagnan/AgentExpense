@@ -335,6 +335,5 @@ class ManifestTests(Fixture):
         self.assertTrue(dashboard["forecast"]["items"])
         for item in dashboard["forecast"]["items"]:
             self.assertEqual(item["category"], expected[item["account"]])
-        merchant = after["add-patterns.json"]["merchants"]["corner store"]
-        self.assertEqual(merchant["expense"], names[1])
-        self.assertEqual(merchant["category"], "Meals")
+        past = after["add-patterns.json"]["history"]
+        self.assertIn(names[1], [row["account"] for row in past])

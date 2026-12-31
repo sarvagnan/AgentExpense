@@ -320,8 +320,7 @@ with the rule's amount (within 10%). The paying account only ranks guesses; most
 payments share it. One distinctive word alone is only a quiet suggestion ("Is this
 your …?", `suggestions` in `/api/rules/match`) that opens the card when chosen;
 shared words alone suggest nothing. A rule whose name has no distinctive word but two
-or more shared ones counts its whole name as one word: typed in full it is a
-suggestion, and with its amount a guess. While a card shows, its one primary action
+or more shared ones is a guess when its whole name is typed. While a card shows, its one primary action
 takes Continue's place in the save bar. The bar names the payment or says what is
 still missing; pressing that text goes to the missing control. On a fixed-amount card
 Continue moves to the card as "Send to the agent instead"; a varying card needs Not

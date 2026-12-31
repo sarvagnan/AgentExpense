@@ -171,7 +171,7 @@ test("instant matching agrees on distinctive words: category groups, account kin
     "clubs 18",
     "Hawthorn pool 18 EUR",
   ];
-  // A rule named only by category words is found by its whole name.
+  // A rule named only by category words is proposed for its whole name.
   const wholeGroups = { ...groups, "Expenses:Car:Fuel": {}, "Expenses:Car:Parking": {} };
   const wholeRules = [
     usual("f000000000000016", "Car insurance", "Expenses:Insurance:Car", "90.00"),
@@ -204,8 +204,8 @@ test("instant matching agrees on distinctive words: category groups, account kin
   );
   const whole = matchRules(wholeRules, "car insurance", wholeGroups, "2026-11-02", "EUR", "en-GB");
   assert.deepEqual(
-    [whole.matches.length, whole.suggestions.map((m) => m.matched_words)],
-    [0, [["car", "insurance"]]],
+    [whole.matches.map((m) => m.matched_words), whole.suggestions.length],
+    [[["car", "insurance"]], 0],
   );
   assert.equal(
     matchRules(

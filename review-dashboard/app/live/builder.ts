@@ -16,7 +16,9 @@ import {
   accountLabel,
   isPointsCurrency,
   paymentAccounts,
+  expenseCategory,
 } from "../../scripts/account-metadata.mjs";
+import { guessFrom, usualPayer, type PastEntry } from "./guess.ts";
 /** Pure sentence builder. Values are suggestions for the draft agent, never ledger writes. */
 export type Source = "typed" | "usual" | "agent" | "missing";
 export type Piece = { value: string; source: Source; shown: string };
@@ -24,18 +26,7 @@ export type PatternData = {
   extensions?: Record<string, unknown>;
   people: string[];
   payments?: Accounts;
-  merchants?: Record<
-    string,
-    {
-      name: string;
-      expense: string;
-      category: string;
-      pay: string;
-      amount: string;
-      currency: string;
-      pattern: string | null;
-    }
-  >;
+  history?: PastEntry[];
 };
 export const LABELS: Record<string, string> = {
   amount: "Amount",
@@ -112,6 +103,10 @@ export const PATTERN_DEFS: Pattern[] = [
       "repaid",
       "sent me",
       "returned",
+      "reimbursement from",
+      "refund from",
+      "pays me",
+      "pays for",
     ],
     pieces: ["person", "amount", "purpose", "pay", "date"],
   },
@@ -306,6 +301,31 @@ function rideService(text: string, rest: string, hit?: string) {
     : undefined;
   return named ?? text.match(words(hit))?.[0] ?? hit;
 }
+/** Plurals that name one purchase rather than count things: "5 snacks" cost 5. */
+const PURCHASES = new Set(
+  "charges drinks fees fuels groceries meds medicines rewards snacks taxes".split(" "),
+);
+/** A small number can say how many, or be part of a name: "2 park tickets", "order 3", "at 24 Oaks". */
+function countsThings(text: string, at: number, number: string) {
+  if (!/^\d{1,2}$/.test(number)) return false;
+  const before = text.slice(0, at);
+  const after = text.slice(at + number.length).match(/^\s*([\p{L}]+)(?:\s+([\p{L}]+))?/u);
+  if (
+    /(?:\b(?:order|part|number|no\.?|season|episode|volume|vol\.?|flat|room)|#)\s*$/i.test(before)
+  )
+    return true;
+  if (!after) return false;
+  if (/\bat\s+$/i.test(before) && !/^(?:for|on|with|via|from|per)$/i.test(after[1])) return true;
+  return after
+    .slice(1)
+    .some(
+      (word, index, both) =>
+        word &&
+        (index === 0 || !/^(?:for|on|at|to|from|with|via|by|in|and|of)$/i.test(both[0])) &&
+        (/^(?:years?|months?|weeks?|days?|kg|pack|pair|dozen)$/i.test(word) ||
+          (/[^s]s$/i.test(word) && word.length > 3 && !PURCHASES.has(word.toLowerCase()))),
+    );
+}
 const validDay = (s: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(s) &&
   !Number.isNaN(Date.parse(s)) &&
@@ -337,23 +357,49 @@ export function buildSentence(
   const payments = paymentAccounts(data.payments);
   // Remove specific payment names before looking for category trigger words.
   let patternText = low;
+  let guessText = low;
+  // "Cedar card bill" pays the card, although "Cedar card" is also how a payment was made.
+  let cardBill = "";
   for (const [account, meta] of Object.entries(payments))
     for (const word of [account, accountLabel(account, payments), ...(meta.aliases || [])]) {
+      if (["bank", "card", "cash", "wallet", "loan", "person"].includes(word.toLowerCase()))
+        continue;
       if (
-        !["bank", "card", "cash", "wallet", "loan", "person"].includes(word.toLowerCase()) &&
-        mayMatch(patternText, word)
+        meta.kind === "card" &&
+        [`${word} bill`, `${word} card bill`].some((name) => matchesWord(low, name))
       )
-        patternText = patternText.replace(words(word), " ");
+        cardBill = account;
+      if (mayMatch(patternText, word)) patternText = patternText.replace(words(word), " ");
+      if (meta.kind !== "person" && mayMatch(guessText, word))
+        guessText = guessText.replace(words(word), " ");
     }
-  const merchant = Object.entries(data.merchants || {})
-    .filter(([name]) => mayMatch(patternText, name))
-    .sort(([a], [b]) => b.length - a.length)
-    .find(([name]) => words(name).test(patternText))?.[1];
-  const pattern =
-    priority.find(
-      (p) => p.keys?.some((k) => matchesWord(patternText, k)) || merchant?.pattern === p.id,
-    ) || NEW;
-  const known = merchant?.name;
+  const incoming = (row: PastEntry) => row.pattern === "payback" || row.pattern === "rewards";
+  // "350 from Casey for dinner" is money that came in.
+  const received = /^\s*(?:\p{Sc}\s*)?[\d.,]*\s*from\s+\p{L}/u.test(low);
+  const fromPerson = () =>
+    (data.people || []).some((person) => matchesWord(patternText, `from ${person}`));
+  const payback = priority.find((p) => p.id === "payback");
+  const isFinancial = (id: string) => ["payback", "cardbill", "rewards"].includes(id);
+  const typedKind = priority.find(
+    (p) => (cardBill && p.id === "cardbill") || p.keys?.some((k) => matchesWord(patternText, k)),
+  );
+  const keyed =
+    received && !(typedKind && isFinancial(typedKind.id))
+      ? payback
+      : typedKind || (fromPerson() ? payback : undefined);
+  const financial = !!keyed && isFinancial(keyed.id);
+  const kindred = (row: PastEntry) =>
+    financial ? row.pattern === keyed.id : !incoming(row) && row.pattern !== "cardbill";
+  const namedDate = readNamedDay(guessText, today)?.named;
+  const history = data.history;
+  const guess = guessFrom(
+    history,
+    namedDate ? guessText.replace(namedDate, " ") : guessText,
+    kindred,
+    keyed?.id,
+  );
+  const pattern = keyed || priority.find((p) => p.id === guess?.pattern) || NEW;
+  const known = guess?.payee;
   let rest = text.replace(/’/g, "'");
   const typed: Record<string, string> = {};
   const take = (re: RegExp, key: string, value: (m: RegExpMatchArray) => string = (m) => m[1]) => {
@@ -397,33 +443,59 @@ export function buildSentence(
     rest = rest.replace(match.fragment, " ");
   }
   rest = rest.toLowerCase();
-  if (!match && !points)
-    take(new RegExp(`(?<!\\d[.,])(?<!\\d)(${amountNumber})(?![.,]?\\d)`), "amount", (m) =>
-      reading.normalize(m[1]),
-    );
+  if (!match && !points) {
+    const number = [
+      ...rest.matchAll(new RegExp(`(?<!\\d[.,])(?<!\\d)(${amountNumber})(?![.,]?\\d)`, "g")),
+    ].find((found) => !countsThings(rest, found.index, found[1]));
+    if (number) {
+      typed.amount = reading.normalize(number[1]);
+      rest = `${rest.slice(0, number.index)} ${rest.slice(number.index + number[1].length)}`;
+    }
+  }
   const generic = new Set(["card", "bank", "cash", "wallet", "loan", "person"]);
   const matches = new Set<string>();
   let ambiguousPay = false;
-  const named = Object.entries(payments)
-    .filter(([, meta]) => pattern.id !== "payback" || meta.kind !== "person")
-    .flatMap(([account, meta]) =>
-      [account, accountLabel(account, payments), ...(meta.aliases || [])]
-        .filter((word) => !generic.has(word.toLowerCase()))
-        .map((word) => ({ account, word })),
-    );
+  const cards = Object.keys(payments).filter((account) => payments[account].kind === "card");
+  let receives = pattern.id === "cardbill" ? cardBill || (cards.length === 1 ? cards[0] : "") : "";
+  let payKind = "";
+  // A person pays only when the words say so.
+  const personPays = (word: string) =>
+    matchesWord(low, `paid by ${word}`) || matchesWord(low, `${word} paid`);
+  const named = Object.entries(payments).flatMap(([account, meta]) =>
+    [account, accountLabel(account, payments), ...(meta.aliases || [])]
+      .filter(
+        (word) =>
+          !generic.has(word.toLowerCase()) &&
+          (pattern.id !== "cardbill" || meta.kind !== "card") &&
+          (meta.kind !== "person" || (pattern.id !== "payback" && personPays(word))),
+      )
+      .map((word) => ({ account, word })),
+  );
   const longest = named
     .filter(({ word }) => matchesWord(rest, word))
     .sort((a, b) => b.word.length - a.word.length);
   // Prefer a full label over a shorter alias contained in it.
-  for (const { word } of longest)
+  for (const { account, word } of longest)
     if (words(word).test(rest)) {
+      // "2,000 to the travel wallet" adds money there: another account paid.
+      if (
+        new RegExp(
+          `(?<![\\p{L}\\p{N}_])to\\s+(?:my\\s+|the\\s+)?${escape(word)}(?![\\p{L}\\p{N}_])`,
+          "iu",
+        ).test(rest)
+      ) {
+        receives = account;
+        rest = rest.replace(words(word), " ");
+        continue;
+      }
       for (const hit of named.filter((hit) => hit.word.toLowerCase() === word.toLowerCase()))
         matches.add(hit.account);
       rest = rest.replace(words(word), " ");
     }
   if (matches.size === 1) typed.pay = [...matches][0];
   else if (matches.size > 1) ambiguousPay = true;
-  if (!matches.size)
+  // The card in "credit card bill" is what was paid, not what paid.
+  if (!matches.size && pattern.id !== "cardbill")
     for (const kind of generic) {
       const phrase =
         kind === "bank"
@@ -434,10 +506,27 @@ export function buildSentence(
       if (!phrase.test(rest)) continue;
       const candidates = Object.keys(payments).filter((account) => payments[account].kind === kind);
       if (candidates.length === 1) typed.pay = candidates[0];
-      else ambiguousPay = true;
+      else {
+        ambiguousPay = true;
+        payKind = kind;
+      }
       rest = rest.replace(phrase, " ");
       break;
     }
+  // Several accounts can fit "card": the one these payments usually use is a fair guess.
+  const usual = [
+    guess?.pay,
+    keyed && usualPayer(history, (row) => row.pattern === keyed.id, 3),
+    usualPayer(history, kindred, 10),
+  ].find(
+    (account) =>
+      account &&
+      payments[account] &&
+      payments[account].kind !== "person" &&
+      account !== receives &&
+      (!payKind || payments[account].kind === payKind),
+  );
+  const pay = (!ambiguousPay || payKind) && usual ? usual : "";
   if (hasExtension(data, "fuel"))
     take(/\b(?:other vehicle|rental|rented|scooter)\b/, "vehicle", () => "another vehicle");
   for (const person of data.people || [])
@@ -490,16 +579,18 @@ export function buildSentence(
     else if (key === "currency")
       set(
         key,
-        payments[edits.pay || typed.pay || merchant?.pay || ""]?.currency ||
+        (!typed.amount && guess?.currency) ||
+          payments[edits.pay || typed.pay || pay]?.currency ||
           moneySettings().defaultCurrency ||
           Object.values(payments)[0]?.currency ||
           "",
         "usual",
       );
-    else if (key === "pay" && !ambiguousPay && merchant?.pay && payments[merchant.pay])
-      set(key, merchant.pay, "usual");
-    else if (key === "category" && merchant?.expense) set(key, merchant.expense, "usual");
-    else if (key === "amount" && merchant?.amount && !points) set(key, merchant.amount, "usual");
+    else if (key === "pay" && pay) set(key, pay, "usual");
+    else if (key === "category" && receives) set(key, receives, "typed");
+    else if (key === "category" && guess?.account) set(key, guess.account, "usual");
+    else if (key === "amount" && guess?.amount && !points && typed.amount === undefined)
+      set(key, guess.amount, "usual");
     else if (key === "category") set(key, "", "agent", "the agent works it out");
     else if (key === "outlet" || key === "place") vary(key, known || rest);
     else if (key === "service")
@@ -531,8 +622,10 @@ export function buildSentence(
                   ? payLabel(piece.value, payments)
                   : piece.value;
       if (key === "date") piece.shown = formatCalendarDate(piece.value);
-      if (key === "category" && piece.source === "usual")
-        piece.shown = merchant?.category || piece.value;
+      if (key === "category" && !edits.category)
+        piece.shown = piece.value.startsWith("Expenses:")
+          ? expenseCategory(piece.value, data.payments)
+          : accountLabel(piece.value, data.payments);
       if (key === "date" && piece.source === "usual" && piece.value === today)
         piece.shown = "today";
     }

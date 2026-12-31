@@ -1,0 +1,158 @@
+// Guesses for typed words from a small made-up history. Each case is a kind of guess that went wrong before.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildSentence } from "../app/live/builder.ts";
+import { setMoneySettings } from "../scripts/formatting.mjs";
+
+const CARD = "Liabilities:Card:Cedar",
+  BANK = "Assets:Bank:Alder",
+  WALLET = "Assets:Wallet:Moss",
+  CASEY = "Casey:Lent:Meals",
+  CLOUD = "Expenses:Subscriptions:Cloud Nest";
+const payments = {
+  [CARD]: { kind: "card", currency: "INR", label: "Cedar card", aliases: ["cedar"] },
+  [BANK]: { kind: "bank", currency: "INR", label: "Alder bank", aliases: ["alder"] },
+  [WALLET]: { kind: "wallet", currency: "INR", label: "Moss wallet", aliases: ["moss"] },
+  [CASEY]: { kind: "person", currency: "INR", label: "Casey", aliases: ["cloudnest"] },
+};
+/** The newest entry comes first, as the core publishes them. */
+const past = (name, account, pay, amount, more = {}) => ({
+  name,
+  account,
+  pay,
+  amount: String(amount),
+  currency: "INR",
+  pattern: null,
+  ...more,
+});
+const history = [
+  past("Fablemart — oats and milk", "Expenses:Fablemart:Groceries:Oats", CARD, 640),
+  past("Fablemart — pears", "Expenses:Fablemart:Groceries:Pears", CARD, 212),
+  past("Fablemart — rice and beans", "Expenses:Fablemart:Groceries", CARD, 1310),
+  past("Fernville flat electricity bill", "Expenses:Utilities:Electricity:Fernville", BANK, 1447),
+  past("Fernville flat rent", "Expenses:Housing:Rent:Fernville", BANK, 20000),
+  past("Fernville flat rent", "Expenses:Housing:Rent:Fernville", BANK, 20000),
+  past("Quill Net — Fernville flat internet", "Expenses:Housing:Internet:Fernville", BANK, 900),
+  past("Cloud Nest subscription", "Expenses:Subscriptions:Cloud Nest", CARD, 12, {
+    currency: "USD",
+    pattern: "sub",
+  }),
+  past("Cloud Nest subscription", "Expenses:Subscriptions:Cloud Nest", CARD, 12, {
+    currency: "USD",
+    pattern: "sub",
+  }),
+  past("Paper Lantern", "Expenses:Subscriptions:Lantern Press", CARD, 300, {
+    pattern: "sub",
+    typed: "bedtime stories renewed",
+  }),
+  past("Tern Cabs — home to Juniper Table", "Expenses:Travel:Taxi", BANK, 180, { pattern: "ride" }),
+  past("Moss wallet top-up", WALLET, BANK, 500),
+  past("Casey paid back for dinner", CASEY, BANK, 350, { pattern: "payback" }),
+  past("Cedar card bill", CARD, BANK, 9000, { pattern: "cardbill" }),
+  past("Cedar card bill", CARD, BANK, 8000, { pattern: "cardbill" }),
+  past("Cedar card bill", CARD, BANK, 7000, { pattern: "cardbill" }),
+  past("Kestrel Books — The Long Way", "Expenses:Kestrel Books:Novels:The Long Way", CARD, 399),
+];
+const data = { people: ["Casey"], payments, history };
+const guess = (text, files = false, from = data) => {
+  setMoneySettings({ locale: "en-IN", defaultCurrency: "INR" });
+  const { pattern, fields } = buildSentence(text, from, {}, files, "2026-11-02");
+  const value = (key) => fields[key]?.value;
+  return {
+    pattern,
+    fields,
+    amount: value("amount"),
+    pay: value("pay"),
+    category: value("category"),
+  };
+};
+
+test("an order from a shop gets the shop's category, not the last item's", () => {
+  assert.equal(guess("Fablemart order").category, "Expenses:Fablemart:Groceries");
+  assert.equal(guess("book from Kestrel Books").category, "Expenses:Kestrel Books:Novels");
+  assert.equal(guess("Kestrel Books the long way").category, history.at(-1).account);
+});
+
+test("an amount is usual only when it repeats, in the currency of the price", () => {
+  assert.equal(guess("Fablemart order", true).amount, "");
+  assert.equal(guess("Fablemart order", true).fields.amount.source, "agent");
+  assert.equal(guess("Fernville flat rent").amount, "20000");
+  const cloud = guess("Cloud Nest");
+  assert.equal(cloud.amount, "12");
+  assert.equal(cloud.fields.currency.value, "USD");
+  // A typed amount is in the money that pays.
+  assert.equal(guess("Cloud Nest 950").fields.currency.value, "INR");
+});
+
+test("a place name alone names no payee", () => {
+  assert.equal(guess("Fernville museum ticket 60").category, "");
+  assert.equal(guess("Fernville electricity 1100").category, history[3].account);
+});
+
+test("words typed for an earlier entry find it again, joined or shortened", () => {
+  assert.equal(guess("bedtime stories").category, "Expenses:Subscriptions:Lantern Press");
+  assert.equal(guess("CloudNest").category, CLOUD);
+  assert.equal(guess("Cloud Nest subsc").category, CLOUD);
+});
+
+test("a small number that counts or names something is not the amount", () => {
+  for (const [text, amount] of [
+    ["2 museum tickets 60", "60"],
+    ["2 year subscription to Cloud Nest", "12"],
+    ["dinner (order 2) 928", "928"],
+    ["dinner at 24 Oaks", ""],
+    ["dinner at 24 Oaks 1819", "1819"],
+    ["5 snacks", "5"],
+    ["20 waiting charges for the cab", "20"],
+    ["90 auto to the station", "90"],
+    ["cashback 2", "2"],
+  ])
+    assert.equal(guess(text).amount, amount, text);
+});
+
+test("a person pays only when the words say so", () => {
+  assert.equal(guess("cloudnest subscription").pay, CARD);
+  assert.equal(guess("lunch 400 paid by Casey").pay, CASEY);
+  assert.notEqual(guess("lunch with Casey 400").pay, CASEY);
+});
+
+test("money from a person, to a wallet or for the card bill reads the right way round", () => {
+  for (const text of ["350 from Casey for dinner", "Casey pays me for dinner"]) {
+    assert.equal(guess(text).pattern, "payback", text);
+    assert.equal(guess(text).pay, BANK, text);
+  }
+  assert.equal(guess("350 from Robin").pattern, "payback");
+  assert.equal(guess("300 bus from the airport").pattern, "new");
+  const topUp = guess("500 top up to Moss wallet");
+  assert.deepEqual([topUp.pay, topUp.category], [BANK, WALLET]);
+  const bill = guess("cedar card bill 9500");
+  assert.deepEqual([bill.pattern, bill.pay, bill.category], ["cardbill", BANK, CARD]);
+  assert.equal(guess("credit card bill 9500").pay, BANK);
+});
+
+test("a cab to a restaurant is no guide to dinner there", () => {
+  const dinner = guess("dinner at Juniper Table 900");
+  assert.deepEqual([dinner.pattern, dinner.category], ["dining", ""]);
+});
+
+test("the account nearly every payment uses is suggested only after enough of them", () => {
+  const often = Array.from({ length: 12 }, (_, i) =>
+    past(`Shop ${"abcdefghijkl"[i]}x`, "Expenses:Misc", i === 5 ? BANK : CARD, 10 + i),
+  );
+  assert.equal(guess("wool scarf 80", false, { ...data, history: often }).pay, CARD);
+  assert.equal(guess("wool scarf 80", false, { ...data, history: often.slice(0, 6) }).pay, "");
+});
+
+test("guesses stay quick on a long history", () => {
+  const long = Array.from({ length: 5000 }, (_, i) => ({
+    ...history[i % history.length],
+    name: `${history[i % history.length].name} ${i.toString(26).replace(/\d/g, "q")}`,
+  }));
+  const from = { ...data, history: long };
+  guess("Fablemart order", false, from);
+  const start = performance.now();
+  for (let i = 0; i < 20; i++)
+    guess("Fernville flat electricity bill from Alder 1200", false, from);
+  // A budget with much room, for a busy machine: it takes about 5 ms.
+  assert.ok((performance.now() - start) / 20 < 150);
+});

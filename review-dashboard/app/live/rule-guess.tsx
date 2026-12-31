@@ -93,6 +93,44 @@ const CHOOSE_DATE: Need = ["Choose the payment date", "Then add it as usual.", "
     "This payment only, or Update the rule too.",
     "change",
   ];
+/** The date the words give, until another is chosen. New words with another date win again. */
+function usePaymentDate(typed: string | undefined) {
+  const [state, setState] = useState({ typed, date: typed ?? localDate() });
+  // Reset while rendering: an effect would run after the card appears, and undo a date just chosen.
+  const current = state.typed === typed ? state : { typed, date: typed ?? localDate() };
+  if (current !== state) setState(current);
+  return [current.date, (date: string) => setState({ typed, date })] as const;
+}
+function PaymentDate({
+  label,
+  date,
+  onDate,
+}: {
+  label: string;
+  date: string;
+  onDate: (date: string) => void;
+}) {
+  // A live render during native input propagation can write the old value back.
+  const captured = useRef<string | null>(null);
+  return (
+    <label data-need="date">
+      <span className="field-label">{label}</span>
+      <input
+        type="date"
+        className="field"
+        value={date}
+        required
+        onInputCapture={(e) => {
+          captured.current = e.currentTarget.value;
+        }}
+        onInput={(e) => {
+          onDate(captured.current ?? e.currentTarget.value);
+          captured.current = null;
+        }}
+      />
+    </label>
+  );
+}
 /** Self-contained so the guess can move with the composer into a future layout. */
 export function RuleGuess({
   composer: c,
@@ -428,16 +466,13 @@ function FixedRuleChoice({
     pay?.commodity === code &&
     !pay.cost &&
     (String(typed).split(".")[1]?.length ?? 0) > minorUnits(code);
-  const [date, setDate] = useState(initialDate ?? localDate()),
+  const [date, setDate] = usePaymentDate(initialDate),
     [account, setAccount] = useState(""),
     [remember, setRemember] = useState(false),
-    [another, setAnother] = useState(false);
+    [anotherOn, setAnotherOn] = useState<string | null>(null);
+  const another = anotherOn === date;
   // A live render during native input propagation can write the old value back.
   const capturedAccount = useRef<string | null>(null);
-  useEffect(() => {
-    setDate(initialDate ?? localDate());
-    setAnother(false);
-  }, [initialDate]);
   const relative =
     date === localDate()
       ? "today"
@@ -494,19 +529,7 @@ function FixedRuleChoice({
         Adds {date ? dayLabel(date) : "on the chosen payment date"}
         {relative ? ` (${relative})` : ""}
       </p>
-      <label data-need="date">
-        <span className="field-label">Payment date</span>
-        <input
-          type="date"
-          className="field"
-          value={date}
-          required
-          onChange={(e) => {
-            setDate(e.target.value);
-            setAnother(false);
-          }}
-        />
-      </label>
+      <PaymentDate label="Payment date" date={date} onDate={setDate} />
       {extraDecimals && (
         <p role="alert">
           {code} amounts have at most {minorUnits(code)} decimal places.
@@ -597,7 +620,7 @@ function FixedRuleChoice({
             <input
               type="checkbox"
               checked={another}
-              onChange={(e) => setAnother(e.target.checked)}
+              onChange={(e) => setAnotherOn(e.target.checked ? date : null)}
             />
             Add another anyway
           </label>
@@ -627,12 +650,11 @@ function VaryingRuleChoice({
   const key = JSON.stringify([text, bill?.amount ?? null]),
     empty = { choice: null as "paid" | "bill" | null, anyway: false, another: false };
   const [selection, setSelection] = useState({ ...empty, key }),
-    [date, setDate] = useState(initialDate ?? localDate()),
+    [date, setDate] = usePaymentDate(initialDate),
     [payBy, setPayBy] = useState("");
   const { choice, anyway, another } = selection.key === key ? selection : empty;
   const choose = (change: Partial<typeof empty>) =>
     setSelection((old) => ({ ...empty, ...(old.key === key ? old : {}), key, ...change }));
-  useEffect(() => setDate(initialDate ?? localDate()), [initialDate]);
   const amount = bill ? Number(bill.amount) : typed,
     valid = amount !== undefined && amount > 0,
     check = valid ? varyingAmountCheck(rule, amount) : null,
@@ -721,19 +743,14 @@ function VaryingRuleChoice({
         <p className="live-hint">Needs an amount</p>
       )}
       {(bill || choice) && (
-        <label data-need="date">
-          <span className="field-label">{billOnly ? "Received" : "Payment date"}</span>
-          <input
-            type="date"
-            className="field"
-            value={date}
-            onChange={(e) => {
-              setDate(e.target.value);
-              choose({ another: false });
-            }}
-            required
-          />
-        </label>
+        <PaymentDate
+          label={billOnly ? "Received" : "Payment date"}
+          date={date}
+          onDate={(day) => {
+            setDate(day);
+            choose({ another: false });
+          }}
+        />
       )}
       {!bill && valid && (
         <label>

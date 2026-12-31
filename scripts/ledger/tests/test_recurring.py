@@ -613,8 +613,8 @@ class RecurringTests(unittest.TestCase):
         self.assertEqual(
             match("Sorrel 40 with Lumen", twins)["rule_id"], twins[1]["id"]
         )
-        # A rule named only by shared words is found by its whole name: with the amount it is proposed,
-        # without it suggested; part of the name finds nothing, and a one-word shared name never counts.
+        # A rule named only by shared words is proposed for its whole name, with or without the amount;
+        # part of the name finds nothing, and a one-word shared name never counts.
         groups = dict(accounts, **{"Expenses:Car:Fuel": {}, "Expenses:Car:Parking": {}})
         cover = usual(
             "f0000000000000f5", "Car insurance", "Expenses:Insurance:Car", "90.00"
@@ -630,10 +630,10 @@ class RecurringTests(unittest.TestCase):
         whole = grouped("car insurance")
         self.assertEqual(
             (
-                whole["matches"],
-                [(m["id"], m["matched_words"]) for m in whole["suggestions"]],
+                [(m["id"], m["matched_words"]) for m in whole["matches"]],
+                whole["suggestions"],
             ),
-            ([], [(cover["id"], ["car", "insurance"])]),
+            ([(cover["id"], ["car", "insurance"])], []),
         )
         self.assertEqual(
             {k: grouped("Juniper car 90")[k] for k in ("matches", "suggestions")},

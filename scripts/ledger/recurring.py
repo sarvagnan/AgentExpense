@@ -711,7 +711,7 @@ def match_index(rules, accounts):
     for rule, names in current:
         names = names - payment_words
         distinctive = {w for w in names if named[w] <= 2 and w not in common}
-        # A rule named only by shared words (two or more) is found by its whole name, which counts as one word.
+        # A rule named only by shared words (two or more) is proposed when its whole name is typed.
         whole = not distinctive and len(names) > 1
         if whole:
             distinctive = names
@@ -788,9 +788,7 @@ def match_text(rules, text, accounts, today, currency=None, locale=None, *, inde
         )
         # One distinctive word alone is a quiet suggestion, never a proposal: a proposal needs
         # two distinctive words, or one with the rule's amount. The paying account only ranks.
-        (
-            ranked if len(matched_words) > 1 and not whole or matched_amounts else weak
-        ).append(found)
+        (ranked if len(matched_words) > 1 or matched_amounts else weak).append(found)
     ranked.sort(key=lambda r: (-r["score"], r["id"]))
     weak.sort(key=lambda r: (-r["score"], r["id"]))
     pick_list = len(ranked) > 1 and ranked[0]["score"] - ranked[1]["score"] < 2

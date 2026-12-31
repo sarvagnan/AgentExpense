@@ -6,44 +6,15 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::accounts::{Book, has_segment};
-use crate::audit::Decisions;
-use crate::js::sorted;
-use crate::json::{Json, Writer, key_order, number};
+use crate::audit::{Decisions, text_of};
+use crate::js::{fixed2, sorted};
+use crate::json::{Json, Writer, number};
 use crate::rules::{Recurring, Varying, main_postings, payer};
 use crate::store::Store;
 use crate::transactions::{Posting, Transaction};
 
-/// Words for a category or a kind of payment, which name no merchant.
-const GENERIC_NAMES: [&str; 28] = [
-    "fuel",
-    "fuels",
-    "petrol",
-    "diesel",
-    "bunk",
-    "taxi",
-    "cab",
-    "auto",
-    "ride",
-    "transport",
-    "subscriptions",
-    "subscription",
-    "renewal",
-    "dining",
-    "restaurants",
-    "eating out",
-    "dinner",
-    "lunch",
-    "breakfast",
-    "snacks",
-    "coffee",
-    "food",
-    "groceries",
-    "rent",
-    "home",
-    "housing",
-    "utilities",
-    "bills",
-];
+/// Older entries than these suggest nothing, so that the file stays small.
+const REMEMBERED: usize = 5000;
 
 /// The segments that make an entry of a pattern, in order of precedence.
 const PATTERNS: [(&str, &str, &[&str]); 5] = [
@@ -60,7 +31,7 @@ const PATTERNS: [(&str, &str, &[&str]); 5] = [
 
 pub struct Patterns<'a> {
     store: &'a Store<'a>,
-    merchants: Vec<(String, Merchant<'a>)>,
+    past: Vec<Past<'a>>,
     rules: Vec<RuleRow<'a>>,
 }
 
@@ -83,7 +54,14 @@ fn pattern_of(postings: &[Posting<'_>], book: &Book<'_>) -> Option<&'static str>
     }
     let named = |root: &str, words: &[&str]| {
         money().any(|posting| {
-            posting.account.split(':').next() == Some(root) && has_segment(&posting.account, words)
+            let mut parts = posting.account.split(':');
+            // "Income:Cedar Card Rewards" are rewards too, but "Expenses:Auto Parts" is no ride.
+            parts.next() == Some(root)
+                && (has_segment(&posting.account, words)
+                    || root == "Income"
+                        && parts
+                            .flat_map(str::split_whitespace)
+                            .any(|word| words.contains(&word.to_lowercase().as_str())))
         })
     };
     PATTERNS
@@ -96,7 +74,7 @@ impl<'a> Patterns<'a> {
     pub fn new(store: &'a Store<'a>) -> Self {
         Self {
             store,
-            merchants: merchants(store),
+            past: past(store),
             rules: rules(store),
         }
     }
@@ -109,11 +87,11 @@ impl Json for Patterns<'_> {
             writer.field("patterns", serde_json::json!({}));
             writer.field("people", book.people());
             writer.field("payments", book.payments());
-            writer.key("merchants");
-            writer.object(|writer| {
-                for (key, merchant) in &self.merchants {
-                    writer.key(key);
-                    merchant.write(writer, book);
+            writer.key("history");
+            writer.array(|writer| {
+                for past in &self.past {
+                    writer.element();
+                    past.write(writer);
                 }
             });
             writer.key("rules");
@@ -127,94 +105,178 @@ impl Json for Patterns<'_> {
     }
 }
 
-fn spent_on<'a>(postings: &'a [Posting<'a>]) -> Option<&'a str> {
-    postings
-        .iter()
-        .find(|posting| !posting.points && posting.expense() && posting.amount > 0.0)
-        .map(|posting| &*posting.account)
-}
-
-/// The latest payment to a name.
-struct Merchant<'a> {
+/// An earlier entry or an active rule, as Add compares it with the typed words.
+struct Past<'a> {
     name: &'a str,
-    source: &'static str,
-    date: &'a str,
-    expense: &'a str,
-    pay: &'a Posting<'a>,
+    typed: Option<&'a str>,
+    /// What the money was for, or where it came from.
+    account: String,
+    /// The account that paid, or that received the money.
+    pay: &'a str,
+    amount: f64,
+    currency: &'a str,
     pattern: Option<&'static str>,
+    /// A rule with a fixed amount, which needs no second payment to be the usual one.
+    rule: bool,
 }
 
-impl Merchant<'_> {
-    fn write(&self, writer: &mut Writer, book: &Book<'_>) {
+impl Json for Past<'_> {
+    fn write(&self, writer: &mut Writer) {
         writer.object(|writer| {
             writer.field("name", self.name);
-            writer.field("source", self.source);
-            writer.field("date", self.date);
-            writer.field("expense", self.expense);
-            writer.field("category", book.category(self.expense));
-            writer.field("pay", &self.pay.account);
-            writer.field("amount", number(self.pay.amount.abs()));
-            writer.field("currency", self.pay.currency);
+            if let Some(typed) = self.typed {
+                writer.field("typed", typed);
+            }
+            writer.field("account", &self.account);
+            writer.field("pay", self.pay);
+            writer.field("amount", number(self.amount));
+            writer.field("currency", self.currency);
             writer.field("pattern", self.pattern);
+            if self.rule {
+                writer.field("rule", true);
+            }
         });
     }
 }
 
-/// Entries name merchants before rules do, however new the rule, and the latest entry wins.
-fn merchants<'a>(store: &'a Store<'a>) -> Vec<(String, Merchant<'a>)> {
-    let book = &store.book;
-    let mut merchants = IndexMap::new();
-    let mut add = |source, description: &'a str, date, postings: &'a [Posting<'a>], pattern| {
-        let paying = |posting: &&Posting<'_>| {
-            posting.amount < 0.0
-                && book.pays(&posting.account)
-                && book.kind(&posting.account) != Some("person")
-        };
-        let (Some(expense), Some(pay)) = (spent_on(postings), postings.iter().find(paying)) else {
-            return;
-        };
-        let first = [" — ", " – ", " · "]
-            .iter()
-            .filter_map(|dash| description.find(dash))
-            .min()
-            .map_or(description, |end| &description[..end]);
-        let last = expense.rsplit(':').next().unwrap_or_default();
-        for name in [description, first, last] {
-            let key = name.to_lowercase();
-            if !name.is_empty() && !GENERIC_NAMES.contains(&key.as_str()) {
-                merchants.entry(key).or_insert(Merchant {
-                    name,
-                    source,
-                    date,
-                    expense,
-                    pay,
-                    pattern,
-                });
+fn largest<'p, 'a>(
+    postings: &'p [Posting<'a>],
+    counts: impl Fn(&Posting<'a>) -> bool,
+) -> Option<&'p Posting<'a>> {
+    postings
+        .iter()
+        .filter(|posting| !posting.points && posting.amount != 0.0 && counts(posting))
+        // The first of several equal ones, as the entry lists them.
+        .reduce(|most, next| {
+            if next.amount.abs() > most.amount.abs() {
+                next
+            } else {
+                most
             }
+        })
+}
+
+/// The deepest account that holds more than half of the money: a grocery order's shop, not one item.
+fn shared_account(spent: &[&Posting<'_>]) -> Option<String> {
+    let half = spent.iter().map(|posting| posting.amount).sum::<f64>() / 2.0;
+    let deepest = spent
+        .iter()
+        .map(|posting| posting.account.split(':').count())
+        .max()?;
+    (2..=deepest).rev().find_map(|depth| {
+        let mut sums: IndexMap<String, f64> = IndexMap::new();
+        for posting in spent {
+            let path: Vec<_> = posting.account.split(':').take(depth).collect();
+            *sums.entry(path.join(":")).or_default() += posting.amount;
         }
+        sums.into_iter()
+            .find(|(_, sum)| *sum > half)
+            .map(|(account, _)| account)
+    })
+}
+
+fn past_of<'a>(name: &'a str, postings: &'a [Posting<'a>], book: &Book<'_>) -> Option<Past<'a>> {
+    let person = |posting: &Posting<'_>| book.kind(&posting.account) == Some("person");
+    let funds = |posting: &Posting<'_>| book.pays(&posting.account) && !person(posting);
+    let received = largest(postings, |posting| funds(posting) && posting.amount > 0.0);
+    let paid = largest(postings, |posting| funds(posting) && posting.amount < 0.0);
+    let pay = paid.or(received)?;
+    // Opening balances and corrections are no payment.
+    if postings
+        .iter()
+        .any(|posting| posting.account.starts_with("Equity:"))
+    {
+        return None;
+    }
+    let spent: Vec<_> = postings
+        .iter()
+        .filter(|posting| !posting.points && posting.expense() && posting.amount > 0.0)
+        .collect();
+    let bought = largest(postings, |posting| {
+        posting.amount > 0.0
+            && posting.account.starts_with("Assets:")
+            && !book.pays(&posting.account)
+    });
+    let income = largest(postings, Posting::income);
+    // A salary's deduction and an investment's fee are not what the entry was for.
+    let beside = |posting: &Posting<'_>| {
+        let total: f64 = spent.iter().map(|spent| spent.amount).sum();
+        total < posting.amount.abs() / 2.0
     };
-    for transaction in store.transactions.iter().rev() {
-        add(
-            "history",
-            &transaction.description,
-            &*transaction.date,
-            &transaction.postings,
-            pattern_of(&transaction.postings, book),
-        );
-    }
-    for rule in store.rules.iter().filter(|rule| rule.active()) {
-        let pattern = pattern_of(&rule.postings, book);
-        add(
-            "forecast",
-            &rule.description,
-            &*rule.rule.date,
-            &rule.postings,
-            pattern,
-        );
-    }
-    let mut merchants: Vec<_> = merchants.into_iter().collect();
-    key_order(&mut merchants, |(key, _)| key);
-    merchants
+    let mainly = match paid {
+        Some(pay) => bought.filter(|_| beside(pay)),
+        None => income,
+    };
+    let account = if let Some(posting) = mainly {
+        posting.account.to_string()
+    } else if spent.is_empty() {
+        largest(postings, person)
+            .or(income)
+            .or(bought)
+            .or(received.filter(|_| paid.is_some()))?
+            .account
+            .to_string()
+    } else {
+        shared_account(&spent).unwrap_or_else(|| spent[0].account.to_string())
+    };
+    // The price of a subscription in dollars stays the same while its rupee charge moves.
+    let priced = spent
+        .first()
+        .map(|first| first.currency)
+        .filter(|currency| {
+            *currency != pay.currency && spent.iter().all(|posting| posting.currency == *currency)
+        });
+    let (amount, currency) = match priced {
+        Some(currency) => (
+            fixed2(spent.iter().map(|posting| posting.amount).sum()),
+            currency,
+        ),
+        None => (pay.amount.abs(), pay.currency),
+    };
+    Some(Past {
+        name,
+        typed: None,
+        account,
+        pay: &pay.account,
+        amount,
+        currency,
+        pattern: pattern_of(postings, book),
+        rule: false,
+    })
+}
+
+/// The newest entries first, and then the active rules: an entry says more than a plan.
+fn past<'a>(store: &'a Store<'a>) -> Vec<Past<'a>> {
+    let book = &store.book;
+    let typed: HashMap<_, _> = store
+        .source
+        .audit
+        .iter()
+        .filter(|record| record["kind"] == "draft" && record["outcome"] == "added")
+        .map(|record| (text_of(record, "entry_id"), text_of(record, "text")))
+        .filter(|(id, text)| !id.is_empty() && !text.trim().is_empty())
+        .collect();
+    let mut entries: Vec<_> = store.transactions.iter().collect();
+    entries.sort_by(|a, b| a.date.cmp(&b.date));
+    let entries = entries.into_iter().rev().filter_map(|transaction| {
+        let past = past_of(&transaction.description, &transaction.postings, book)?;
+        Some(Past {
+            typed: typed.get(&*transaction.id).copied(),
+            ..past
+        })
+    });
+    let rules = store
+        .rules
+        .iter()
+        .filter(|rule| rule.active())
+        .filter_map(|rule| {
+            let past = past_of(&rule.description, &rule.postings, book)?;
+            Some(Past {
+                rule: !rule.varies(),
+                ..past
+            })
+        });
+    entries.take(REMEMBERED).chain(rules).collect()
 }
 
 struct RuleRow<'a> {
