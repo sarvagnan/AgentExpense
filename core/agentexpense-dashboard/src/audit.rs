@@ -8,6 +8,8 @@ use serde_json::{Map, Value};
 
 use crate::Result;
 use crate::json::{Json, Writer};
+use crate::rules::payment_facts;
+use crate::store::Store;
 
 pub fn read(root: &Path) -> Result<Vec<Value>> {
     let folder = root.join("data/additions");
@@ -143,6 +145,9 @@ pub struct Decisions<'r> {
     pub combined: HashMap<&'r str, Combined<'r>>,
     pub reviews: HashMap<&'r str, &'r Value>,
     pub states: HashMap<&'r str, &'r str>,
+    /// What each payment was when the owner said it isn't a rule's, by rule and entry
+    /// (`match_decisions` in `payment_matches.py`).
+    dismissed: HashMap<(&'r str, &'r str), &'r Value>,
 }
 
 pub struct Combined<'r> {
@@ -165,6 +170,10 @@ impl<'r> Decisions<'r> {
             }
             match text_of(record, "kind") {
                 "change" => decisions.combine(record),
+                "correction" => {
+                    let link = (&record["after"]["rule"], text_of(record, "entry_id"));
+                    decisions.dismissed.remove(&(text_of(link.0, "id"), link.1));
+                }
                 "rule-review" => {
                     let rule = text_of(record, "rule_id");
                     decisions.reviews.insert(rule, record);
@@ -183,6 +192,16 @@ impl<'r> Decisions<'r> {
         let state = match text_of(record, "rule_action") {
             "undone" => {
                 self.ignored.insert(text_of(record, "reversal_id"));
+                return;
+            }
+            "match-dismissed" => {
+                let pair = (text_of(record, "rule_id"), text_of(record, "entry_id"));
+                self.dismissed.insert(pair, &record["payment_facts"]);
+                return;
+            }
+            "match-undone" => {
+                let pair = (text_of(record, "rule_id"), text_of(record, "entry_id"));
+                self.dismissed.remove(&pair);
                 return;
             }
             "kept" => "owner-kept",
@@ -206,6 +225,7 @@ impl<'r> Decisions<'r> {
             let entry = text_of(edit, "id");
             self.combined.remove(entry);
             let link = &field["after"];
+            self.dismissed.remove(&(text_of(link, "id"), entry));
             if record["note"] != "Combined recurring payment" || link.is_null() {
                 continue;
             }
@@ -217,9 +237,27 @@ impl<'r> Decisions<'r> {
                         rule: text_of(rule, "id"),
                         occurrence: text_of(link, "occurrence"),
                     };
+                    self.dismissed.remove(&(combined.rule, entry));
                     self.combined.insert(entry, combined);
                 }
             }
         }
+    }
+
+    /// The payments that don't count for a rule: the owner said so, and what they pay for,
+    /// their amount and their description haven't changed since.
+    pub fn dismissed(&self, store: &'r Store<'_>) -> HashSet<(&'r str, &'r str)> {
+        let entries: HashSet<_> = self.dismissed.keys().map(|(_, entry)| *entry).collect();
+        let facts: HashMap<_, _> = store
+            .transactions
+            .iter()
+            .filter(|transaction| entries.contains(&*transaction.id))
+            .map(|transaction| (&*transaction.id, payment_facts(transaction, &store.book)))
+            .collect();
+        self.dismissed
+            .iter()
+            .filter(|((_, entry), before)| facts.get(entry).is_some_and(|now| now == **before))
+            .map(|(pair, _)| *pair)
+            .collect()
     }
 }

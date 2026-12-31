@@ -24,6 +24,7 @@ from rules_service import (
     EDIT_FIELDS,
     digest,
     ignored_entries,
+    not_counted,
     policy,
     prepare_edit,
     snapshot_inputs,
@@ -78,6 +79,7 @@ def plan(settings, documents, lines, changes, *, check_source=safe_evidence, mov
                 change["form"],
                 [e for e in original.values() if e["id"] not in ignored],
                 documents[root / "data/accounts.json"]["accounts"],
+                not_counted(root, documents, list(original.values()), lines),
             )
             continue
         entry = original.get(change["target"])

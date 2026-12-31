@@ -35,7 +35,7 @@ pub fn expected<'a>(store: &Store<'a>, today: &str) -> Result<Vec<Expected<'a>>>
     let start = Day::new(today).first_of_month();
     let end = start.after(13, None);
     let decisions = Decisions::new(&store.source.audit);
-    let history = store.history(&decisions.ignored);
+    let history = store.history(&decisions.ignored, decisions.dismissed(store));
     let mut dated = Vec::new();
     for rule in store.rules.iter().filter(|rule| rule.active()) {
         let range = rule

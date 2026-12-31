@@ -51,7 +51,10 @@ pub struct State {
     currencies: BTreeSet<String>,
     learn_mapping: bool,
     ignored: BTreeSet<String>,
+    dismissed: Value,
     payment_words: Map<String, Value>,
+    #[serde(default)]
+    skipped: Map<String, Value>,
     points: BTreeSet<String>,
 }
 
@@ -602,7 +605,8 @@ fn statement_payments(
     }
     let mut ledger: Ledger = serde_json::from_value(json!({
         "actual": actual.iter().filter(|e| !state.ignored.contains(string(&e["id"]))).collect::<Vec<_>>(),
-        "rules": rules, "accounts": declarations["accounts"], "points": state.points, "words": state.payment_words
+        "rules": rules, "accounts": declarations["accounts"], "points": state.points, "words": state.payment_words,
+        "dismissed": state.dismissed, "skipped": state.skipped
     })).map_err(|_| missing_facts())?;
     let before = ledger.rules.clone();
     let mut pending: BTreeSet<_> = added

@@ -96,7 +96,7 @@ def conversion_facts(item, entry, account, bank):
 
 def apply_plan(tx, documents, *, account, upload):
     from ledger_manifest import read_manifest
-    from rules_service import ignored_entries
+    from rules_service import ignored_entries, not_counted, skipped_facts
     from statements import StaleChecklist
 
     root, session, writer = tx.root, tx.draft, tx.writer
@@ -202,7 +202,9 @@ def apply_plan(tx, documents, *, account, upload):
             )
             for i in checklist
         ]
-        payment = ledger_facts(root, documents, actual, *forms)
+        lines = audit_snapshot()
+        dismissed = not_counted(root, documents, actual, lines)
+        payment = ledger_facts(root, documents, actual, dismissed, *forms)
         state = dict(
             statement=statement,
             checklist=prepared,
@@ -225,9 +227,11 @@ def apply_plan(tx, documents, *, account, upload):
             ),
             currencies=sorted(currency_codes()),
             learn_mapping=bool(session.get("learn_mapping")),
-            ignored=sorted(ignored_entries(audit_snapshot())),
+            ignored=sorted(ignored_entries(lines)),
+            dismissed=payment["dismissed"],
             payment_words=payment["words"],
             points=payment["points"],
+            skipped=skipped_facts(lines, entries(documents)),
         )
         return dict(
             versions=writer.versions("ledger"),

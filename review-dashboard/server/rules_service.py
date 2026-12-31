@@ -70,6 +70,14 @@ def ignored_entries(lines):
     }
 
 
+def not_counted(root, documents, actual, lines):
+    """Payments the owner turned down, by rule (`dismissed_payments`)."""
+    from payment_matches import dismissed_payments
+
+    accounts = documents[root / "data/accounts.json"]["accounts"]
+    return dismissed_payments(actual, accounts, lines)
+
+
 def rule_changes(before, after):
     old, new = {r["id"]: r for r in before}, {r["id"]: r for r in after}
     return [
@@ -99,7 +107,8 @@ def complete_posting(value):
 
 
 class PaymentHistory:
-    def __init__(self, actual, accounts):
+    def __init__(self, actual, accounts, dismissed):
+        self.dismissed = dismissed
         self.order = {entry["id"]: index for index, entry in enumerate(actual)}
         self.by_payment, self.by_destination, self.by_rule = {}, {}, {}
         for entry in actual:
@@ -119,7 +128,8 @@ class PaymentHistory:
                 sorted({p["account"] for p in main_postings(rule, accounts)})
             )
             compatible = self.by_destination.get(destinations, [])
-        result = {e["id"]: e for e in compatible}
+        not_this = self.dismissed.get(rule["id"], ())
+        result = {e["id"]: e for e in compatible if e["id"] not in not_this}
         result.update(self.by_rule.get(rule["id"], {}))
         return sorted(result.values(), key=lambda entry: self.order[entry["id"]])
 
@@ -232,7 +242,9 @@ def addition_effects(
         raise ValueError(
             "This payment is missing or was undone and cannot be linked to a recurring rule"
         )
-    return addition(root, documents, actual, entry, draft, billing_period, update_rule)
+    return addition(
+        root, documents, actual, entry, draft, billing_period, update_rule, lines
+    )
 
 
 def wire_posting(posting, rounded=None):
@@ -509,11 +521,13 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
         raise ValueError("Choose a calendar payment date")
     effective = deepcopy(body)
     check = None
-    ignored = ignored_entries(records(root) if lines is None else lines)
+    lines = records(root) if lines is None else lines
+    ignored = ignored_entries(lines)
     actual = [e for e in entries(documents) if e["id"] not in ignored]
     accounts = documents[settings.ledger / "data/accounts.json"]["accounts"]
     with read_only_pass():
-        payments = PaymentHistory(actual, accounts)
+        dismissed = not_counted(root, documents, actual, lines)
+        payments = PaymentHistory(actual, accounts, dismissed)
     if rule["amount"] == "varies":
         if rule["bill"]:
             effective["amount"] = rule["bill"]["amount"]
@@ -530,6 +544,7 @@ def queue_usual(settings, drafts, draft, body, *, attachments=None):
             rule,
             amount,
             payments.history(rule, accounts),
+            dismissed=dismissed,
         )
         if check and not body.get("amount_anyway"):
             raise AmountCheck(check)
@@ -664,9 +679,17 @@ def queue_bill(settings, drafts, draft, body, *, attachments=None):
         manifest=documents[root / "ledger.json"],
         models=ledger_models(root),
     )
-    ignored = ignored_entries(records(root) if lines is None else lines)
+    lines = records(root) if lines is None else lines
+    ignored = ignored_entries(lines)
     actual = [e for e in entries(documents) if e["id"] not in ignored]
-    check = checked_amount(root, documents, rule, bill["amount"], actual)
+    check = checked_amount(
+        root,
+        documents,
+        rule,
+        bill["amount"],
+        actual,
+        dismissed=not_counted(root, documents, actual, lines),
+    )
     if check and not body.get("amount_anyway"):
         raise AmountCheck(check)
     if draft.get("saved_at") is None:
@@ -772,14 +795,43 @@ def combined_payments(lines):
     return pairs
 
 
-def skipped_dates(lines):
-    """Each rule's skips that were not undone, oldest first: where the rule stood and
-    where it moved."""
+def saved_links_and_dates(row):
+    """The rule links one audit line's payments had or got, and the due dates it gave
+    rules, except where it only took a payment away."""
+    links, dates = [], []
+    if row["kind"] == "retention":
+        details = row.get("details")
+        if isinstance(details, dict) and details.get("entry"):
+            links = [details["entry"].get("rule")]
+    elif row["kind"] == "change":
+        for edit in row.get("entries", []):
+            field = edit.get("changed_fields", {}).get("rule") or {}
+            links += [field.get("before"), field.get("after")]
+            links.append((edit.get("entry") or {}).get("rule"))
+        for edit in row.get("rules", []):
+            moved = edit.get("changed_fields", {}).get("date")
+            if moved:
+                dates.append((edit["id"], moved["after"]))
+    else:
+        if row["kind"] == "correction":
+            links = [(row.get(side) or {}).get("rule") for side in ("before", "after")]
+        if row["kind"] != "correction" or links[1]:
+            for change in row.get("rule_changes", []):
+                old, new = change["before"] or {}, change["after"] or {}
+                if old.get("date") != new.get("date"):
+                    dates.append((change["id"], new.get("date")))
+    return [(link["id"], link["occurrence"]) for link in links if link], dates
+
+
+def skipped_dates(lines, payments):
+    """Each rule's skips that still stand, oldest first: where the rule stood and where
+    it moved.
+
+    A skip ends when it is undone, when anything but the removal of a payment makes its
+    date due again, and when a payment is linked to its date."""
     skips = {}
     for row in lines:
-        if row["kind"] != "rule":
-            continue
-        if row["rule_action"] == "skipped":
+        if row["kind"] == "rule" and row["rule_action"] == "skipped":
             change = row["rule_changes"][0]
             skips.setdefault(row["rule_id"], []).append(
                 {
@@ -787,22 +839,32 @@ def skipped_dates(lines):
                     for side, key in (("from", "before"), ("to", "after"))
                 }
             )
-        elif row["rule_action"] == "unskipped":
-            skips[row["rule_id"]].pop()
+        elif skips:
+            links, dates = saved_links_and_dates(row)
+            end_skips(skips, links + dates)
+    links = [e["rule"] for e in payments if e["rule"]] if skips else []
+    end_skips(skips, [(link["id"], link["occurrence"]) for link in links])
     return skips
 
 
-def undoable_skip(rule, skips, payments):
-    """The last skip, while the rule still stands where it left it and nothing paid that date."""
+def end_skips(skips, ended):
+    for rule_id, due in ended:
+        if rule_id in skips:
+            skips[rule_id] = [s for s in skips[rule_id] if s["from"]["date"] != due]
+
+
+def skipped_facts(lines, payments):
+    """The due dates the core steps past when a payment moves a rule."""
+    return {
+        rule_id: [skip["from"]["date"] for skip in skips]
+        for rule_id, skips in skipped_dates(lines, payments).items()
+    }
+
+
+def undoable_skip(rule, skips):
+    """The last skip that stands, while the rule is still where it left it."""
     last = skips[-1] if skips else None
-    if (
-        last
-        and last["to"] == {k: rule[k] for k in ("date", "schedule")}
-        and not any(
-            e["rule"] == dict(id=rule["id"], occurrence=last["from"]["date"])
-            for e in payments
-        )
-    ):
+    if last and last["to"] == {k: rule[k] for k in ("date", "schedule")}:
         return last["from"]["date"]
     return None
 
@@ -886,13 +948,11 @@ def released_schedule(entry, rule, lines, others):
 
 
 def _snapshot(root, day, documents, lines):
-    from payment_matches import dismissed_payments
-
     accounts = documents[root / "data/accounts.json"]["accounts"]
     ignored = ignored_entries(lines)
     actual = [e for e in entries(documents) if e["id"] not in ignored]
     rules = documents[root / "data/forecast.json"]
-    not_these = dismissed_payments(actual, accounts, lines)
+    not_these = not_counted(root, documents, actual, lines)
     stale = {r["id"] for r, e in stale_rules(actual, rules, accounts, not_these)}
     proposals, review_states = review_proposals(lines)
     _, suggestions = detect(
@@ -901,10 +961,11 @@ def _snapshot(root, day, documents, lines):
         accounts,
         documents.get(root / "data/recurring-settings.json", {}),
         day,
+        not_these,
     )
     combined = combined_payments(lines)
-    skips = skipped_dates(lines)
-    payments = PaymentHistory(actual, accounts)
+    skips = skipped_dates(lines, entries(documents))
+    payments = PaymentHistory(actual, accounts, not_these)
     for entry in actual:
         extra = combined.get(entry["id"])
         link = entry["rule"]
@@ -916,11 +977,10 @@ def _snapshot(root, day, documents, lines):
     for rule in rules:
         rule_id = rule["id"]
         paid = (
-            payment_history(rule, actual, accounts)
+            payment_history(rule, actual, accounts, not_these)
             if rule["amount"] == "varies"
             else payments.history(rule, accounts)
         )
-        paid = [e for e in paid if e["id"] not in not_these.get(rule_id, ())]
         last = max(paid, key=lambda e: e["date"]) if paid else None
         life = rule["lifecycle"]
         status = (
@@ -937,9 +997,7 @@ def _snapshot(root, day, documents, lines):
             else "on-track"
         )
         skipped = (
-            undoable_skip(
-                rule, skips.get(rule_id), payments.by_rule.get(rule_id, {}).values()
-            )
+            undoable_skip(rule, skips.get(rule_id))
             if life == "active" and not rule["bill"]
             else None
         )
@@ -1102,7 +1160,7 @@ EDIT_FIELDS = {
 }
 
 
-def prepare_edit(documents, root, rule, form, actual, accounts):
+def prepare_edit(documents, root, rule, form, actual, accounts, dismissed):
     """Apply the editor's fields to an in-memory rule and check the resulting forecast."""
     patch = deepcopy(form)
     if not isinstance(patch, dict) or set(patch) - EDIT_FIELDS:
@@ -1127,7 +1185,7 @@ def prepare_edit(documents, root, rule, form, actual, accounts):
         rule["date"] = rule["schedule"]["from"]
     elif "date" in patch:
         rule["schedule"]["from"] = rule["date"]
-    recompute_estimate(rule, actual, accounts)
+    recompute_estimate(rule, actual, accounts, dismissed)
     from store import commodities
     from strict_check import check_forecast
 
@@ -1137,12 +1195,16 @@ def prepare_edit(documents, root, rule, form, actual, accounts):
     )
 
 
-def checked_amount(root, documents, rule, amount, actual, *, facts=None):
+def checked_amount(
+    root, documents, rule, amount, actual, *, facts=None, dismissed=None
+):
     from rules_commands import effect, ledger_facts
 
     outcome = effect(
         {"amount_check": dict(rule=rule, amount=amount)},
-        facts if facts is not None else ledger_facts(root, documents, actual),
+        facts
+        if facts is not None
+        else ledger_facts(root, documents, actual, dismissed),
     )
     return outcome["result"]
 
@@ -1208,7 +1270,7 @@ def prepare_bill(
     return bill, bill_draft, copies, check
 
 
-def catch_up_candidates(actual, rules, accounts, dismissed=None):
+def catch_up_candidates(actual, rules, accounts, dismissed):
     for old, last in stale_rules(actual, rules, accounts, dismissed):
         occurrence = (
             last["rule"]["occurrence"]
@@ -1223,24 +1285,21 @@ def bulk_key(old, new):
 
 
 def preview_bulk(root, action):
-    from payment_matches import dismissed_payments
-
     docs = load(root)
     lines = records(root)
     ignored = ignored_entries(lines)
     actual = [e for e in entries(docs) if e["id"] not in ignored]
     rules = docs[root / "data/forecast.json"]
+    dismissed = not_counted(root, docs, actual, lines)
     if action == "backfill":
         from rules_commands import effect, ledger_facts
 
-        facts = ledger_facts(root, docs, actual)
+        facts = ledger_facts(root, docs, actual, dismissed)
         detection = effect({"detect": today()}, facts)
         pairs = ((None, new) for new in detection["result"]["rules"][len(rules) :])
     elif action == "catch-up":
         accounts = docs[root / "data/accounts.json"]["accounts"]
-        pairs = catch_up_candidates(
-            actual, rules, accounts, dismissed_payments(actual, accounts, lines)
-        )
+        pairs = catch_up_candidates(actual, rules, accounts, dismissed)
     else:
         raise ValueError("Select a rule operation.")
     return [

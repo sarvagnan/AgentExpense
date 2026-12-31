@@ -212,11 +212,15 @@ class ChangeSetTests(Fixture):
     def test_a_payment_that_leaves_its_rule_behind_shows_the_lost_link(self):
         self.seed()
         request = self.request(GYM)
-        (shown,) = preview(self.settings, request)["changes"]
+        shown, rule = preview(self.settings, request)["changes"]
         self.assertEqual(shown["link"], ["Cedar club, due 2026-10-29", None])
+        # The payment's due date is unpaid again.
+        self.assertEqual(rule["before"]["date"], "2026-11-29")
+        self.assertEqual(rule["after"]["date"], "2026-10-29")
         apply(self.settings, self.approved(request))
         self.assertIsNone(self.rows()[GYM]["rule"])
         rule = self.stored("data/forecast.json")[0]
+        self.assertEqual(rule["date"], "2026-10-29")
         self.assertEqual(rule["postings"][0]["account"], "Expenses:Food")
 
     def test_a_link_that_followed_a_changed_date_follows_it_back(self):

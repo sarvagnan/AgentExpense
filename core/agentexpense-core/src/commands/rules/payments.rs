@@ -18,8 +18,14 @@ pub struct Ledger {
     accounts: Object,
     points: BTreeSet<String>,
     words: HashMap<String, Vec<String>>,
+    /// For each rule, the payments the owner said are not its own.
+    #[serde(default)]
+    dismissed: HashMap<String, BTreeSet<String>>,
     #[serde(default)]
     never_automatic: Vec<String>,
+    /// Due dates of each rule whose skip still stands.
+    #[serde(default)]
+    skipped: HashMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,7 +210,12 @@ impl Ledger {
             .collect()
     }
 
+    /// Whether a payment is between a rule's accounts, unless the owner said it isn't the rule's.
     fn same(&self, entry: &Value, rule: &Value) -> bool {
+        let dismissed = self.dismissed.get(string(&rule["id"]));
+        if dismissed.is_some_and(|ids| ids.contains(string(&entry["id"]))) {
+            return false;
+        }
         let Some(index) = self.payer(entry) else {
             return false;
         };
@@ -217,8 +228,9 @@ impl Ledger {
     }
 
     /// The words of a description that can say who was paid. The paying account's own name
-    /// often ends a description, so an unrelated payment from it would match.
-    fn payee_words<'a>(&'a self, item: &'a Value) -> impl Iterator<Item = &'a str> {
+    /// often ends a description, so an unrelated payment from it would match. A name made only
+    /// of such words, like "Loan", keeps them.
+    fn payee_words<'a>(&'a self, item: &'a Value) -> BTreeSet<&'a str> {
         let payer = self
             .payer(item)
             .map(|index| string(&item["postings"][index]["account"]));
@@ -233,17 +245,21 @@ impl Ledger {
             .flat_map(|text| self.words(text))
             .map(String::as_str)
             .collect();
-        self.words(string(&item["description"]))
-            .iter()
+        let words = self.words(string(&item["description"])).iter();
+        let words: BTreeSet<_> = words
             .map(String::as_str)
-            .filter(move |word| {
-                !GENERIC.contains(word) && !PAYMENT_WORDS.contains(word) && !named.contains(word)
-            })
+            .filter(|word| !GENERIC.contains(word))
+            .collect();
+        let payee: BTreeSet<_> = words
+            .iter()
+            .copied()
+            .filter(|word| !PAYMENT_WORDS.contains(word) && !named.contains(word))
+            .collect();
+        if payee.is_empty() { words } else { payee }
     }
 
     fn payee(&self, one: &Value, two: &Value) -> bool {
-        let right: BTreeSet<_> = self.payee_words(two).collect();
-        self.payee_words(one).any(|word| right.contains(word))
+        !self.payee_words(one).is_disjoint(&self.payee_words(two))
     }
 
     fn simple(&self, rule: &Value) -> Option<(usize, usize)> {
@@ -546,6 +562,18 @@ pub(in crate::commands) fn restore_schedule(rule: &mut Value, schedule: Value) {
 }
 
 impl Ledger {
+    /// A payment that moves a rule never makes a skipped date due again.
+    fn step_past_skips(&self, rule: &mut Value) -> Result<(), Refusal> {
+        let Some(skipped) = self.skipped.get(string(&rule["id"])) else {
+            return Ok(());
+        };
+        while skipped.contains(string(&rule["date"])) {
+            let due = Day::parse(&rule["date"])?;
+            Schedule::from_rule(rule)?.advance(rule, due)?;
+        }
+        Ok(())
+    }
+
     fn candidate(
         &self,
         entry: &Value,
@@ -944,6 +972,9 @@ pub fn addition(
                 Schedule::from_rule(&rule)?.advance(&mut rule, day)?;
             }
         }
+        if rule["date"] != old["date"] {
+            ledger.step_past_skips(&mut rule)?;
+        }
         if rule["amount"] == "varies" {
             let mut actual = ledger.actual.clone();
             if let Some(row) = actual.iter_mut().find(|e| e["id"] == entry["id"]) {
@@ -1106,7 +1137,7 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
         if kept {
             actual.push(&after);
         }
-        if !kept && !actual.is_empty() {
+        if !kept {
             // Its own due date becomes due again, as after Delete.
             let due = json!(string(&rule["date"]).min(string(&link["occurrence"])));
             set_date(&mut rule, due);
@@ -1117,6 +1148,9 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
             Schedule::from_rule(&rule)?
                 .advance(&mut rule, Day::parse(&json!(paid_through(latest)))?)?;
         }
+    }
+    if rule["date"] != ledger.rules[index]["date"] {
+        ledger.step_past_skips(&mut rule)?;
     }
     if varying {
         let history: Vec<_> = ledger
@@ -1189,6 +1223,9 @@ mod tests {
         assert!(!ledger.payee(&paid(1), &rule));
         assert!(ledger.payee(&paid(2), &rule));
         assert!(!ledger.payee(&paid(3), &paid(2)));
+        // A name made only of such words keeps them.
+        assert!(ledger.payee(&paid(5), &paid(5)));
+        assert!(!ledger.payee(&paid(5), &rule));
     }
 
     #[test]
@@ -1361,14 +1398,22 @@ mod tests {
             })
         };
         let before = payment("later", "2027-05-20", "2027-06-15");
-        for (other, expected) in [("2026-06-15", "2027-06-20"), ("2027-06-15", "2028-05-20")] {
+        for (other, expected) in [
+            (Some("2026-06-15"), "2027-06-20"),
+            (Some("2027-06-15"), "2028-05-20"),
+            (None, "2027-06-20"),
+        ] {
             let mut ledger = Ledger {
                 rules: vec![json!({
                     "id": "rule", "date": "2028-05-20", "description": "Willow club",
                     "lifecycle": "active", "postings": postings("100.00"),
                     "schedule": {"every": "year", "interval": 1, "from": "2028-05-20", "anchor-day": 20},
                 })],
-                actual: vec![payment("earlier", "2026-06-15", other), before.clone()],
+                actual: other
+                    .map(|due| payment("earlier", "2026-06-15", due))
+                    .into_iter()
+                    .chain([before.clone()])
+                    .collect(),
                 accounts: serde_json::from_value(json!({
                     "Assets:Cash": {"kind": "cash"},
                     "Expenses:Club": {},
@@ -1393,6 +1438,31 @@ mod tests {
             .unwrap();
             assert_eq!(corrected["result"]["status"], "dropped");
             assert_eq!(corrected["result"]["next_due"], expected);
+        }
+    }
+
+    #[test]
+    fn step_past_skips_follows_the_schedule_and_stops_at_the_first_date_not_skipped() {
+        let ledger = Ledger {
+            skipped: HashMap::from([(
+                "rule".into(),
+                ["2026-01-31", "2026-02-28", "2026-04-30"]
+                    .map(String::from)
+                    .into(),
+            )]),
+            ..Ledger::default()
+        };
+        for (id, date, expected) in [
+            ("rule", "2026-01-31", "2026-03-31"),
+            ("rule", "2026-03-31", "2026-03-31"),
+            ("other", "2026-01-31", "2026-01-31"),
+        ] {
+            let mut rule = json!({"id": id, "date": date, "schedule": {
+                "every": "month", "from": date, "interval": 1, "anchor-day": 31
+            }});
+            ledger.step_past_skips(&mut rule).unwrap();
+            assert_eq!(rule["date"], expected);
+            assert_eq!(rule["schedule"]["from"], expected);
         }
     }
 }

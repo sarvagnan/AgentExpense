@@ -18,7 +18,13 @@ from format3_server import writer
 from jsonschema import Draft202012Validator
 from ledger_writer import revision as committed_revision
 from replacements import entry_hash, safe_evidence
-from rules_service import EDIT_FIELDS, digest, ignored_entries, prepare_edit
+from rules_service import (
+    EDIT_FIELDS,
+    digest,
+    ignored_entries,
+    not_counted,
+    prepare_edit,
+)
 from store import entries, load, load_readonly
 from transactions import Transaction, reject_invisible
 
@@ -701,7 +707,8 @@ def preview(settings, kind, target, form, *, check_source=safe_evidence):
     )
     baseline = {k: deepcopy(rule[k]) for k in EDIT_FIELDS}
     version = digest(rule)
-    ignored = ignored_entries(audit.records(root))
+    lines = audit.records(root)
+    ignored = ignored_entries(lines)
     prepare_edit(
         documents,
         root,
@@ -709,6 +716,7 @@ def preview(settings, kind, target, form, *, check_source=safe_evidence):
         form,
         [e for e in entries(documents) if e["id"] not in ignored],
         documents[root / "data/accounts.json"]["accounts"],
+        not_counted(root, documents, entries(documents), lines),
     )
     if (
         rule["amount"] == "varies"

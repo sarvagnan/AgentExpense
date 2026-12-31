@@ -204,15 +204,15 @@ PAYMENT_DAYS, RULE_DAYS = 62, 366
 
 def payment_facts(entry, accounts):
     """What a dismissal was about. A change to any of these offers the payment again."""
-    payer = paying(entry, accounts)
-    return digest(
-        [
-            entry["description"],
-            (str(Decimal(payer["amount"]).normalize()), payer["commodity"])
-            if payer
-            else None,
-            sorted({p["account"] for p in main_postings(entry, accounts)}),
-        ]
+    payer = paying(entry, accounts) or {}
+    amount = payer.get("amount")
+    if amount and "." in amount:
+        amount = amount.rstrip("0").rstrip(".")
+    return dict(
+        description=entry["description"],
+        amount=amount,
+        currency=payer.get("commodity"),
+        categories=sorted({p["account"] for p in main_postings(entry, accounts)}),
     )
 
 
@@ -246,7 +246,8 @@ def dismissed(decision, facts):
 
 
 def dismissed_payments(actual, accounts, lines):
-    """For each rule, the payments the owner said are not its own."""
+    """For each rule, the payments the owner said are not its own. They count for it nowhere.
+    `audit.rs` in the dashboard core reads the same decisions."""
     by_id = {e["id"]: e for e in actual}
     result = {}
     for (rule_id, identity), decision in match_decisions(lines).items():
@@ -262,7 +263,7 @@ def decision_version(rule, entry, decision):
     return digest([rule, entry, decision.get("id")])
 
 
-def due_choices(rule, actual, accounts, lines, decisions, common):
+def due_choices(rule, actual, accounts, lines, common):
     """Every payment the owner can match, with the unpaid due dates each could cover."""
     if not matchable(rule, accounts):
         return []
@@ -280,12 +281,7 @@ def due_choices(rule, actual, accounts, lines, decisions, common):
         for r in lines
         if r["kind"] == "rule" and r["rule_action"] == "bill-paid"
     }
-    hidden = {
-        e["id"]
-        for e in actual
-        if (decision := decisions.get((rule["id"], e["id"])))
-        and dismissed(decision, payment_facts(e, accounts))
-    }
+    hidden = dismissed_payments(actual, accounts, lines).get(rule["id"], ())
     # A matching payment without a link already counts for its nearest due date.
     unlinked = {
         e["id"]: period_for(rule, e["date"])
@@ -451,6 +447,7 @@ def options(root, docs, lines, target="", issue="", payment=""):
         if issue:
             raise ValueError(STALE)
         decisions = match_decisions(lines)
+        not_these = dismissed_payments(actual, accounts, lines)
         common = common_words([*rules, *actual], accounts)
         results = []
         if payment:
@@ -459,9 +456,9 @@ def options(root, docs, lines, target="", issue="", payment=""):
         for rule in rules:
             for candidate in rule_candidates(rule, actual, accounts, common=common):
                 entry = by_id[candidate["id"]]
-                decision = decisions.get((rule["id"], entry["id"]), {})
-                if decision and dismissed(decision, payment_facts(entry, accounts)):
+                if entry["id"] in not_these.get(rule["id"], ()):
                     continue
+                decision = decisions.get((rule["id"], entry["id"]), {})
                 choice = rule_option(rule, [candidate], accounts)
                 assert choice is not None
                 results.append(
@@ -523,11 +520,10 @@ def options(root, docs, lines, target="", issue="", payment=""):
             candidates=list(purchases(entry, person, actual, accounts)),
         )
     elif rule and not issue:
-        decisions = match_decisions(lines)
         common = common_words([*rules, *actual], accounts)
         result = rule_option(
             rule,
-            due_choices(rule, actual, accounts, lines, decisions, common),
+            due_choices(rule, actual, accounts, lines, common),
             accounts,
         )
         if result:
@@ -664,10 +660,12 @@ def prepare(root, docs, lines, body):
         rule["date"] = schedule["from"] = due["next_due"]
     if rule["amount"] == "varies":
         ignored = ignored_entries(lines)
+        accounts = docs[root / "data/accounts.json"]["accounts"]
         recompute_estimate(
             rule,
             [e for e in actual if e["id"] not in ignored],
-            docs[root / "data/accounts.json"]["accounts"],
+            accounts,
+            dismissed_payments(actual, accounts, lines),
         )
     if second:
         return "Match one combined payment to two recurring expenses"

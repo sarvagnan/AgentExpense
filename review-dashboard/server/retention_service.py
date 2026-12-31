@@ -34,6 +34,7 @@ from rules_service import (
     combined_payments,
     digest,
     ignored_entries,
+    not_counted,
     policy,
     released_due,
     released_schedule,
@@ -795,6 +796,7 @@ class Retention:
             projected,
             [e for e in actual if e["id"] not in ignored],
             docs[root / "data/accounts.json"]["accounts"],
+            not_counted(root, docs, actual, lines),
         )
         return dict(postings=[p["amount"] for p in projected["postings"]])
 

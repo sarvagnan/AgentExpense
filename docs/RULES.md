@@ -76,6 +76,8 @@ due dates. Forecast shows the next match when there is one. **Undo** restores
 the suggestion. A change to the payment’s payee, amount or category lets it be
 suggested again. Editing notes keeps the dismissal. Dismissed payments remain
 at the end of **Match saved payment**. Linking one clears the dismissal.
+A dismissed payment counts nowhere for that rule: not in its amounts, its estimate,
+**Move past last payment**, or whether a period is already paid.
 
 The payment-match summary includes the suggested `candidate` and its version.
 Send that version and `selection: {payment, action: "dismiss"}` to
@@ -122,12 +124,18 @@ date offers **Move past last payment** instead.
   dates behind then shows the next overdue date with the same button.
 - Nothing is recorded as paid. Last paid, the estimate, the amount range and
   `origin` stay the same, and the amount leaves the forecast for that date.
+- A skip stands until it is undone, until the date becomes due again in another way
+  than by removing a payment (for example an edit of the rule), or until a payment is
+  linked to the date. `skipped_dates` (`server/rules_service.py`) decides this for
+  Undo, corrections and new payments.
 - **Undo** makes the skipped date due again. It is offered, also after a reload,
-  while the rule still has the date and schedule the skip left and no payment is
-  linked to the skipped date. Several skips undo newest first.
+  while the skip stands and the rule still has the date and schedule it left.
+  Several skips undo newest first.
 - A late payment can still be matched to the skipped date with **Match saved
   payment**. The next due date stays.
-- Correcting or deleting a later payment does not make a skipped date due again.
+- Correcting, deleting or adding another payment does not make a date due again while
+  its skip stands. A payment linked to the date ends the skip, so removing that
+  payment does not bring Undo back.
 
 If two eligible fixed rules have the same due date and the amounts add up
 exactly, choose whether the charge covered both or just the selected rule.

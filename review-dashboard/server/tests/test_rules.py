@@ -184,9 +184,7 @@ class RuleTests(Fixture):
         )
         # The dialog stays broader, with the real matches first.
         common = common_words([rule, *candidates], accounts)
-        listed = [
-            c["id"] for c in due_choices(rule, candidates, accounts, [], {}, common)
-        ]
+        listed = [c["id"] for c in due_choices(rule, candidates, accounts, [], common)]
         self.assertEqual(listed[:2], ["4" * 16, "5" * 16])
         self.assertIn("1" * 16, listed[2:])
 
@@ -536,6 +534,165 @@ class RuleTests(Fixture):
             )
             self.assertEqual(client.post(path, json=undo).status_code, 200)
         self.assertEqual(shown(), ("stale", "1" * 16))
+
+    def decide_match(self, client, digit, action="dismiss", version=None):
+        """Turn an offered payment down, or undo that, as Forecast does."""
+        path = "/api/payment-matches"
+        rule_id = payment_rule()["id"]
+        if version is None:
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(offer["id"], digit * 16)
+            version = offer["version"]
+        saved = client.post(
+            path,
+            json=dict(
+                operation=secrets.token_hex(16),
+                target=rule_id,
+                issue="",
+                version=version,
+                selection=dict(payment=digit * 16, action=action),
+            ),
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        return saved.json()["version"]
+
+    def published_rule(self, day="2026-10-10"):
+        """The rule as the dashboard core builds it for Add and for Forecast."""
+        output = self.base / ("published-" + secrets.token_hex(4))
+        build_data(self.view, output, day, self.application)
+        rule = read_json(output / "app/data/add-patterns.json")["rules"][0]
+        items = read_json(output / "app/data/dashboard.json")["forecast"]["items"]
+        return rule, next(i for i in items if i["description"] == rule["description"])
+
+    def readers(self):
+        """The unlinked and linked payments each reader counts for the rule."""
+        shown = snapshot(self.settings)["rules"][0]
+        add, forecast = self.published_rule()
+        # Any edit saves the estimate the core works out from the same payments.
+        self.op("edited", rule_id=shown["id"], rule={"notes": [secrets.token_hex(4)]})
+        estimate = self.stored("data/forecast.json")[0]["postings"][0]["amount"]
+        ranges = {
+            tuple(float(source["varying"][key]) for key in ("min", "max"))
+            for source in (shown, add, forecast)
+        }
+        ids = {
+            tuple(sorted(row["id"][0] for row in source["payments"]))
+            for source in (shown, add)
+        }
+        return ranges, ids, float(estimate)
+
+    def test_every_reader_leaves_out_the_same_dismissed_payment(self):
+        rule = dict(payment_rule(), amount="varies")
+        paid = [
+            as_entry(rule, id="1" * 16, date="2026-09-15"),
+            as_entry(
+                dict(rule, description="Willow gifts"), id="2" * 16, date="2026-10-14"
+            ),
+        ]
+        paid[0]["rule"] = dict(id=rule["id"], occurrence="2026-09-15")
+        for row, value in zip(paid[1]["postings"], ("900.00", "-900.00"), strict=True):
+            row["amount"] = value
+        self.seed(rule, paid)
+        counted = ({(100.0, 900.0)}, {("1", "2")}, 500.0)
+        left_out = ({(100.0, 100.0)}, {("1",)}, 100.0)
+
+        def rename(tree):
+            file = tree / "data/expenses/2026.json"
+            rows = read_json(file)
+            rows[1]["description"] = "Willow club gifts"
+            dump(file, rows)
+
+        with self.client(worker=False) as client:
+            self.assertEqual(self.readers(), counted)
+            version = self.decide_match(client, "2")
+            self.assertEqual(self.readers(), left_out)
+            self.decide_match(client, "2", "undo", version)
+            self.assertEqual(self.readers(), counted)
+            self.decide_match(client, "2")
+            self.assertEqual(self.readers(), left_out)
+            self.hand_edit(rename)
+            self.assertEqual(self.readers(), counted)
+            self.decide_match(client, "2")
+            self.assertEqual(self.readers(), left_out)
+        # The period is free, so the real payment is added without "another anyway".
+        self.add_direct(date="2026-10-15", amount="110.00")
+        saved = self.stored("data/forecast.json")[0]
+        self.assertEqual(saved["date"], "2026-11-15")
+        self.assertEqual(saved["postings"][0]["amount"], "105.00")
+
+    def test_the_real_payment_is_added_after_the_wrong_one_was_dismissed(self):
+        self.match_ledger("2026-10-15", ("1", "2026-10-14"))
+        with self.client(worker=False) as client:
+            self.decide_match(client, "1")
+        self.add_direct(date="2026-10-16")
+        saved = entries(self.load())[-1]
+        self.assertEqual(saved["rule"]["occurrence"], "2026-10-15")
+        self.assertEqual(self.stored("data/forecast.json")[0]["date"], "2026-11-15")
+
+    def test_catch_up_never_moves_past_a_dismissed_payment(self):
+        from rules_service import preview_bulk
+
+        for bulk in (False, True):
+            with self.subTest(bulk=bulk):
+                self.match_ledger(
+                    "2026-11-15", ("1", "2026-10-16"), ("2", "2026-11-16")
+                )
+                with self.client(worker=False) as client:
+                    self.decide_match(client, "2")
+                self.op(
+                    "edited", rule_id=payment_rule()["id"], rule={"date": "2026-10-15"}
+                )
+                proposed = preview_bulk(self.view, "catch-up")
+                self.assertEqual([row["after"] for row in proposed], ["2026-11-15"])
+                if bulk:
+                    self.op("catch-up", selected=[row["key"] for row in proposed])
+                else:
+                    self.op("catch-up", rule_id=payment_rule()["id"])
+                self.assertEqual(
+                    self.stored("data/forecast.json")[0]["date"], "2026-11-15"
+                )
+
+    def test_a_dismissed_payment_can_start_a_rule_of_its_own(self):
+        from recurring import detect
+        from rules_commands import effect, ledger_facts
+
+        rule = payment_rule(life="paused")
+        rows = [
+            as_entry(rule, id=digit * 16, date=day)
+            for digit, day in (("1", "2026-09-15"), ("2", "2026-10-15"))
+        ]
+        documents = self.load()
+        documents[self.ledger / "data/forecast.json"] = [rule]
+        accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
+        for dismissed, found in (({}, 0), ({rule["id"]: {"1" * 16, "2" * 16}}, 1)):
+            with self.subTest(found=found):
+                made, suggested = detect(
+                    rows, [rule], accounts, {}, "2026-10-20", dismissed
+                )
+                self.assertEqual(len(made) + len(suggested), found)
+                facts = ledger_facts(self.ledger, documents, rows, dismissed)
+                result = effect({"detect": "2026-10-20"}, facts)["result"]
+                self.assertEqual(
+                    len(result["rules"]) - 1 + len(result["suggestions"]), found
+                )
+
+    def test_a_rule_named_only_by_payment_words_finds_its_payments(self):
+        rule = dict(payment_rule(), amount="varies", description="Loan — Cash")
+        names = (
+            ("1", "Loan", "120"),
+            ("2", "Home loan", "900"),
+            ("3", "Corner — Cash", "900"),
+        )
+        rows = []
+        for digit, name, value in names:
+            row = as_entry(
+                dict(rule, description=name), id=digit * 16, date="2026-09-15"
+            )
+            row["postings"][0]["amount"] = value + ".00"
+            row["postings"][1]["amount"] = "-" + value + ".00"
+            rows.append(row)
+        self.seed(rule, rows)
+        self.assertEqual(self.readers(), ({(120.0, 120.0)}, {("1",)}, 120.0))
 
     def test_payment_amount_change_brings_back_dismissed_offer(self):
         target = self.match_ledger("2026-11-15", ("1", "2026-11-15"))["id"]

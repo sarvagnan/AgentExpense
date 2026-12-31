@@ -690,7 +690,17 @@
         "unskipped"
       ]
     },
-    "payment_facts": {"$ref": "#/properties/request_hash"},
+    "payment_facts": {
+      "type": "object",
+      "required": ["description", "amount", "currency", "categories"],
+      "properties": {
+        "description": {"type": "string"},
+        "amount": {"type": ["string", "null"]},
+        "currency": {"type": ["string", "null"]},
+        "categories": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
     "undoes": {
       "type": "string",
       "pattern": "^[0-9a-f]{32}$"

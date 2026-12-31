@@ -7,7 +7,7 @@ from store import entries, new_id
 from write_plan import NativePlanningError, WriteRefusal, log
 
 
-def ledger_facts(root, documents, actual, *forms):
+def ledger_facts(root, documents, actual, dismissed, *forms):
     # Python supplies lexical facts with exactly its Unicode case folding and
     # word boundaries. Rust determines matches, dates, and financial changes.
     from recurring import PAYING_KINDS, words
@@ -44,6 +44,7 @@ def ledger_facts(root, documents, actual, *forms):
     ]
     return dict(
         actual=payments,
+        dismissed={rule: sorted(ids) for rule, ids in (dismissed or {}).items()},
         rules=rules,
         accounts=accounts,
         words=vocabulary,
@@ -83,9 +84,11 @@ def apply_effect(outcome, rules, entry):
     return outcome["result"]["result"]
 
 
-def addition(root, documents, actual, entry, draft, billing_period, update_rule):
+def addition(
+    root, documents, actual, entry, draft, billing_period, update_rule, lines=()
+):
     from recurring import SUBSCRIPTION_PERIODS, words
-    from rules_service import digest
+    from rules_service import digest, not_counted, skipped_facts
 
     text = draft["text"]
     tokens = words(text)
@@ -100,7 +103,9 @@ def addition(root, documents, actual, entry, draft, billing_period, update_rule)
             ),
             ("month", 1),
         )
-    facts = ledger_facts(root, documents, actual, entry)
+    dismissed = not_counted(root, documents, actual, lines)
+    facts = ledger_facts(root, documents, actual, dismissed, entry)
+    facts["skipped"] = skipped_facts(lines, entries(documents))
     usual = draft.get("usual_payment")
     rule = next(
         (rule for rule in facts["rules"] if usual and rule["id"] == usual["rule_id"]),
@@ -131,11 +136,12 @@ def addition(root, documents, actual, entry, draft, billing_period, update_rule)
 
 
 def correction(root, documents, before, after, lines, chosen, due, schedule):
-    from recurring import advance
-    from rules_service import ignored_entries, skipped_dates
+    from rules_service import ignored_entries, not_counted, skipped_facts
 
-    facts = ledger_facts(root, documents, entries(documents), before)
-    due_dates = {rule["id"]: rule["date"] for rule in facts["rules"]}
+    actual = entries(documents)
+    dismissed = not_counted(root, documents, actual, lines)
+    facts = ledger_facts(root, documents, actual, dismissed, before)
+    facts["skipped"] = skipped_facts(lines, [before, *actual])
     outcome = effect(
         {
             "correction": dict(
@@ -156,15 +162,6 @@ def correction(root, documents, before, after, lines, chosen, due, schedule):
         },
         facts,
     )
-    # A due date the owner skipped stays skipped when a later payment changes.
-    skips = skipped_dates(lines)
-    for rule in outcome["rules"]:
-        skipped = {skip["from"]["date"] for skip in skips.get(rule["id"], ())}
-        if rule["date"] == due_dates[rule["id"]] or rule["date"] not in skipped:
-            continue
-        while rule["date"] in skipped:
-            rule.update(advance(rule, rule["date"]))
-        outcome["result"]["result"]["next_due"] = rule["date"]
     return apply_effect(outcome, facts["rules"], after)
 
 
@@ -209,6 +206,7 @@ def operate(
         bulk_key,
         digest,
         from_entry,
+        not_counted,
         prepare_bill,
         skipped_dates,
         today,
@@ -231,7 +229,8 @@ def operate(
             if body.get("entry_id")
             else None
         )
-    facts = ledger_facts(root, documents, actual, form)
+    dismissed = not_counted(root, documents, actual, lines)
+    facts = ledger_facts(root, documents, actual, dismissed, form)
     used = (
         {
             row["id"]
@@ -255,14 +254,8 @@ def operate(
     selected_ids = None
     changed_preview = "The proposed rules changed. Preview them again."
     if selected and action == "catch-up":
-        from payment_matches import dismissed_payments
-
-        accounts = facts["accounts"]
         pairs = catch_up_candidates(
-            actual,
-            facts["rules"],
-            accounts,
-            dismissed_payments(actual, accounts, lines),
+            actual, facts["rules"], facts["accounts"], dismissed
         )
         selected_ids = [old["id"] for old, new in pairs if bulk_key(old, new) in wanted]
         if len(selected_ids) != len(wanted):
@@ -359,7 +352,8 @@ def operate(
             for side, value in (("from", rule), ("to", moved))
         }
     elif action == "unskipped":
-        skip = next(reversed(skipped_dates(lines).get(rule_id, ())), None)
+        skips = skipped_dates(lines, entries(documents)).get(rule_id, ())
+        skip = next(reversed(skips), None)
 
     def context():
         record = event("rule")

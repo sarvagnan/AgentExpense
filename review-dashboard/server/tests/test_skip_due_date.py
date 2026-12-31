@@ -10,7 +10,13 @@ from build_dashboard_data import build_data
 from drafts import Drafts
 from replacements import correction_rules, entry_hash
 from retention_service import Retention
-from rules_service import queue_usual, snapshot
+from rules_service import (
+    queue_usual,
+    skipped_dates,
+    skipped_facts,
+    snapshot,
+    undoable_skip,
+)
 from store import dump, entries, load, read_json
 
 RULE = "f000000000000001"
@@ -197,6 +203,144 @@ class SkipDueDateTests(Fixture):
         self.assertEqual(outcome["next_due"], "2026-11-15")
         rules = documents[self.view / "data/forecast.json"]
         self.assertEqual(rules[0]["date"], "2026-11-15")
+
+    def delete(self, entry):
+        body = dict(action="delete", entry_id=entry["id"], version=entry_hash(entry))
+        service = Retention(self.settings, Drafts(self.ledger))
+        service.operate(secrets.token_hex(16), body)
+        return self.rule()["date"]
+
+    def drop(self, entry):
+        """Correct the amount, so the payment no longer belongs to the rule. The page's
+        warning and the save must name the same due date."""
+        with self.client(worker=False) as client:
+            url = f"/api/entries/{entry['id']}"
+            draft = client.post(url + "/correction-form").json()
+            claim = client.post(f"/api/drafts/{draft['id']}/claim", json={}).json()
+            form = claim["form"]
+            for leg, amount in zip(
+                form["entry"]["postings"], ("9.00", "-9.00"), strict=True
+            ):
+                leg["amount"] = amount
+            preview = client.post(
+                f"/api/drafts/{draft['id']}/hand-form",
+                json=dict(claim_token=claim["claim_token"], proposal=form),
+            ).json()
+            body = dict(
+                version=entry_hash(entry),
+                proposal=form,
+                sources=entry["evidence"],
+                approved_accounts=[],
+                reason="",
+            )
+            saved = client.post(
+                url + "/corrections/" + secrets.token_hex(16), json=body
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+        due = self.rule()["date"]
+        self.assertEqual(saved.json()["rule"]["status"], "dropped")
+        self.assertEqual(saved.json()["rule"]["next_due"], due)
+        self.assertEqual(preview["forecast_warning"]["next_due"], due)
+        return due
+
+    def test_a_removed_payment_reopens_its_date_after_an_old_skip_of_it(self):
+        for remove in (self.delete, self.drop):
+            with self.subTest(remove=remove.__name__):
+                self.fresh_ledger()
+                self.seed(payment_rule("2026-10-15"), [self.paid("2026-09-15")])
+                self.op("skipped")
+                self.op("edited", rule=dict(date="2026-10-15"))
+                self.assertEqual(self.shown(), ("2026-10-15", None))
+                entry = self.pay("2026-10-15")
+                self.assertEqual(self.rule()["date"], "2026-11-15")
+                self.assertEqual(remove(entry), "2026-10-15")
+
+    def test_a_payment_added_again_steps_past_the_dates_still_skipped(self):
+        for remove in (self.delete, self.drop):
+            with self.subTest(remove=remove.__name__):
+                self.fresh_ledger()
+                self.seed(payment_rule("2026-09-15"), [self.paid("2026-08-15")])
+                september = self.pay("2026-09-15")
+                self.op("skipped")
+                self.op("skipped")
+                self.assertEqual(self.delete(september), "2026-09-15")
+                self.pay("2026-09-15")
+                self.assertEqual(self.rule()["date"], "2026-12-15")
+                self.assertEqual(self.shown(), ("2026-12-15", "2026-11-15"))
+                # A payment for the first skipped date leaves the next due date alone.
+                october = self.pay("2026-10-15")
+                self.assertEqual(october["rule"]["occurrence"], "2026-10-15")
+                self.assertEqual(remove(october), "2026-12-15")
+
+    def test_a_dropped_only_payment_reopens_its_date(self):
+        for remove in (self.delete, self.drop):
+            for skip in (False, True):
+                with self.subTest(remove=remove.__name__, skip=skip):
+                    self.fresh_ledger()
+                    self.seed(payment_rule("2026-10-15"))
+                    entry = self.pay("2026-10-15")
+                    if skip:
+                        self.op("skipped")
+                    self.assertEqual(remove(entry), "2026-10-15")
+        # An imported payment has no saved schedule.
+        self.fresh_ledger()
+        self.seed(payment_rule("2026-11-15"), [self.paid("2026-10-15")])
+        self.activate_format3()
+        entry = next(iter(entries(self.load())))
+        self.assertEqual(self.drop(entry), "2026-10-15")
+
+    def test_which_skips_still_stand(self):
+        october, november = "2026-10-15", "2026-11-15"
+
+        def rule(date):
+            schedule = {"every": "month", "from": date, "interval": 1, "anchor-day": 15}
+            return dict(id=RULE, date=date, schedule=schedule)
+
+        def moved(kind, old, new, **fields):
+            change = dict(id=RULE, before=rule(old), after=rule(new))
+            return dict(kind=kind, rule_changes=[change], **fields)
+
+        def linked(date):
+            return dict(rule=dict(id=RULE, occurrence=date))
+
+        def action(name, before, after):
+            return moved("rule", before, after, rule_action=name, rule_id=RULE)
+
+        def standing(*lines, payments=()):
+            skips = skipped_dates([skip, *lines], payments)
+            self.assertEqual(
+                skipped_facts([skip, *lines], payments),
+                {RULE: [s["from"]["date"] for s in skips[RULE]]},
+            )
+            # Undo is offered for exactly the skips that stand.
+            offered = undoable_skip(rule(november), skips[RULE])
+            self.assertEqual(offered, october if skips[RULE] else None)
+            return bool(skips[RULE])
+
+        skip = action("skipped", october, november)
+        dropped = dict(before=linked("2026-09-15"), after=dict(rule=None))
+        hand = dict(changed_fields=dict(date=dict(before=november, after=october)))
+        match = dict(
+            changed_fields=dict(rule=dict(before=None, after=linked(october)["rule"]))
+        )
+        self.assertTrue(standing())
+        self.assertTrue(standing(payments=[linked(november)]))
+        self.assertTrue(standing(action("edited", november, "2026-09-15")))
+        self.assertTrue(standing(moved("correction", november, october, **dropped)))
+        self.assertFalse(standing(payments=[linked(october)]))
+        for line in (
+            action("unskipped", november, october),
+            action("edited", november, october),
+            moved("draft", "2026-09-15", october),
+            moved("statement", "2026-09-15", october),
+            dict(kind="change", rules=[dict(id=RULE, **hand)]),
+            dict(kind="change", entries=[dict(id="1" * 16, **match)]),
+            dict(kind="change", entries=[dict(id="1" * 16, entry=linked(october))]),
+            dict(kind="correction", before=linked(october), after=dict(rule=None)),
+            dict(kind="retention", details=dict(entry=linked(october))),
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(standing(line))
 
     def test_the_skipped_amount_leaves_this_months_forecast(self):
         self.seed(payment_rule("2026-10-15"))

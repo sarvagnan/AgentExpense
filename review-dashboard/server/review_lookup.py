@@ -854,6 +854,7 @@ class ReviewLookup:
     def entry_cycle(self, item):
         """Read-only cycle and cutoff facts; membership absence at cutoff is inconclusive."""
         from recurring import period_for, same_payment
+        from rules_service import not_counted
 
         if not item:
             return dict(recurring=[], statement_cutoffs=[])
@@ -862,13 +863,19 @@ class ReviewLookup:
         linked = item.get("rule") or {}
         statements = documents[self.ledger / "data/card-statements.json"]
         recurring = []
+        dismissed = not_counted(
+            self.ledger, documents, entries(documents), self.audit_rows
+        )
         for rule in documents[self.ledger / "data/forecast.json"]:
             if rule["id"] != linked.get("id"):
                 continue
             payments = []
             for other in entries(documents):
                 link = other.get("rule") or {}
-                if link.get("id") == rule["id"] or same_payment(other, rule, accounts):
+                if link.get("id") == rule["id"] or (
+                    same_payment(other, rule, accounts)
+                    and other["id"] not in dismissed.get(rule["id"], ())
+                ):
                     payments.append(
                         dict(
                             date=other["date"],
@@ -1028,7 +1035,7 @@ class ReviewLookup:
             same_payment,
             varying_details,
         )
-        from rules_service import digest, ignored_entries
+        from rules_service import digest, ignored_entries, not_counted
 
         if rule_id not in self.grant.rules and not any(
             rule_id == line.get("rule_id")
@@ -1048,6 +1055,7 @@ class ReviewLookup:
         lines = self.audit_rows
         ignored = ignored_entries(lines)
         actual = [e for e in entries(self.documents) if e["id"] not in ignored]
+        dismissed = not_counted(self.ledger, self.documents, actual, lines)
         history = [
             line
             for line in lines
@@ -1058,13 +1066,14 @@ class ReviewLookup:
             paid = (
                 []
                 if rule is None
-                else payment_history(rule, actual, accounts)
+                else payment_history(rule, actual, accounts, dismissed)
                 if rule["amount"] == "varies"
                 else [
                     e
                     for e in actual
                     if (e.get("rule") or {}).get("id") == rule_id
                     or same_payment(e, rule, accounts)
+                    and e["id"] not in dismissed.get(rule_id, ())
                 ]
             )
             details = varying_details(rule, actual, accounts, paid=paid) if rule else {}
@@ -1073,7 +1082,7 @@ class ReviewLookup:
                 from recurring import paying
 
                 projected = deepcopy(rule)
-                recompute_estimate(projected, actual, accounts)
+                recompute_estimate(projected, actual, accounts, dismissed)
                 debit = paying(projected, accounts)
                 details["varying"].update(
                     estimate_on_save=debit["amount"].removeprefix("-"),

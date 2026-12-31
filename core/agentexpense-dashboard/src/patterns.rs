@@ -1,6 +1,6 @@
 //! `add-patterns.json`: what earlier entries suggest while adding one, and the rules.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -307,7 +307,8 @@ fn rules<'a>(store: &'a Store<'a>) -> Vec<RuleRow<'a>> {
                 .push((index, &payer.account, paid));
         }
     }
-    let history = store.history(&decisions.ignored);
+    let dismissed = decisions.dismissed(store);
+    let history = store.history(&decisions.ignored, dismissed.clone());
     store
         .rules
         .iter()
@@ -322,7 +323,7 @@ fn rules<'a>(store: &'a Store<'a>) -> Vec<RuleRow<'a>> {
                     .iter()
                     .map(|payment| Paid::new(payment.transaction))
                     .collect(),
-                None => payments.of(recurring, book),
+                None => payments.of(recurring, book, &dismissed),
             };
             RuleRow {
                 recurring,
@@ -342,7 +343,13 @@ fn rules<'a>(store: &'a Store<'a>) -> Vec<RuleRow<'a>> {
 
 impl<'a> Payments<'a> {
     /// The payments linked to a rule, and those between its accounts, in ledger order.
-    fn of(&self, recurring: &Recurring<'_>, book: &Book<'_>) -> Vec<Paid<'a>> {
+    fn of(
+        &self,
+        recurring: &Recurring<'_>,
+        book: &Book<'_>,
+        dismissed: &HashSet<(&str, &str)>,
+    ) -> Vec<Paid<'a>> {
+        let rule = &*recurring.rule.id;
         let mut paid = self
             .linked
             .get(&*recurring.rule.id)
@@ -353,7 +360,10 @@ impl<'a> Payments<'a> {
             .and_then(|accounts| self.accounts.get(&accounts))
             .into_iter()
             .flatten()
-            .filter(|(_, account, _)| payer.is_none_or(|payer| payer.account == *account));
+            .filter(|(_, account, paid)| {
+                payer.is_none_or(|payer| payer.account == *account)
+                    && !dismissed.contains(&(rule, &*paid.transaction.id))
+            });
         paid.extend(same.map(|(index, _, paid)| (*index, *paid)));
         // A linked payment comes first here, so its link is the one kept.
         paid.sort_by_key(|(index, _)| *index);
