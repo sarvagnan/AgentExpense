@@ -36,7 +36,9 @@ export function AddUnderstood({
               ? "Statement"
               : files.some((f) => f.kind === "ambiguous")
                 ? "Statement or receipt?"
-                : "Expense"}
+                : c.built.fields.category?.value.startsWith("Income:")
+                  ? "Income"
+                  : "Expense"}
           </span>
         )}
       </div>

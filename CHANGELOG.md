@@ -24,6 +24,11 @@ that fails and keep its output.
 
 ### Changed
 
+- **Add as usual** and **Save bill** clear **Add** as soon as the server accepts the payment. If it can't be saved, the words and files come back, unless you have started the next item.
+- A receipt date such as 04/05/2026 is read the way your ledger's country writes dates.
+- In **Finish it yourself**, choosing an income category makes the payment money coming in.
+- **Explorer** says how many entries **Select all** covers, and keeps the selection on screen in an empty month.
+- **Add** understands currency words such as "12 dollars", and "dinner for 4" is no longer the price.
 - Snapshots hold up saves for a few seconds at most on a large ledger, instead of about half a minute.
 - Changing many entries at once is two to four times as fast.
 - The tested agent versions now include Codex 0.180.0 and Claude Code 2.1.357.
@@ -49,6 +54,13 @@ that fails and keep its output.
 
 ### Fixed
 
+- Words typed in **Add** in two tabs are no longer lost. If another tab changed or sent the item, the words here become a separate item.
+- **Continue** no longer says an item has "already been sent" when only the server's reply was lost.
+- After midnight, **Add** uses the new day as today. A date you chose stays.
+- "At Cafe 24 90" is read as 90, income is called Income in **Understood as**, and a shop named after a person is no longer read as that person.
+- **Stop** answers at once when the item is queued again.
+- **Queue** has no empty line under its title on a phone.
+- Payment suggestions are tried again when the first request fails.
 - An Add no longer waits several seconds at times before the agent takes it up.
 - Reading a new statement no longer holds up saves.
 - A saved statement no longer shows as failed when tidying up after it fails.

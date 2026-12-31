@@ -305,8 +305,30 @@ function rideService(text: string, rest: string, hit?: string) {
 const PURCHASES = new Set(
   "charges drinks fees fuels groceries meds medicines rewards snacks taxes".split(" "),
 );
-const CURRENCY_WORDS =
-  /^(?:rupees|dollars|euros|pounds|bucks|francs|dirhams|riyals|ringgits|pesos)$/i;
+/** What a currency word can mean, the usual one first. "Bucks" is slang for whichever is spent. */
+const CURRENCY_NAMES: Record<string, string[]> = {
+  rupee: ["INR", "LKR", "NPR", "PKR"],
+  dollar: ["USD", "AUD", "CAD", "HKD", "NZD", "SGD"],
+  euro: ["EUR"],
+  pound: ["GBP", "EGP"],
+  franc: ["CHF"],
+  dirham: ["AED", "MAD"],
+  riyal: ["SAR", "OMR", "QAR"],
+  ringgit: ["MYR"],
+  peso: ["MXN", "PHP"],
+  buck: [],
+};
+const CURRENCY_WORDS = new RegExp(`^(${Object.keys(CURRENCY_NAMES).join("|")})s?$`, "i");
+/** "12 dollars": the ledger's own dollars, if it has some. "2 pounds of flour 90" is a weight. */
+function namedCurrency(before: string, after: string, own: (string | undefined)[]) {
+  const word = after
+    .match(/^\s*(\p{L}+)/u)?.[1]
+    .match(CURRENCY_WORDS)?.[1]
+    .toLowerCase();
+  if (!word || (word === "pound" && /\d/.test(before + after))) return "";
+  const codes = CURRENCY_NAMES[word];
+  return own.find((code) => code && codes.includes(code)) || codes[0] || "";
+}
 /** A small number can say how many, or be part of a name: "2 park tickets", "order 3", "at 24 Oaks".
  * A larger one before a plural counts only beside another number: "24 eggs 180", but "80 tolls". */
 function countsThings(text: string, at: number, number: string) {
@@ -316,6 +338,23 @@ function countsThings(text: string, at: number, number: string) {
   if (
     /(?:\b(?:order|part|number|no\.?|season|episode|volume|vol\.?|flat|room)|#)\s*$/i.test(before)
   )
+    return true;
+  // "at Cafe 24 90": the place has a number of its own, and the larger one after it was paid.
+  const next = text.slice(at + number.length).match(/^[\s,]+(?:\p{Sc}\s*)?(\d[\d.,]*)/u);
+  if (
+    next &&
+    Number(next[1].replace(/\D/g, "")) > Number(number) &&
+    /\bat\s+(?:[\p{L}'&.-]+\s+){1,3}$/iu.test(before)
+  )
+    return true;
+  // "dinner for 4 at Juniper 5200": people, not the price.
+  const later = Math.max(
+    0,
+    ...[...text.slice(at + number.length).matchAll(/\d[\d.,]*/g)].map((found) =>
+      Number(found[0].replace(/\D/g, "")),
+    ),
+  );
+  if (/\bfor\s*$/i.test(before) && later >= Number(number) * (Number(number) > 12 ? 10 : 2))
     return true;
   if (!after || CURRENCY_WORDS.test(after[1])) return false;
   const alone = !/\d/.test(text.slice(0, at) + text.slice(at + number.length));
@@ -337,7 +376,10 @@ function countsThings(text: string, at: number, number: string) {
 function paysBack(text: string, people: string[]) {
   if (/\b(?:me|from|by)\b/i.test(text)) return false;
   const back = text.match(/\b(?:repaid|paid back|returned|repayment to|my share)\b/i);
-  if (!back) return false;
+  if (!back)
+    return people.some((person) =>
+      new RegExp(`^\\s*(?:I\\s+)?paid ${escape(person)} back\\b`, "iu").test(text),
+    );
   if (/my share/i.test(back[0])) return true;
   const before = text.slice(0, back.index).replace(/^\s*(?:I|We|Loan|EMI|Rent)\b/i, "");
   return !/^\s*\p{Lu}/u.test(before) && !people.some((person) => words(person).test(before));
@@ -397,9 +439,13 @@ export function buildSentence(
         guessText = guessText.replace(words(word), " ");
     }
   const incoming = (row: PastEntry) => row.pattern === "payback" || row.pattern === "rewards";
-  const fromPerson = (data.people || []).some((person) => matchesWord(low, `from ${person}`));
+  // "from Robin's Hardware" names a shop, not Robin.
+  const fromPerson = (data.people || []).some(
+    (person) => matchesWord(low, `from ${person}`) && !matchesWord(low, `from ${person}'s`),
+  );
   // "350 from Casey for dinner" is money that came in; "1299 from Fablemart" is a purchase.
-  const received = fromPerson && /^\s*(?:\p{Sc}\s*)?[\d.,]*\s*from\s/u.test(low);
+  const received =
+    fromPerson && /^\s*(?:(?:got|received)\s+)?(?:\p{Sc}\s*)?[\d.,]*\s*from\s/u.test(low);
   const payback = priority.find((p) => p.id === "payback");
   const isFinancial = (id: string) => ["payback", "cardbill", "rewards"].includes(id);
   const repays = paysBack(text, data.people || []);
@@ -474,6 +520,13 @@ export function buildSentence(
     ].find((found) => !countsThings(rest, found.index, found[1]));
     if (number) {
       typed.amount = reading.normalize(number[1]);
+      const after = rest.slice(number.index + number[1].length);
+      const own = [defaultCurrency, ...ledgerCodes];
+      const code = namedCurrency(rest.slice(0, number.index), after, own);
+      if (code) {
+        typed.currency = code;
+        rest = rest.slice(0, -after.length) + after.replace(/\p{L}+/u, " ");
+      }
       rest = `${rest.slice(0, number.index)} ${rest.slice(number.index + number[1].length)}`;
     }
   }

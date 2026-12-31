@@ -405,8 +405,17 @@
   .drafts-page .page-header {
     flex-wrap: wrap;
   }
+  /* The longest usual subtitle, unseen, keeps its height: Apply changes the words, never the
+     place of what is below. It takes a second line only where that subtitle would. */
   .drafts-page .page-heading p {
-    min-block-size: 2lh;
+    display: flow-root;
+  }
+  .drafts-page .page-heading p::before {
+    content: "Expenses and statements the agent is helping with.";
+    float: left;
+    width: 100%;
+    margin-right: -100%;
+    visibility: hidden;
   }
   .draft-toolbar {
     width: 100%;

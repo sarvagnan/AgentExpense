@@ -1162,6 +1162,30 @@ class ReceiptFactTests(__import__("unittest").TestCase):
                         "Receipt date not understood: " + raw, answer["notes"]
                     )
 
+    def test_a_date_with_two_readings_follows_the_ledger_locale(self):
+        from receipts import validate_reading
+
+        for raw, locale, expected in [
+            ("04/05/2024", "en-IN", "2024-05-04"),
+            ("04-05-2024", "en-US", "2024-04-05"),
+            ("4/5/2024", "de-DE", "2024-05-04"),
+            ("29/10/2024", "en-US", "2024-10-29"),
+            # These say nothing about the order, and nobody has paid on a day to come.
+            ("04/05/2024", "en", None),
+            ("04/05/2024", "en-CA", None),
+            ("04/05/2024", None, None),
+            ("04/05/2999", "en-IN", None),
+        ]:
+            with self.subTest(raw=raw, locale=locale):
+                answer = dict(date=raw, notes=None)
+                validate_reading(answer, "Asia/Kolkata", locale)
+                self.assertEqual(answer["date"], expected)
+                # The saved answer is checked again without the locale.
+                validate_reading(answer, "Asia/Kolkata")
+                self.assertEqual(answer["date"], expected)
+                note = f"Receipt date not understood: {raw}"
+                self.assertEqual(answer["notes"], None if expected else [note])
+
 
 class ReceiptCancellationTests(Fixture):
     def setUp(self):

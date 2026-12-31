@@ -41,8 +41,9 @@ class AgentRun:
 
 
 class AgentStops:
-    def __init__(self, mutex):
-        self.mutex, self.runs = mutex, {}
+    def __init__(self, changed):
+        """`changed` is the condition of the store's mutex; a waiting Stop listens to it."""
+        self.mutex, self.runs = changed, {}
 
     def open(self, identity, attempt, *signals):
         with self.mutex:
@@ -54,6 +55,7 @@ class AgentStops:
     def close(self, identity):
         with self.mutex:
             self.runs.pop(identity, None)
+            self.mutex.notify_all()
 
     def stopping(self, identity):
         run = self.runs.get(identity)

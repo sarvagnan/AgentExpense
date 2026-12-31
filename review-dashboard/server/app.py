@@ -162,10 +162,19 @@ FORMATS = {
 }
 
 
+class AddPage(BaseModel):
+    """The open Add page a request comes from, and the item's time when it last read it."""
+
+    model_config = ConfigDict(extra="forbid")
+    tab: str = Field(pattern="^[a-f0-9]{32}$")
+    seen: str | None = Field(default=None, max_length=64)
+
+
 class SaveTime(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_time: str | None = None
     client_zone: str | None = None
+    page: AddPage | None = None
 
 
 class IntakeAccount(BaseModel):
@@ -1344,6 +1353,26 @@ def create_app(
             lambda: not owner.stops.stopping(identity), timeout=STOP_WAIT
         )
 
+    def own(draft, page, *states):
+        """Refuse a page that has not seen another page's newer words or files here, so
+        that neither replaces the other's. The page then makes its words another item."""
+        if page is None:
+            return
+        page = page if isinstance(page, AddPage) else AddPage.model_validate(page)
+        if (
+            draft.get("edited_by") not in (None, page.tab)
+            and draft.get("updated_at") != page.seen
+        ) or (
+            states and (draft["state"] not in states or draft.get("intake_complete"))
+        ):
+            raise HTTPException(
+                409,
+                dict(
+                    kind="other_page",
+                    message="This item was changed or sent in another tab.",
+                ),
+            )
+
     def require(draft, *states):
         if draft.get("discard_requested"):
             raise HTTPException(409, "This item is waiting to move to Trash")
@@ -1656,6 +1685,7 @@ def create_app(
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             try:
+                own(draft, body.pop("page", None))
                 attachments = rule_payment_files(draft, body, "bill_request")
                 queue_bill(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
@@ -1675,6 +1705,7 @@ def create_app(
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             try:
+                own(draft, body.pop("page", None))
                 attachments = rule_payment_files(draft, body, "usual_payment")
                 queue_usual(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
@@ -2323,6 +2354,8 @@ def create_app(
             )
         draft["client_updated_at"] = body.client_updated_at
         draft["declined_rules"] = body.declined_rules
+        if body.page:
+            draft["edited_by"] = body.page.tab
         drafts.put(draft)
         return public(draft)
 
@@ -2404,12 +2437,18 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return read_events(drafts.folder(identity), after)
 
+    def typed_parts(draft):
+        """What the owner typed or chose; the page works out the rest again."""
+        edits = (draft.get("pieces") or {}).get("edits") or {}
+        return draft["text"], edits, draft.get("file_choices") or {}
+
     @app.patch("/api/drafts/{identity}")
     def update(identity: str, body: Edit):
         with drafts.mutex:
             draft = get(identity)
+            own(draft, body.page, "editing")
             require(draft, "editing")
-            values = body.model_dump(exclude_unset=True)
+            values = body.model_dump(exclude_unset=True, exclude={"page"})
             if "client_time" in values or "client_zone" in values:
                 with value_error_response(422):
                     values.update(client_context(body.client_time, body.client_zone))
@@ -2423,7 +2462,10 @@ def create_app(
                     for f in draft["files"]
                     if f["id"] in body.file_choices
                 }
+            before = typed_parts(draft)
             draft.update(values, updated_at=drafts.clock().isoformat())
+            if body.page and typed_parts(draft) != before:
+                draft["edited_by"] = body.page.tab
             drafts.put(draft)
             return public(draft)
 
@@ -2433,6 +2475,8 @@ def create_app(
         files: list[UploadFile] = File(...),
         upload_id: str | None = Form(None),
         claim_token: str | None = Form(None),
+        tab: str | None = Form(None, pattern="^[a-f0-9]{32}$"),
+        seen: str | None = Form(None),
     ):
         with drafts.mutex:
             draft = get(identity)
@@ -2446,6 +2490,7 @@ def create_app(
                 draft.pop("account_consent", None)
                 draft.pop("hand_checks", None)
             else:
+                own(draft, tab and AddPage(tab=tab, seen=seen), "editing")
                 require(draft, "editing")
             if upload_id is not None:
                 if not re.fullmatch("[a-f0-9]{32}", upload_id) or len(files) != 1:
@@ -2504,6 +2549,8 @@ def create_app(
                         if target.tell() != info["size"]:
                             raise OSError("Incomplete attachment copy")
                 draft["files"].extend(staged)
+                if tab:
+                    draft["edited_by"] = tab
                 drafts.put(draft)
             except BaseException:
                 for path in written:
@@ -2534,7 +2581,13 @@ def create_app(
         )
 
     @app.delete("/api/drafts/{identity}/files/{file_id}")
-    def remove_file(identity: str, file_id: str, claim_token: str | None = None):
+    def remove_file(
+        identity: str,
+        file_id: str,
+        claim_token: str | None = None,
+        tab: str | None = Query(None, pattern="^[a-f0-9]{32}$"),
+        seen: str | None = None,
+    ):
         with drafts.mutex:
             draft = get(identity)
             if draft.get("correction_save"):
@@ -2547,6 +2600,7 @@ def create_app(
                 draft.pop("account_consent", None)
                 draft.pop("hand_checks", None)
             else:
+                own(draft, tab and AddPage(tab=tab, seen=seen), "editing")
                 require(draft, "editing")
             file = next((f for f in draft["files"] if f["id"] == file_id), None)
             if not file:
@@ -2554,6 +2608,8 @@ def create_app(
             draft["files"].remove(file)
             draft.get("file_choices", {}).pop(file_id, None)
             (drafts.unlocked_folder(draft) / file["name"]).unlink(missing_ok=True)
+            if tab:
+                draft["edited_by"] = tab
             drafts.put(draft)
             # A fix's opening attachments survive Cancel even when removed in the form.
             if not any(
@@ -2668,6 +2724,7 @@ def create_app(
         def dispatch(direct=False):
             with drafts.mutex:
                 draft = get(identity)
+                own(draft, body.get("page"))
                 if draft.get("intake_result"):
                     return draft["intake_result"]
                 if "intake_receipts" in draft and draft["state"] != "editing":
@@ -2877,6 +2934,7 @@ def create_app(
     def save(identity: str, body: SaveTime | None = None):
         with drafts.mutex:
             draft = get(identity)
+            own(draft, body and body.page, "editing", "queued", "working", "added")
             if draft["state"] in ("queued", "working", "added"):
                 return public(draft)
             require(draft, "editing")

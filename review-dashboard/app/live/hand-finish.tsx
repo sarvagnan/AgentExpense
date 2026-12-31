@@ -310,7 +310,11 @@ export default function HandFinish({
   );
   const [files, setFiles] = useState(draft.files);
   const [fullPostings, setFullPostings] = useState(false);
-  const [shortForm, setShortForm] = useState<{ postings: ReturnType<typeof simplePostings> }>();
+  // `turnedIn`: an Income category made this money in, so an expense one turns it back.
+  const [shortForm, setShortForm] = useState<{
+    postings: ReturnType<typeof simplePostings>;
+    turnedIn: boolean;
+  }>();
   const [moreOpen, setMoreOpen] = useState<boolean>();
   const moreDetails = useRef<HTMLDetailsElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -504,6 +508,15 @@ export default function HandFinish({
     if (!form) return;
     const postings = form.entry.postings.slice();
     postings[i] = { ...postings[i], account };
+    const cameIn = account.startsWith("Income:");
+    if (
+      !correction &&
+      simple?.category === i &&
+      (cameIn ? !moneyIn : shortForm?.turnedIn && moneyIn && account.startsWith("Expenses:"))
+    ) {
+      setShortForm({ ...shortForm!, turnedIn: cameIn });
+      setSimpleAmounts(postings, unsigned(postings[i].amount), cameIn);
+    }
     const next = { ...form, entry: { ...form.entry, postings } };
     if (detail?.kind)
       next["account-metadata"] = {
@@ -515,6 +528,18 @@ export default function HandFinish({
       const kept = createdAccounts.filter((name) => postings.some((p) => p.account === name));
       if (!kept.includes(account)) setCreatedAccounts([...kept, account]);
     }
+  }
+  /** Both sides of the short form. The minus stays without an amount, so one typed later is right. */
+  function setSimpleAmounts(
+    postings: Proposal["entry"]["postings"],
+    amount: string,
+    cameIn: boolean,
+  ) {
+    for (const side of [simple!.category, simple!.payer])
+      postings[side] = {
+        ...postings[side],
+        amount: (side === simple!.category) === cameIn ? `-${amount}` : amount,
+      };
   }
   const checkControl = (field: string) =>
     editor.current?.querySelector<HTMLElement>(`[data-check-field="${CSS.escape(field)}"]`);
@@ -854,7 +879,17 @@ export default function HandFinish({
     "Save’s result is unknown. Check the saved entry or retry Save before cancelling.";
   const entry = form?.entry;
   // Decided once, when the form opens: typing a new account must not swap the form underneath.
-  if (form && !shortForm) setShortForm({ postings: simplePostings(form) });
+  if (form && !shortForm) {
+    const postings = simplePostings(form);
+    setShortForm({
+      postings,
+      // A guessed income turns back too; a repayment comes in whatever it was for.
+      turnedIn:
+        !!postings &&
+        form.entry.postings[postings.category].account.startsWith("Income:") &&
+        !["payback", "rewards"].includes(draft.pieces?.pattern || ""),
+    });
+  }
   const simple = !fullPostings && entry?.postings.length === 2 ? shortForm?.postings : undefined;
   const moneyIn = !!simple && entry!.postings[simple.category].amount.startsWith("-");
   const offeredAccounts = [...new Set([...newAccounts, ...createdAccounts])];
@@ -1090,13 +1125,8 @@ export default function HandFinish({
                       readOnly={!!correction?.locked || locks.length > 0}
                       value={unsigned(entry.postings[simple.category].amount)}
                       onChange={(event) => {
-                        const amount = unsigned(event.target.value);
-                        const postings = entry.postings.map((posting, index) => ({
-                          ...posting,
-                          amount: (index === simple.category ? moneyIn : !moneyIn)
-                            ? `-${amount}`
-                            : amount,
-                        }));
+                        const postings = entry.postings.slice();
+                        setSimpleAmounts(postings, unsigned(event.target.value), moneyIn);
                         change({ ...form, entry: { ...entry, postings } });
                       }}
                       required

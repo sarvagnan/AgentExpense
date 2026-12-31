@@ -287,7 +287,7 @@ class Statements:
         # The worker's test: True when an agent reading must move to its agent lane.
         self.defer_agent = None
         self.changed = threading.Condition(self.mutex)
-        self.stops = AgentStops(self.mutex)
+        self.stops = AgentStops(self.changed)
         self.save_progress = None
         self.in_flight = set()
         self.discard_pending = set()

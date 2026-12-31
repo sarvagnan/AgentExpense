@@ -1709,6 +1709,19 @@ class ReceiptTests(Fixture):
             entries(self.load())[0]["notes"],
         )
 
+    def test_receipt_date_with_two_readings_follows_the_ledger(self):
+        # The same day, as this ledger's country prints it and as another one does.
+        for locale, printed in (("en-IN", "02/03/2026"), ("en-US", "03/02/2026")):
+            with self.subTest(locale=locale):
+                self.fresh_ledger()
+                entry = self.seed(day="2026-03-02")
+                manifest = self.stored("ledger.json")
+                dump(self.ledger / "ledger.json", {**manifest, "locale": locale})
+                _, draft, _ = self.receipt(entry, date=printed)
+                reading = draft["receipt_reading"]
+                self.assertEqual(reading["answer"]["date"], "2026-03-02")
+                self.assertEqual(reading["state"], "done")
+
     def test_receipt_payment_uses_the_offsets_at_the_payment_instant(self):
         for timestamp in (
             "2026-03-08T06:30:00Z",

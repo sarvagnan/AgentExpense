@@ -25,6 +25,7 @@ import { runFixInWords, runOwnerTools } from "./fix-in-words.mjs";
 import { runLedgerCheck } from "./ledger-check.mjs";
 import { runLightSave } from "./light-save.mjs";
 import { runAdd } from "./add.mjs";
+import { runAddPages } from "./add-pages.mjs";
 import { runAttachments } from "./attachments.mjs";
 import { runCorrections } from "./corrections.mjs";
 import { runRules } from "./rules.mjs";
@@ -77,6 +78,7 @@ const fullSuites = [
   ...[runWorkflows, runFinish, runReaderWorkflows, runRules].map(profiled),
   runAttachments,
   profiled(runAdd),
+  runAddPages,
   runUiIntent,
   ...[
     runCorrections,
@@ -105,6 +107,7 @@ export const focusedSuites = {
   "account-totals": { runs: [runAccountTotals] },
   add: { runs: [runAttachments, profiled(runAdd)], trace: true },
   "area-c": { shell: true, runs: areaC, trace: true, recordErrors: true },
+  "add-pages": { runs: [runAddPages], trace: true, recordErrors: true },
   attachments: { runs: [runAttachments], trace: true },
   "attachments-queue": { runs: [attachmentsQueue], trace: true },
   "change-sets": { runs: [runChangeSets], recordErrors: true },

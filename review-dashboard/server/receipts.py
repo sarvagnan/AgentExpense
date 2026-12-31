@@ -37,7 +37,29 @@ def printed_payment_time(raw):
     return payment.replace(tzinfo=ZoneInfo(zone))
 
 
-def validate_reading(answer, client_zone=None):
+# Where a printed 04/05/2026 has one usual reading. Other places print it both ways, or
+# put the year first, so there the date stays unknown.
+MONTH_FIRST = {"US"}
+DAY_FIRST = set(
+    "AE AR AT AU BD BE BR CH CL CO CZ DE DK EG ES FI FR GB GR ID IE IL IN IT LK LU MX MY NL "
+    "NO NZ PE PK PL PT RO SA SG TH TR UA VN".split()
+)
+
+
+def usual_reading(first, second, year, locale, client_zone):
+    """The day such a date names by the ledger's locale, unless that day is still to come."""
+    region = re.search(r"[-_]([A-Z]{2})(?![A-Z0-9])", (locale or "").upper())
+    if not region or region[1] not in MONTH_FIRST | DAY_FIRST:
+        raise ValueError("Day and month could be either way round")
+    month, day = (first, second) if region[1] in MONTH_FIRST else (second, first)
+    result = date(year, month, day)
+    zone = ZoneInfo(client_zone) if client_zone else timezone.utc
+    if result > datetime.now(zone).date():
+        raise ValueError("This payment date is in the future")
+    return result
+
+
+def validate_reading(answer, client_zone=None, locale=None):
     """Normalize uncertain printed facts independently; one bad fact never loses a receipt."""
     # Only notes are free text. Check names and printed identifiers before normalizing facts.
     reject_invisible(answer, text_fields=("answer.notes",), strict_lines=True)
@@ -64,12 +86,12 @@ def validate_reading(answer, client_zone=None):
                     raise ValueError()
                 first, second, year = map(int, match.groups())
                 if first > 12:
-                    day, month = first, second
+                    printed = date(year, second, first)
                 elif second > 12:
-                    month, day = first, second
-                else:  # Day and month could be either way round.
-                    raise ValueError()
-                answer["date"] = date(year, month, day).isoformat()
+                    printed = date(year, first, second)
+                else:
+                    printed = usual_reading(first, second, year, locale, client_zone)
+                answer["date"] = printed.isoformat()
         except (ValueError, TypeError, LookupError):
             unknown("date", "date")
     if answer.get("amount") is not None:

@@ -1903,8 +1903,13 @@ export const Explorer = memo(function Explorer({
             </button>
           </section>
         )}
-        {!nothingRecorded && (
-          <div className={everywhere ? undefined : "explorer-body"}>
+        {/* A month with nothing recorded still shows what is selected, and how to finish. */}
+        {(!nothingRecorded || selecting) && (
+          <div
+            className={
+              nothingRecorded ? "explorer-picked" : everywhere ? undefined : "explorer-body"
+            }
+          >
             <section className="panel entries-panel">
               <PanelHeader
                 title="Ledger entries"
@@ -1972,7 +1977,9 @@ export const Explorer = memo(function Explorer({
                       disabled={!shownIds.size}
                       onChange={(event) => pick([...shownIds], event.target.checked)}
                     />
-                    Select all shown
+                    {drawn.length < filtered.length
+                      ? `Select all ${filtered.length}`
+                      : "Select all shown"}
                   </label>
                   <span className="live-hint" role="status">
                     {picked.size > CHANGE_LIMIT
@@ -1989,85 +1996,87 @@ export const Explorer = memo(function Explorer({
                   </button>
                 </div>
               )}
-              <EntryTableScroll setCursor={rows.setCursor}>
-                <table className="data-table entries-table" role="table">
-                  <colgroup>
-                    <col
-                      className="col-date"
-                      style={{ width: everywhere ? Math.max(108, widths.date) : widths.date }}
-                    />
-                    <col />
-                    <col className="col-category" style={{ width: widths.category }} />
-                    <col className="col-payment" style={{ width: widths.payment }} />
-                    <col className="col-amount" style={{ width: widths.amount }} />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      {columns.map(({ key, label, numeric, className, width }) => (
-                        <th
-                          key={key}
-                          className={`${numeric ? "th-num" : ""} ${className || ""}`}
-                          aria-label={label}
-                          aria-sort={
-                            sortKey === key
-                              ? sortDirection === "asc"
-                                ? "ascending"
-                                : "descending"
-                              : "none"
-                          }
-                        >
-                          <button
-                            type="button"
-                            className="sort-button"
-                            title={`Sort by ${label.toLowerCase()}`}
-                            onClick={() => sortBy(key)}
-                          >
-                            {label}
-                            <span className="sort-indicator" aria-hidden="true">
-                              {sortKey === key ? (sortDirection === "asc" ? "▲" : "▼") : ""}
-                            </span>
-                          </button>
-                          {width
-                            ? resizer(width, label)
-                            : key === "description" && resizer("description", label, "category")}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody onKeyDown={rows.onKeyDown}>
-                    {drawn.map((item) => (
-                      <ExplorerRow
-                        key={item.id}
-                        item={item}
-                        showYear={everywhere}
-                        selecting={selecting}
-                        selected={
-                          selecting ? picked.has(storeEntryId(item)) : item.id === selectedId
-                        }
-                        tabbable={item.id === rows.tabStop}
-                        register={rows.register}
-                        address={address}
-                        actions={rowActions}
+              {!nothingRecorded && (
+                <EntryTableScroll setCursor={rows.setCursor}>
+                  <table className="data-table entries-table" role="table">
+                    <colgroup>
+                      <col
+                        className="col-date"
+                        style={{ width: everywhere ? Math.max(108, widths.date) : widths.date }}
                       />
-                    ))}
-                  </tbody>
-                </table>
-                {filtered.length === 0 && (
-                  <NothingFound
-                    search={shown}
-                    month={month}
-                    category={category}
-                    onEverywhere={searchEverywhere}
-                    onRemoveLimits={removeLimits}
-                    onShowAll={showAll}
-                  />
-                )}
-              </EntryTableScroll>
+                      <col />
+                      <col className="col-category" style={{ width: widths.category }} />
+                      <col className="col-payment" style={{ width: widths.payment }} />
+                      <col className="col-amount" style={{ width: widths.amount }} />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        {columns.map(({ key, label, numeric, className, width }) => (
+                          <th
+                            key={key}
+                            className={`${numeric ? "th-num" : ""} ${className || ""}`}
+                            aria-label={label}
+                            aria-sort={
+                              sortKey === key
+                                ? sortDirection === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                                : "none"
+                            }
+                          >
+                            <button
+                              type="button"
+                              className="sort-button"
+                              title={`Sort by ${label.toLowerCase()}`}
+                              onClick={() => sortBy(key)}
+                            >
+                              {label}
+                              <span className="sort-indicator" aria-hidden="true">
+                                {sortKey === key ? (sortDirection === "asc" ? "▲" : "▼") : ""}
+                              </span>
+                            </button>
+                            {width
+                              ? resizer(width, label)
+                              : key === "description" && resizer("description", label, "category")}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody onKeyDown={rows.onKeyDown}>
+                      {drawn.map((item) => (
+                        <ExplorerRow
+                          key={item.id}
+                          item={item}
+                          showYear={everywhere}
+                          selecting={selecting}
+                          selected={
+                            selecting ? picked.has(storeEntryId(item)) : item.id === selectedId
+                          }
+                          tabbable={item.id === rows.tabStop}
+                          register={rows.register}
+                          address={address}
+                          actions={rowActions}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                  {filtered.length === 0 && (
+                    <NothingFound
+                      search={shown}
+                      month={month}
+                      category={category}
+                      onEverywhere={searchEverywhere}
+                      onRemoveLimits={removeLimits}
+                      onShowAll={showAll}
+                    />
+                  )}
+                </EntryTableScroll>
+              )}
               {drawn.length < filtered.length && (
                 <MoreResults left={filtered.length - drawn.length} onMore={drawMore} />
               )}
             </section>
-            {!everywhere && (
+            {!everywhere && !nothingRecorded && (
               <aside className="explorer-aside panel" aria-label="The month at a glance">
                 <div className="explorer-day-filters">
                   {currents.map((item) => (

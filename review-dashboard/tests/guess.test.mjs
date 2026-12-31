@@ -102,6 +102,10 @@ test("a small number that counts or names something is not the amount", () => {
     ["dinner (order 2) 928", "928"],
     ["dinner at 24 Oaks", ""],
     ["dinner at 24 Oaks 1819", "1819"],
+    ["at Cafe 24 90", "90"],
+    ["coffee at Cafe 24, 9.50 cash", "9.50"],
+    ["90 at Cafe 24", "90"],
+    ["lunch at Cafe 24", "24"],
     ["5 snacks", "5"],
     ["20 waiting charges for the cab", "20"],
     ["90 auto to the station", "90"],
@@ -154,6 +158,32 @@ test("money paid back to a person is not money that came in", () => {
     "Casey paid me back 640",
   ])
     assert.equal(guess(text).pattern, "payback", text);
+});
+
+test("a currency word names the currency, and the ledger's own dollars come first", () => {
+  const read = (text, from = data) => {
+    const { fields } = buildSentence(text, from, {}, false, "2026-12-31");
+    return [fields.amount.value, fields.currency.value];
+  };
+  assert.deepEqual(read("museum shop 12 dollars"), ["12", "USD"]);
+  assert.deepEqual(read("museum shop 15 pounds"), ["15", "GBP"]);
+  assert.deepEqual(read("museum shop 40 rupees"), ["40", "INR"]);
+  assert.deepEqual(read("museum shop 40 bucks"), ["40", "INR"]);
+  assert.equal(read("2 pounds of flour 90")[1], "INR");
+  const travel = { ...payments, "Assets:Bank:Wren": { kind: "bank", currency: "SGD" } };
+  assert.equal(read("museum shop 12 dollars", { ...data, payments: travel })[1], "SGD");
+});
+
+test("people at a table are not the price, and a shop named after a person is a shop", () => {
+  assert.equal(guess("dinner for 4 at Juniper Table 5200").amount, "5200");
+  assert.equal(guess("party for 20 snacks 4500").amount, "4500");
+  assert.equal(guess("tea for 40 at Juniper Table 200").amount, "40");
+  assert.notEqual(guess("paint from Casey's Hardware 610").pattern, "payback");
+  assert.equal(guess("got 450 from Casey for the cab").pattern, "payback");
+  assert.deepEqual(
+    [guess("paid Casey back 600").pattern, guess("paid Casey back 600").category],
+    ["new", ""],
+  );
 });
 
 test("an account named after a person is that person, not what the money was for", () => {

@@ -5,6 +5,10 @@
   gap: var(--space-4);
   align-items: start;
 }
+/* The selection under "Nothing recorded this month yet". */
+.explorer-picked {
+  margin-top: var(--space-4);
+}
 .explorer-aside {
   position: sticky;
   top: var(--space-4);

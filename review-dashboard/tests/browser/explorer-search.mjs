@@ -144,6 +144,32 @@ export async function runExplorerSearch({ page: owner, persona, width, base, exp
     await month.selectOption("all");
     await expect(rows).toHaveCount(100);
 
+    // Selecting every match says how many that is while some are still to be drawn. In a month
+    // with nothing recorded, the selection and the way out of it stay on screen.
+    await list.getByRole("button", { name: "Select", exact: true }).click();
+    const bulk = list.getByRole("group", { name: "Selected entries" }),
+      matches = Number((await total.textContent()).match(/\d+/)[0]);
+    assert.ok(matches > 100);
+    await bulk.getByLabel(`Select all ${matches}`, { exact: true }).check();
+    await expect(bulk).toContainText(`${matches} selected`);
+    await bulk.getByLabel(`Select all ${matches}`, { exact: true }).uncheck();
+    await rows.first().click();
+    await expect(bulk).toContainText("1 selected");
+    await page.evaluate(() => {
+      const next = new URL(location.href);
+      for (const name of ["q", "in"]) next.searchParams.delete(name);
+      next.searchParams.set("month", "2023-05");
+      history.pushState(null, "", next);
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await expect(page.locator(".content")).toContainText("Nothing recorded this month yet");
+    await expect(bulk).toContainText("1 selected · 1 not shown");
+    await list.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(bulk).toHaveCount(0);
+    await page.goBack();
+    await expect(rows).toHaveCount(100);
+    record("explorer search: select all matches by number, and an empty month keeps the selection");
+
     // A long result draws in parts, and returns to its place after Edit and Back.
     await list.locator('th[aria-label="Date"] button.sort-button').click();
     const target = list.locator(`[data-row-id="${real.id}"]`);

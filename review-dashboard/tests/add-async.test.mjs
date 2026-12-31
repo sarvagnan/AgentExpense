@@ -25,7 +25,9 @@ class ApiError extends Error {
   constructor(status, message, body) {
     super(message);
     this.status = status;
-    this.refusal = body?.detail;
+    const other = body?.detail?.kind === "other_page";
+    if (other) this.otherPage = true;
+    else this.refusal = body?.detail;
   }
 }
 const json = (method, body) => ({
@@ -65,7 +67,7 @@ function composerFixture(overrides = {}) {
   const dependencies = {
     "./add-intake": { useAddInterpretation: () => ({ value: null, busy: false, error: "" }) },
     "./add-visit": { rememberResults() {} },
-    "../date-time": { clientTime: () => ({}) },
+    "../date-time": { clientTime: () => ({}), localDate: () => overrides.day?.() ?? "2026-11-02" },
     "../data": {
       dashboard: { meta: { ledger: { modules: {} }, accounts: {} } },
     },
@@ -88,7 +90,9 @@ function composerFixture(overrides = {}) {
       ...overrides.transport,
     },
     "./builder": {
-      buildSentence: (text) => ({ fields: { what: { value: text } } }),
+      buildSentence: (text) => ({
+        fields: { what: { value: text }, ...overrides.fields?.(text) },
+      }),
       buildDraftPieces: (text) => ({ fields: { what: { value: text } } }),
     },
     "./persistence": {
@@ -1051,5 +1055,418 @@ test("Add retries only failed details once on unchanged polls, then on focus, an
     assert.equal(gets.length, 5);
   } finally {
     h.close();
+  }
+});
+
+// The server's rules for one unfinished item in several open pages (test_add_intake.AddPages).
+function sharedServer() {
+  const items = new Map();
+  let clock = 0;
+  const copy = (d) => structuredClone(d);
+  const own = (d, page, ...states) => {
+    if (
+      (d.edited_by && d.edited_by !== page.tab && d.updated_at !== page.seen) ||
+      (states.length && !states.includes(d.state))
+    )
+      throw new ApiError(409, "Changed in another tab.", { detail: { kind: "other_page" } });
+  };
+  const change = (d, page, values) => {
+    Object.assign(d, values, { edited_by: page.tab, updated_at: String(++clock).padStart(9, "0") });
+    return copy(d);
+  };
+  const sent = ["queued", "working", "added"];
+  const api = {
+    list: async () => [...items.values()].map(copy),
+    get: async (key) => copy(items.get(key)),
+    create: async (text, _pieces, client_updated_at, _declined, page) => {
+      const d = { id: String(items.size + 1).repeat(32), state: "editing", files: [] };
+      items.set(d.id, d);
+      return change(d, page, { text, client_updated_at });
+    },
+    edit: async (key, text, _pieces, client_updated_at, _declined, _choices, page) => {
+      own(items.get(key), page, "editing");
+      return change(items.get(key), page, { text, client_updated_at });
+    },
+    save: async (key, page) => {
+      own(items.get(key), page, "editing", ...sent);
+      items.get(key).state = "queued";
+      return copy(items.get(key));
+    },
+  };
+  const transport = {
+    upload: async (key, _file, _progress, _signal, token, _claim, page) => {
+      own(items.get(key), page, "editing");
+      const files = [...items.get(key).files, { ...file, id: token }];
+      return change(items.get(key), page, { files });
+    },
+    request: async (path) => {
+      const d = items.get(path.split("/")[1]);
+      d.state = "queued";
+      return { blocked: false, statements: [], drafts: [copy(d)] };
+    },
+  };
+  const persistence = (stored) => ({
+    readStored: () => stored.value,
+    writeStored: (_key, next) => {
+      stored.value = structuredClone(next);
+      return true;
+    },
+    findRecoveryDraft: (_local, list) => list.findLast((d) => d.state === "editing"),
+    restorePieceEdits: () => ({}),
+  });
+  return {
+    items,
+    api,
+    words: () => [...items.values()].map((d) => [d.text, d.state, d.files.length]),
+    page: (stored = { value: null }) =>
+      composerFixture({ api, transport, dependencies: { "./persistence": persistence(stored) } }),
+  };
+}
+/** Two pages that opened Add together and hold the same unfinished item. */
+async function twoPages(text = "") {
+  const server = sharedServer();
+  await server.api.create(text, null, 1, [], {});
+  const pages = [server.page(), server.page()];
+  for (const { h } of pages) {
+    await h.settle();
+    await h.current.restore();
+    await h.settle();
+    assert.equal(h.current.form.id, "1".repeat(32));
+  }
+  return { server, pages, close: () => pages.forEach(({ h }) => h.close()) };
+}
+
+test("Words typed in two pages at once both reach Queue, and each page sends its own", async () => {
+  const { server, pages, close } = await twoPages();
+  try {
+    const [a, b] = pages;
+    a.type("Tea 20");
+    b.type("Rent 900");
+    await a.h.advance(350);
+    await b.h.advance(350);
+    assert.equal(b.h.current.form.text, "Rent 900");
+    assert.match(b.h.current.notice, /changed in another tab.*now a separate item/);
+    await b.h.advance(350);
+    assert.deepEqual(server.words(), [
+      ["Tea 20", "editing", 0],
+      ["Rent 900", "editing", 0],
+    ]);
+    assert.equal(await b.h.current.save(), true);
+    assert.equal(await a.h.current.save(), true);
+    assert.deepEqual(server.words(), [
+      ["Tea 20", "queued", 0],
+      ["Rent 900", "queued", 0],
+    ]);
+  } finally {
+    close();
+  }
+});
+
+test("After one page sends the item, the other page's different words are sent as a new one", async () => {
+  const { server, pages, close } = await twoPages();
+  try {
+    const [a, b] = pages;
+    a.type("Tea 20");
+    b.type("Rent 900");
+    // Both press Continue before any autosave.
+    assert.deepEqual(await Promise.all([a.h.current.save(), b.h.current.save()]), [true, true]);
+    assert.deepEqual(server.words(), [
+      ["Tea 20", "queued", 0],
+      ["Rent 900", "queued", 0],
+    ]);
+    for (const { h } of pages) {
+      await h.settle();
+      assert.equal(h.current.form.text, "");
+      assert.equal(h.current.error, "");
+    }
+  } finally {
+    close();
+  }
+});
+
+test("The same words sent from two pages, or again after a lost reply, are one item", async () => {
+  const { server, pages, close } = await twoPages("Tea 20");
+  try {
+    const [a, b] = pages;
+    const save = server.api.save;
+    a.api.save = async (...args) => {
+      await save(...args);
+      a.api.save = save;
+      throw Error("Could not reach the live server.");
+    };
+    assert.equal(await a.h.current.save(), false);
+    await a.h.settle();
+    assert.equal(a.h.current.form.text, "Tea 20");
+    // The agent had a question before the second press.
+    server.items.get("1".repeat(32)).state = "question";
+    assert.equal(await a.h.current.save(), true);
+    assert.equal(await b.h.current.save(), true);
+    await a.h.settle();
+    assert.equal(a.h.current.form.text, "");
+    assert.equal(a.h.current.error, "");
+    assert.deepEqual(server.words(), [["Tea 20", "question", 0]]);
+  } finally {
+    close();
+  }
+});
+
+test("Words changed after a lost reply stay, and are sent only when the owner continues again", async () => {
+  const { server, pages, close } = await twoPages();
+  try {
+    const [a] = pages;
+    a.type("Tea 20");
+    await a.h.advance(350);
+    const save = server.api.save;
+    a.api.save = async (...args) => {
+      await save(...args);
+      a.api.save = save;
+      throw Error("Could not reach the live server.");
+    };
+    assert.equal(await a.h.current.save(), false);
+    await a.h.settle();
+    a.type("Tea 25");
+    assert.equal(await a.h.current.save(), false);
+    await a.h.settle();
+    assert.equal(a.h.current.form.text, "Tea 25");
+    assert.match(a.h.current.notice, /already sent.*now a separate item/);
+    assert.equal(server.items.size, 1);
+    assert.equal(await a.h.current.save(), true);
+    assert.deepEqual(server.words(), [
+      ["Tea 20", "queued", 0],
+      ["Tea 25", "queued", 0],
+    ]);
+  } finally {
+    close();
+  }
+});
+
+test("A file goes with the words of the page that attached it", async () => {
+  const { server, pages, close } = await twoPages();
+  try {
+    const [a, b] = pages;
+    a.type("Tea 20");
+    await a.h.advance(350);
+    b.h.current.pick([{ name: "Fictional-receipt.png" }]);
+    await b.h.settle();
+    b.type("Rent 900");
+    await b.h.advance(350);
+    assert.equal(b.h.current.pending.length, 0);
+    assert.equal(b.h.current.draft.files.length, 1);
+    assert.deepEqual(server.words(), [
+      ["Tea 20", "editing", 0],
+      ["Rent 900", "editing", 1],
+    ]);
+    assert.equal(await a.h.current.save(), true);
+    assert.equal(await b.h.current.save(), true);
+    assert.deepEqual(
+      server.words().map(([, state]) => state),
+      ["queued", "queued"],
+    );
+  } finally {
+    close();
+  }
+});
+
+test("A page that shows files another tab's item keeps says so instead of sending without them", async () => {
+  const { server, pages, close } = await twoPages();
+  try {
+    const [a, b] = pages;
+    a.h.current.pick([{ name: "Fictional-receipt.png" }]);
+    await a.h.settle();
+    await b.h.current.restore("1".repeat(32));
+    await b.h.settle();
+    assert.equal(b.h.current.draft.files.length, 1);
+    a.type("Tea 20");
+    await a.h.advance(350);
+    b.type("Rent 900");
+    assert.equal(await b.h.current.save(), false);
+    await b.h.settle();
+    assert.equal(b.h.current.form.text, "Rent 900");
+    assert.match(b.h.current.notice, /files stayed with it/);
+    assert.deepEqual(server.words(), [["Tea 20", "editing", 1]]);
+  } finally {
+    close();
+  }
+});
+
+test("A reload keeps unsent words when another page sent or changed their item", async () => {
+  for (const state of ["queued", "editing"]) {
+    const server = sharedServer();
+    await server.api.create("", null, 1, [], {});
+    const stored = { value: null },
+      page = server.page(stored),
+      other = { tab: "other", seen: server.items.get("1".repeat(32)).updated_at };
+    await page.h.settle();
+    await page.h.current.restore();
+    await page.h.settle();
+    page.type("Rent 900");
+    page.h.close();
+    await server.api.edit("1".repeat(32), "Tea 20", null, Number.MAX_SAFE_INTEGER, [], {}, other);
+    server.items.get("1".repeat(32)).state = state;
+    const reloaded = server.page(stored);
+    try {
+      await reloaded.h.settle();
+      await reloaded.h.current.restore();
+      await reloaded.h.settle();
+      assert.equal(reloaded.h.current.form.text, "Rent 900", state);
+      assert.equal(reloaded.h.current.form.id, null);
+      await reloaded.h.advance(350);
+      assert.deepEqual(server.words(), [
+        ["Tea 20", state, 0],
+        ["Rent 900", "editing", 0],
+      ]);
+    } finally {
+      reloaded.h.close();
+    }
+  }
+});
+
+test("Words typed while an unfinished item loads never replace its words", async () => {
+  const server = sharedServer();
+  await server.api.create("Tea 20", null, 1, [], {});
+  const held = deferred(),
+    list = server.api.list,
+    page = server.page();
+  page.api.list = () => held.promise;
+  try {
+    await page.h.settle();
+    const restoring = page.h.current.restore();
+    // The item was found, and its details are still on their way.
+    const details = deferred(),
+      get = page.api.get;
+    page.api.get = async (key) => (await details.promise, get(key));
+    held.resolve(await list());
+    await page.h.settle();
+    page.type("Rent 900");
+    details.resolve();
+    await restoring;
+    await page.h.settle();
+    await page.h.advance(350);
+    assert.deepEqual(server.words(), [
+      ["Tea 20", "editing", 0],
+      ["Rent 900", "editing", 0],
+    ]);
+  } finally {
+    page.h.close();
+  }
+});
+
+/** A usual payment whose request waits for `reply`; the server takes it when `accept` is called. */
+function usualPayment() {
+  const reply = deferred();
+  let accept;
+  const f = composerFixture({
+    initial: { id, text: "Rent", edits: {} },
+    api: { get: async () => ({ id, text: "Rent", state: "editing", files: [file] }) },
+    transport: {
+      request: (_path, options) => {
+        accept = options.onAccepted;
+        return reply.promise;
+      },
+    },
+    dependencies: {
+      "./add-intake": {
+        canUseForPayment: () => true,
+        useAddInterpretation: () => ({
+          value: { files: [{ id: file.id, kind: "receipt" }] },
+          busy: false,
+          error: "",
+        }),
+      },
+    },
+  });
+  return { ...f, reply, accept: () => accept(), type: f.type };
+}
+const usual = { rule_id: "rent", date: "2026-11-02" };
+
+test("A usual payment clears Add when the server accepts it", async () => {
+  const { h, reply, accept, type } = usualPayment();
+  try {
+    await h.settle();
+    await h.current.restore(id);
+    await h.settle();
+    const saving = h.current.save(usual);
+    await h.settle();
+    assert.equal(h.current.form.text, "Rent", "Nothing clears before the server has it");
+    accept();
+    assert.equal(await saving, true);
+    await h.settle();
+    assert.equal(h.current.form.text, "");
+    assert.equal(h.current.draft, null);
+    assert.equal(h.current.saving, false);
+    type("Lunch 14");
+    reply.resolve({ state: "added" });
+    await h.settle();
+    assert.equal(h.current.form.text, "Lunch 14");
+  } finally {
+    h.close();
+  }
+});
+
+test("A usual payment that fails later gives back its words and files, but not over new words", async () => {
+  for (const next of ["", "Lunch 14"]) {
+    const { h, reply, accept, type } = usualPayment();
+    try {
+      await h.settle();
+      await h.current.restore(id);
+      await h.settle();
+      const saving = h.current.save(usual);
+      await h.settle();
+      accept();
+      await saving;
+      await h.settle();
+      if (next) type(next);
+      reply.reject(Object.assign(new ApiError(409, "The ledger is busy."), { terminal: true }));
+      await h.settle();
+      assert.equal(h.current.form.text, next || "Rent");
+      assert.equal(h.current.draft?.files.length || 0, next ? 0 : 1);
+      assert.match(h.current.error, next ? /^$/ : /The ledger is busy/);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+test("A usual payment that the server refuses at once keeps its words and files", async () => {
+  const { h, reply } = usualPayment();
+  try {
+    await h.settle();
+    await h.current.restore(id);
+    await h.settle();
+    const saving = h.current.save(usual);
+    await h.settle();
+    reply.reject(new ApiError(409, "This period already has a payment"));
+    assert.equal(await saving, false);
+    await h.settle();
+    assert.equal(h.current.form.text, "Rent");
+    assert.equal(h.current.draft.files.length, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test("After midnight the default payment date is the new day, and a date from the words stays", async () => {
+  let day = "2026-11-02";
+  const f = composerFixture({
+    day: () => day,
+    fields: (text) => ({
+      date: text.includes("yesterday")
+        ? { value: "2026-11-01", source: "typed" }
+        : { value: day, source: "usual" },
+    }),
+  });
+  try {
+    await f.h.settle();
+    f.type("Rent");
+    day = "2026-11-03";
+    f.h.render();
+    assert.equal(f.h.current.built.fields.date.value, "2026-11-03");
+    day = "2026-11-02";
+    f.type("Rent yesterday");
+    day = "2026-11-03";
+    f.h.render();
+    assert.equal(f.h.current.built.fields.date.value, "2026-11-01");
+  } finally {
+    f.h.close();
   }
 });

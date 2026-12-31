@@ -539,6 +539,11 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
             barText
           )}
           <ErrorText className="live-error">{error}</ErrorText>
+          {c.notice && (
+            <p className="live-hint" role="status">
+              {c.notice}
+            </p>
+          )}
         </div>
         {usualFirst ? <span className="usual-action" ref={setUsualSlot} /> : continueButton}
       </section>

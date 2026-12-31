@@ -12,7 +12,7 @@ import time
 from draft_time import saved_local
 from bookkeeping_policy import add_policy, personal_rules
 import settings as _settings  # noqa: F401 - sets the import path of the ledger code
-from ledger_manifest import old_ledger_path
+from ledger_manifest import old_ledger_path, read_manifest
 from lookups import read as guarded_json
 from pdf_text import printed_textpage
 
@@ -732,7 +732,11 @@ def run(settings, draft, folder, *, cancel=None):
             if draft.get("receipt_task"):
                 from receipts import validate_reading
 
-                validate_reading(answer)
+                validate_reading(
+                    answer,
+                    draft.get("client_zone"),
+                    read_manifest(view).get("locale"),
+                )
                 record.update(outcome="receipt")
                 return answer, record
             if draft.get("words"):

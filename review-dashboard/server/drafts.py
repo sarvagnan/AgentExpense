@@ -30,7 +30,7 @@ class Drafts:
         # acquire the ledger lock while holding this mutex (including responses).
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
-        self.stops = AgentStops(self.mutex)
+        self.stops = AgentStops(self.changed)
         self.save_progress = None
         self.review_generation = 0
         self.review_dependencies = set()

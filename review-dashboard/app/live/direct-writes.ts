@@ -13,6 +13,8 @@ export type WriteOwner = { id: string; key: string };
 export type WriteOptions = RequestInit & {
   writeOwner?: WriteOwner;
   writeHref?: string;
+  /** The server has the payment and will save it, although it isn't in the ledger yet. */
+  onAccepted?: () => void;
   clearRetained?: Record<string, string | null>;
 };
 export type DirectWrite = {
@@ -445,7 +447,7 @@ export async function committedResult<T>(
   read: (path: string) => Promise<unknown>,
   pause: (slow?: boolean) => Promise<void>,
   refuse?: (failure: WorkerResult) => Error,
-  accepted?: () => void,
+  accepted?: (value?: unknown) => void,
   waiting?: () => void,
   observe?: (targets: string[]) => Promise<string[] | undefined>,
 ): Promise<T> {
@@ -525,7 +527,7 @@ export async function committedResult<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await inspect(() => send(receipt));
-    if (!apply) accepted?.();
+    if (!apply) accepted?.(result);
     let items = importing
       ? (result as { sessions: (WorkerResult & { id: string })[] }).sessions
       : [result as WorkerResult & { id?: string }];

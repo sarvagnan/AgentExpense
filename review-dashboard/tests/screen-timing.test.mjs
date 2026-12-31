@@ -182,6 +182,12 @@ test("A held Review poll that fails after a newer refresh shows no error", async
   }
 });
 
+class MatchError extends Error {
+  constructor(status) {
+    super("Fictional match failure");
+    this.status = status;
+  }
+}
 function ruleGuessHarness(instant) {
   const requests = [];
   const composer = {
@@ -205,6 +211,7 @@ function ruleGuessHarness(instant) {
   const h = hookHarness("../app/live/rule-guess.tsx", {
     "react-dom": {},
     "./add-intake": {},
+    "./api": { ApiError: MatchError },
     "../data": { dashboard: { meta: { ledger: { locale: "en-US" }, accounts: {} } } },
     "../date-time": { localDate: () => "2026-11-02" },
     "../../scripts/formatting.mjs": { minorUnits: () => 2 },
@@ -244,6 +251,33 @@ function ruleGuessHarness(instant) {
       nodes(h.current).find((n) => n.type === "button" && n.props.children === text),
   };
 }
+
+test("A failed first match is asked again, unless the server cannot read the words", async () => {
+  const pick = { matches: [{ id: "birch", matched_words: ["birch"] }], rule_id: "birch" };
+  for (const [error, again] of [
+    [new Error("Could not reach the live server."), 2],
+    [new MatchError(503), 2],
+    [new MatchError(422), 1],
+  ]) {
+    const g = ruleGuessHarness(pick);
+    try {
+      g.render();
+      await g.h.advance(180);
+      g.requests[0].reject(error);
+      await g.h.settle();
+      await g.h.advance(400);
+      assert.equal(g.requests.length, again);
+      if (again === 2) {
+        g.requests[1].resolve(pick);
+        await g.h.settle();
+        await g.h.advance(3000);
+        assert.equal(g.requests.length, 2, "An answer ends the retries");
+      }
+    } finally {
+      g.h.close();
+    }
+  }
+});
 
 test("Pick-list Not this stays dismissed when the held authoritative match arrives afterwards (ae-bvv)", async () => {
   const pick = {

@@ -424,7 +424,11 @@ function ResultRow({
         </p>
       )}
       {status === "Working" && (
-        <p className="result-meta">The agent is working on it. You can keep adding.</p>
+        <p className="result-meta">
+          {d.usual_payment || d.bill_request
+            ? "It is being saved. You can keep adding."
+            : "The agent is working on it. You can keep adding."}
+        </p>
       )}
       {entryLink && <div>{entryLink}</div>}
       {live.online &&

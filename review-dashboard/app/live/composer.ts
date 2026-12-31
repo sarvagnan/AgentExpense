@@ -1,7 +1,7 @@
 import { canUseForPayment, useAddInterpretation, type FileChoice } from "./add-intake";
 import { rememberResults } from "./add-visit";
 import type { StatementSession } from "./statements-api";
-import { clientTime } from "../date-time";
+import { clientTime, localDate } from "../date-time";
 import { dashboard } from "../data";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { fetchAddPatterns } from "./add-patterns";
@@ -13,9 +13,11 @@ import {
   isRemovalPending,
   ApiError,
   staleRuleCard,
+  DAY_CHANGED,
   request,
   requestWithStage,
   upload,
+  type AddPage,
   type Attachment,
   type Draft,
 } from "./api";
@@ -45,6 +47,8 @@ type Recovery = {
   declined_rules?: string[];
   fileChoices?: Record<string, FileChoice>;
   uploads?: { key: string; name: string; error: string; cancelled?: boolean }[];
+  /** The page that kept these words, and whether the server had them. */
+  page?: AddPage & { saved: boolean };
 };
 export type Pending = {
   key: string;
@@ -76,8 +80,18 @@ const fingerprint = (f: Recovery) =>
 type UsualPayload = UsualRequest &
   ReturnType<typeof clientTime> & {
     file_kinds: Record<string, "receipt">;
+    page: AddPage;
   };
+type UsualAttempt = { id: string; signature: string; body: UsualPayload; submitted: Recovery };
 const EMPTY: PatternData = { people: [] };
+/** This open page. */
+const tab = crypto.randomUUID().replaceAll("-", "");
+const editsKey = (edits: Record<string, string> = {}) =>
+  JSON.stringify(Object.entries(edits).sort());
+const SENT = "The earlier words were already sent.",
+  CHANGED = "This item was changed in another tab.",
+  APART = "The words here are now a separate item.";
+const movedOn = (e: unknown) => e instanceof ApiError && !!e.otherPage;
 /** Mounted across routes so requests, File objects and recovery outlive Add's page. */
 export function useComposer(active: boolean) {
   const [form, setForm] = useState(recover),
@@ -92,10 +106,11 @@ export function useComposer(active: boolean) {
     })),
   );
   const [localOK, setLocalOK] = useState(true),
-    [synced, setSynced] = useState(""),
+    [synced, setSynced] = useState(() => (form.page?.saved ? fingerprint(form) : "")),
     [syncError, setSyncError] = useState("");
   const [patternError, setPatternError] = useState(""),
     [error, setError] = useState(""),
+    [notice, setNotice] = useState(""),
     [saving, setSaving] = useState(false),
     [savingStage, setSavingStage] = useState(""),
     [lastSavedId, setLastSavedId] = useState(""),
@@ -127,6 +142,12 @@ export function useComposer(active: boolean) {
     fileRequest = useRef(0),
     removalEpoch = useRef(0),
     restoration = useRef<Promise<void> | null>(null);
+  // Two open pages can hold one unfinished item. The server refuses a page that has not
+  // seen the other's newer words, and `settle` decides what happens to the words here.
+  const earlierTab = useRef(form.page?.tab),
+    seen = useRef(form.page?.seen);
+  const page = (): AddPage => ({ tab, seen: seen.current });
+  const mine = (d: Draft) => !d.edited_by || [tab, earlierTab.current].includes(d.edited_by);
   current.current = form;
   draftRef.current = draft;
   syncedRef.current = synced;
@@ -148,9 +169,19 @@ export function useComposer(active: boolean) {
   );
   const previewText = useDeferredValue(form.text),
     hasFiles = !!draft?.files.length;
-  const built = useMemo(
+  const sentence = useMemo(
     () => buildSentence(previewText, patternData, form.edits, hasFiles),
     [previewText, patternData, form.edits, hasFiles],
+  );
+  // After midnight "today" is the new day. A date from the words or a choice stays.
+  const today = localDate(),
+    date = sentence.fields.date;
+  const built = useMemo(
+    () =>
+      date?.source === "usual" && date.value !== today
+        ? { ...sentence, fields: { ...sentence.fields, date: { ...date, value: today } } }
+        : sentence,
+    [sentence, date, today],
   );
   function pieces(value: Recovery, files: boolean) {
     return buildDraftPieces(value.text, patterns, dashboard.meta, value.edits, files);
@@ -169,6 +200,7 @@ export function useComposer(active: boolean) {
         error: p.error,
         cancelled: p.cancelled,
       })),
+      page: { ...page(), saved: fingerprint(next) === syncedRef.current },
     });
     setLocalOK(ok);
     return ok;
@@ -210,6 +242,38 @@ export function useComposer(active: boolean) {
     if (!deferLocal) persist(next);
     else if (localTimer.current === null) localTimer.current = setTimeout(() => persist(), 0);
   }
+  const sameWords = (d: Draft, value: Recovery) =>
+    d.text === value.text &&
+    editsKey(restorePieceEdits(d.pieces)) ===
+      editsKey(restorePieceEdits(pieces(value, !!d.files.length)));
+  /** The words here become an item of their own. Files already in the other item stay there. */
+  function separate(why: string) {
+    const files = !!draftRef.current?.files.length;
+    update({ ...current.current, id: null, fileChoices: {} });
+    setDraftNow(null);
+    setPasswords({});
+    setSyncedNow("");
+    setSyncError("");
+    seen.current = undefined;
+    setNotice(
+      `${why} ${APART}${files ? " Its files stayed with it. Attach them here again if you need them." : ""}`,
+    );
+  }
+  /** After another page, or a lost reply, moved this item on: the same words are already sent
+   * or carry on here, and other words become an item of their own. */
+  function settle(d: Draft, value: Recovery): "sent" | "open" | "apart" {
+    const sent = d.state !== "editing" || !!d.intake_complete,
+      same = sameWords(d, value);
+    if (same && sent) return "sent";
+    if (same || (!sent && (mine(d) || d.updated_at === seen.current))) {
+      seen.current = d.updated_at;
+      lastPatched.current = null;
+      if (current.current.id === d.id) setDraftNow(d);
+      return "open";
+    }
+    separate(sent ? SENT : CHANGED);
+    return "apart";
+  }
   function changeUploads(fn: (xs: Pending[]) => Pending[]) {
     const next = fn(uploads.current);
     uploads.current = next;
@@ -249,6 +313,10 @@ export function useComposer(active: boolean) {
         return cached;
       const d = await api.get(draftId);
       if (d.trashed_at) {
+        if (current.current.id === d.id && !sameWords(d, current.current)) {
+          separate("The earlier item moved to Trash.");
+          return ensureDraft();
+        }
         forgetDiscarded(d.id);
         throw Error("This item moved to Trash.");
       }
@@ -259,7 +327,7 @@ export function useComposer(active: boolean) {
     if (!creation.current) {
       const createdPieces = pieces(value, hasFiles);
       creation.current = api
-        .create(value.text, createdPieces, value.updatedAt || 0, value.declined_rules)
+        .create(value.text, createdPieces, value.updatedAt || 0, value.declined_rules, page())
         .then((d) => {
           update({ ...current.current, id: d.id });
           setDraftNow(d);
@@ -303,6 +371,7 @@ export function useComposer(active: boolean) {
       copy.updatedAt || 0,
       sendDeclined,
       sendChoices,
+      page(),
     );
     lastPatched.current = {
       id: d.id,
@@ -325,6 +394,7 @@ export function useComposer(active: boolean) {
     )
       return;
     const run = generation.current;
+    let again = false;
     syncing.current = (async () => {
       try {
         const d = await ensureDraft();
@@ -338,7 +408,10 @@ export function useComposer(active: boolean) {
           usualRetry.current?.id === d.id
         )
           return;
-        if (d.state !== "editing") return;
+        if (d.state !== "editing") {
+          settle(d, current.current);
+          return;
+        }
         if (
           fingerprint(current.current) === syncedRef.current &&
           lastPatched.current?.id === d.id
@@ -359,14 +432,21 @@ export function useComposer(active: boolean) {
           )
             update({ ...current.current, declined_rules: saved.declined_rules });
           setSyncedNow(fingerprint(copy));
+          persist();
           setSyncError("");
           setDraftNow((old) => (old?.id === saved.id ? { ...saved, files: old.files } : saved));
         } while (fingerprint(copy) !== fingerprint(current.current) && !savingRef.current);
       } catch (e) {
-        if (run === generation.current && (e as Error).name !== "AbortError")
+        if (movedOn(e)) {
+          const id = current.current.id,
+            d = id && (await api.get(id).catch(() => null));
+          // Words that are already sent wait for Continue, or for the next change to them.
+          if (d && current.current.id === id) again = settle(d, current.current) === "open";
+        } else if (run === generation.current && (e as Error).name !== "AbortError")
           setSyncError(`Could not save to Queue. ${(e as Error).message}`);
       } finally {
         syncing.current = null;
+        if (again) void sync();
       }
     })();
     return syncing.current;
@@ -398,7 +478,10 @@ export function useComposer(active: boolean) {
   }
   async function restoreSnapshot(requested?: string | null): Promise<void> {
     const run = ++generation.current,
-      started = current.current;
+      started = current.current,
+      unsaved =
+        !!(started.text.trim() || Object.keys(started.edits).length) &&
+        fingerprint(started) !== syncedRef.current;
     let id = requested || current.current.id;
     try {
       if (!id) {
@@ -413,6 +496,20 @@ export function useComposer(active: boolean) {
       if (run !== generation.current) return;
       const edited = current.current !== started;
       if (d.state === "editing" && !d.intake_complete && !d.trashed_at) {
+        // Words typed while this loaded never replace the ones that wait in the item.
+        if (edited && !current.current.id && d.text.trim() && !sameWords(d, current.current))
+          return;
+        if (
+          !edited &&
+          unsaved &&
+          !mine(d) &&
+          d.updated_at !== seen.current &&
+          !sameWords(d, started)
+        ) {
+          if (started.id === id) separate(CHANGED);
+          return;
+        }
+        if (!edited || mine(d) || !started.id) seen.current = d.updated_at;
         if (edited && !current.current.id && (!started.id || started.id === id))
           update({
             ...current.current,
@@ -466,6 +563,10 @@ export function useComposer(active: boolean) {
               ...d.intake_result.drafts.map((x) => ({ id: x.id, type: "draft" as const })),
             ].reverse(),
           );
+        if (unsaved && current.current === started && !sameWords(d, started)) {
+          if (started.id === id) separate(d.trashed_at ? "The earlier item moved to Trash." : SENT);
+          return;
+        }
         if (!requested && current.current === started) {
           const list = await api.list();
           if (run !== generation.current) return;
@@ -547,13 +648,12 @@ export function useComposer(active: boolean) {
       });
     }
   }
-  async function sendFile(item: Pending, target: Promise<Draft>) {
+  async function sendFile(item: Pending, target: Promise<Draft>, retried = false): Promise<void> {
     changeUploads((xs) =>
       xs.map((p) => (p.key === item.key ? { ...p, busy: true, error: "" } : p)),
     );
     try {
       const d = await target;
-      if (d.state !== "editing") throw Error("This item has already been saved. Open Queue.");
       if (item.controller?.signal.aborted) return;
       const epoch = removalEpoch.current;
       const uploaded = await upload(
@@ -563,6 +663,8 @@ export function useComposer(active: boolean) {
           changeUploads((xs) => xs.map((p) => (p.key === item.key ? { ...p, progress } : p))),
         item.controller?.signal,
         item.key,
+        undefined,
+        page(),
       );
       if (item.controller?.signal.aborted) {
         const ticket = ++fileRequest.current;
@@ -579,6 +681,13 @@ export function useComposer(active: boolean) {
       }
       changeUploads((xs) => xs.filter((p) => p.key !== item.key));
     } catch (e) {
+      if (movedOn(e) && !retried && !item.controller?.signal.aborted) {
+        const { id } = await target;
+        const d = current.current.id === id && (await api.get(id).catch(() => null));
+        // A sent item takes no more files, so this file starts another one with the words here.
+        if (d && current.current.id === id && settle(d, current.current) === "sent") separate(SENT);
+        return sendFile(item, ensureDraft(), true);
+      }
       if (!item.controller?.signal.aborted)
         changeUploads((xs) =>
           xs.map((p) =>
@@ -649,7 +758,10 @@ export function useComposer(active: boolean) {
       if (current.current.id !== id) return;
       const ticket = ++fileRequest.current;
       removalEpoch.current++;
-      const updated = await api.remove(id, file.id);
+      const updated = await api.remove(id, file.id, undefined, page()).catch(async (e) => {
+        if (movedOn(e)) settle(await api.get(id), current.current);
+        throw e;
+      });
       if (current.current.id === id && current.current.fileChoices?.[file.id]) {
         const fileChoices = { ...current.current.fileChoices };
         delete fileChoices[file.id];
@@ -672,12 +784,7 @@ export function useComposer(active: boolean) {
   const [directPath, setDirectPath] = useState<string | null>(null);
   const [ruleSaveRefusals, setRuleSaveRefusals] = useState(0);
   const [usualCard, setUsualCard] = useState<"" | "fixed" | "varies">("");
-  const usualRetry = useRef<{
-    id: string;
-    signature: string;
-    body: UsualPayload;
-    submitted: Recovery;
-  } | null>(null);
+  const usualRetry = useRef<UsualAttempt | null>(null);
   const completedUsual = useRef(new Set<string>());
   function finishUsual(id: string, submitted: Recovery) {
     if (completedUsual.current.has(id)) return;
@@ -695,7 +802,28 @@ export function useComposer(active: boolean) {
       setSyncedNow("");
     }
     setError("");
+    setNotice("");
     setLastSavedId(id);
+  }
+  /** An accepted payment could not be saved: its words and files come back, unless the next
+   * ones are here already. Queue has the item either way. */
+  function giveBack(attempt: UsualAttempt, d: Draft) {
+    completedUsual.current.delete(attempt.id);
+    const { text, id } = current.current;
+    if (id || text || uploads.current.length) return false;
+    usualRetry.current = attempt;
+    update({ ...attempt.submitted, id: attempt.id });
+    setDraftNow(d);
+    setSyncedNow(fingerprint(current.current));
+    lastPatched.current = {
+      id: d.id,
+      pieces: JSON.stringify(pieces(attempt.submitted, !!d.files.length)),
+      declined_rules: JSON.stringify(attempt.submitted.declined_rules || []),
+      file_choices: JSON.stringify(attempt.submitted.fileChoices || {}),
+    };
+    setDirectPath(`drafts/${attempt.id}/${attempt.body.bill_only ? "bill" : "usual"}`);
+    setLastSavedId("");
+    return true;
   }
   useEffect(() => {
     const saved = (event: Event) => {
@@ -717,10 +845,9 @@ export function useComposer(active: boolean) {
         body,
         error: failure,
       } = (event as CustomEvent<{ path: string; body: string; error: unknown }>).detail;
-      if (
-        !(failure instanceof ApiError && failure.status === 409 && staleRuleCard(failure.message))
-      )
-        return;
+      if (!(failure instanceof ApiError && failure.status === 409)) return;
+      const dayChanged = failure.message === DAY_CHANGED;
+      if (!dayChanged && !staleRuleCard(failure.message)) return;
       const id = path.match(/^drafts\/([^/]+)\/(bill|usual)$/)?.[1];
       if (!id || current.current.id !== id) return;
       const attempt = usualRetry.current;
@@ -733,7 +860,8 @@ export function useComposer(active: boolean) {
           return;
       }
       usualRetry.current = null;
-      setRuleSaveRefusals((count) => count + 1);
+      // A new day keeps the card, with any date chosen on it. A changed rule draws it again.
+      if (!dayChanged) setRuleSaveRefusals((count) => count + 1);
       setError(`Could not save. ${failure.message}`);
       draftsChanged();
     };
@@ -744,11 +872,30 @@ export function useComposer(active: boolean) {
       window.removeEventListener("direct-write-failed", failed);
     };
   }, []);
-  async function saveUsual(id: string, body: UsualPayload) {
-    const { bill_only, ...payload } = body;
-    const path = `drafts/${id}/${bill_only ? "bill" : "usual"}`;
+  /** Resolves when the server has the payment, as other saves do. It is in the ledger later. */
+  function saveUsual(attempt: UsualAttempt, d: Draft) {
+    const { bill_only, ...payload } = attempt.body;
+    const path = `drafts/${attempt.id}/${bill_only ? "bill" : "usual"}`;
     setDirectPath(path);
-    return request<Draft>(path, json("POST", payload), 120000);
+    return new Promise<void>((resolve, reject) => {
+      let accepted = false;
+      const onAccepted = () => {
+        accepted = true;
+        resolve();
+      };
+      request<Draft>(path, { ...json("POST", payload), onAccepted }, 120000).then(
+        () => resolve(),
+        (e) => {
+          if (!accepted) reject(e);
+          // Only a definite answer: an unknown one may have been saved.
+          else if ((e as { terminal?: boolean }).terminal) {
+            if (giveBack(attempt, d) && !(e as ApiError).refusal)
+              setError(`Could not save. ${(e as Error).message}`);
+            draftsChanged();
+          }
+        },
+      );
+    });
   }
   async function save(usual?: UsualRequest) {
     if (savingRef.current || uploads.current.some((p) => p.busy)) return;
@@ -775,60 +922,98 @@ export function useComposer(active: boolean) {
     savingRef.current = true;
     setSaving(true);
     setError("");
-    const submitted = current.current;
-    try {
-      await syncing.current;
+    setNotice("");
+    let submitted = current.current,
+      sentId = "";
+    async function send() {
       const d = await ensureDraft();
+      sentId = d.id;
+      const again = usual && usualRetry.current?.id === d.id;
+      if (d.state !== "editing" && !again) return d;
       if (d.state === "editing") {
-        if (fingerprint(submitted) !== syncedRef.current || lastPatched.current?.id !== d.id) {
+        const stale =
+          !again &&
+          lastPatched.current?.pieces !== JSON.stringify(pieces(submitted, !!d.files.length));
+        if (
+          fingerprint(submitted) !== syncedRef.current ||
+          lastPatched.current?.id !== d.id ||
+          stale
+        ) {
           const saved = await patchDraft(d, submitted);
           setSyncedNow(fingerprint(submitted));
           if (current.current.id === d.id)
             setDraftNow((old) => (old?.id === saved.id ? { ...saved, files: old.files } : saved));
         }
-        if (usual) {
-          const signature = JSON.stringify(usual);
-          if (usualRetry.current?.id !== d.id || usualRetry.current.signature !== signature)
-            usualRetry.current = {
-              id: d.id,
-              signature,
-              body: { ...usual, ...clientTime(), file_kinds: fileKinds },
-              submitted,
-            };
-          await saveUsual(d.id, usualRetry.current.body);
-        } else if (d.files.length) {
-          type Continued = { blocked: boolean; statements: StatementSession[]; drafts: Draft[] };
-          const path = `drafts/${d.id}/continue`,
-            options = json("POST", {
-              choices: submitted.fileChoices || {},
-              passwords,
-              ...clientTime(),
-            });
-          // Only a new statement account waits for earlier ledger work; show that wait.
-          const result = Object.values(submitted.fileChoices || {}).some((c) => c?.new_account)
-            ? await requestWithStage<Continued>(path, options, 120000, setSavingStage)
-            : await request<Continued>(path, options, 120000);
-          if (result.blocked)
-            throw Error("Check the file choices, account and password before continuing.");
-          rememberResults(
-            [
-              ...result.statements.map((s) => ({ id: s.id, type: "statement" as const })),
-              ...result.drafts.map((x) => ({ id: x.id, type: "draft" as const })),
-            ].reverse(),
-          );
-          setPasswords({});
-        } else {
-          await api.save(d.id);
-          rememberResults([{ id: d.id, type: "draft" }]);
-        }
-      } else if (usual && usualRetry.current?.id === d.id) {
-        await saveUsual(d.id, usualRetry.current.body);
-      } else throw Error("This item has already been sent. Open Queue to see it.");
+      }
       if (usual) {
-        finishUsual(d.id, submitted);
+        const signature = JSON.stringify(usual);
+        if (
+          d.state === "editing" &&
+          (usualRetry.current?.id !== d.id || usualRetry.current.signature !== signature)
+        )
+          usualRetry.current = {
+            id: d.id,
+            signature,
+            body: { ...usual, ...clientTime(), file_kinds: fileKinds, page: page() },
+            submitted,
+          };
+        await saveUsual(usualRetry.current!, d);
+      } else if (d.files.length) {
+        type Continued = { blocked: boolean; statements: StatementSession[]; drafts: Draft[] };
+        const path = `drafts/${d.id}/continue`,
+          options = json("POST", {
+            choices: submitted.fileChoices || {},
+            passwords,
+            page: page(),
+            ...clientTime(),
+          });
+        // Only a new statement account waits for earlier ledger work; show that wait.
+        const result = Object.values(submitted.fileChoices || {}).some((c) => c?.new_account)
+          ? await requestWithStage<Continued>(path, options, 120000, setSavingStage)
+          : await request<Continued>(path, options, 120000);
+        if (result.blocked)
+          throw Error("Check the file choices, account and password before continuing.");
+        rememberResults(
+          [
+            ...result.statements.map((s) => ({ id: s.id, type: "statement" as const })),
+            ...result.drafts.map((x) => ({ id: x.id, type: "draft" as const })),
+          ].reverse(),
+        );
+        setPasswords({});
+      } else {
+        await api.save(d.id, page());
+        rememberResults([{ id: d.id, type: "draft" }]);
+      }
+    }
+    try {
+      await syncing.current;
+      let moved = await send().catch(async (e) => {
+        if (movedOn(e) || (!usual && e instanceof ApiError && e.status === 409 && !e.refusal)) {
+          const d = await api.get(sentId);
+          if (movedOn(e) || d.state !== "editing" || d.intake_complete) return d;
+        }
+        throw e;
+      });
+      if (moved) {
+        const elsewhere = !mine(moved),
+          files = !!draftRef.current?.files.length,
+          outcome = settle(moved, submitted);
+        // Another tab's item leaves these words to be sent as their own. After a lost reply
+        // here, or without the files, the owner decides.
+        if (outcome === "apart" && (!elsewhere || files)) return false;
+        if (outcome === "sent") {
+          if (!moved.intake_complete) rememberResults([{ id: moved.id, type: "draft" }]);
+        } else {
+          submitted = current.current;
+          moved = await send();
+          if (moved) throw Error("This item changed again in another tab. Try again.");
+        }
+      }
+      if (usual) {
+        finishUsual(sentId, submitted);
         return true;
       }
-      if (current.current.id === d.id)
+      if (current.current.id === sentId)
         update(
           fingerprint(current.current) === fingerprint(submitted)
             ? blank()
@@ -838,7 +1023,8 @@ export function useComposer(active: boolean) {
       setPasswords({});
       changeUploads(() => []);
       setSyncedNow("");
-      setLastSavedId(d.id);
+      setNotice("");
+      setLastSavedId(sentId);
       draftsChanged();
       announce("Saved to Queue. Ready for the next expense.");
       return true;
@@ -906,6 +1092,7 @@ export function useComposer(active: boolean) {
     pending,
     patternError,
     error,
+    notice,
     saving,
     savingStage,
     forgetDiscarded,

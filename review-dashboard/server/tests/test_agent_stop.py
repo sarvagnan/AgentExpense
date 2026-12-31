@@ -20,7 +20,7 @@ import ledger_check
 import receipts
 from agent_gate import get_gate
 from agent_pause import AgentPause
-from agent_stop import AgentRun
+from agent_stop import AgentRun, AgentStops
 from drafts import Drafts
 from ledger_check import LedgerCheck
 from transactions import Transaction
@@ -249,6 +249,25 @@ class AgentStopTests(Fixture):
             )
             self.assertEqual(client.delete(f"/api/drafts/{waiting}").status_code, 204)
             self.assertEqual(self.stop(client, draft).status_code, 200)
+
+    def test_a_waiting_stop_answers_when_the_item_is_queued_again(self):
+        changed = threading.Condition(threading.RLock())
+        stops = AgentStops(changed)
+        stops.open("item", "attempt").stopping = True
+        waiting = threading.Event()
+
+        def stop():
+            with changed:
+                waiting.set()
+                return changed.wait_for(lambda: not stops.stopping("item"), timeout=20)
+
+        with ThreadPoolExecutor(1) as page:
+            begun = time.monotonic()
+            answer = page.submit(stop)
+            self.assertTrue(waiting.wait(20))
+            stops.close("item")
+            self.assertTrue(answer.result())
+            self.assertLess(time.monotonic() - begun, 10)
 
     def test_a_stop_survives_a_restart(self):
         with self.client(worker=False) as client:

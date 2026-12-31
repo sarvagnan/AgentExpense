@@ -759,6 +759,9 @@ additions and changes:
   description and fields), and each transaction has `extensions`, its groups;
 - `add-patterns.json` `rules` are format 2 rules (with the dashboard's extra
   fields) and `payments` carries account metadata in full;
+- both files hold private text: `add-patterns.json` the words typed for earlier
+  entries, and `dashboard.json` their notes and references. Think of that before
+  copying either file elsewhere;
 - Forecast's "Left out of the estimate" no longer shows an "N-year policy" note:
   a policy term is now an extension value.
 

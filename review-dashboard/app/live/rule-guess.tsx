@@ -16,6 +16,7 @@ import {
   varyingAmountCheck,
 } from "../../scripts/recurring-ui.mjs";
 import { RuleSummary, entryHref } from "../rules";
+import { ApiError } from "./api";
 import type { Composer } from "./composer";
 import { mentionsPoints, typedRuleAmount } from "./builder";
 import { type MatchResult, type Rule, rulesApi, useRules } from "./rules-api";
@@ -93,13 +94,12 @@ const CHOOSE_DATE: Need = ["Choose the payment date", "Then add it as usual.", "
     "This payment only, or Update the rule too.",
     "change",
   ];
-/** The date the words give, until another is chosen. New words with another date win again. */
+/** The date the words give, or today, until another is chosen. New words with another date win again. */
 function usePaymentDate(typed: string | undefined) {
-  const [state, setState] = useState({ typed, date: typed ?? localDate() });
-  // Reset while rendering: an effect would run after the card appears, and undo a date just chosen.
-  const current = state.typed === typed ? state : { typed, date: typed ?? localDate() };
-  if (current !== state) setState(current);
-  return [current.date, (date: string) => setState({ typed, date })] as const;
+  const [chosen, setChosen] = useState<{ typed?: string; date: string }>();
+  // Compared while rendering: an effect would run after the card appears, and undo a date just chosen.
+  const date = chosen && chosen.typed === typed ? chosen.date : (typed ?? localDate());
+  return [date, (next: string) => setChosen({ typed, date: next })] as const;
 }
 function PaymentDate({
   label,
@@ -205,7 +205,8 @@ export function RuleGuess({
         (e) => {
           if (!controller.signal.aborted) {
             setMatchError((e as Error).message);
-            if (waitingForFresh) retry();
+            // Words the server cannot read stay unreadable; anything else may pass.
+            if (waitingForFresh || !(e instanceof ApiError && e.status === 422)) retry();
           }
         },
       );
@@ -342,7 +343,9 @@ export function RuleGuess({
           match={match!}
           text={choiceText}
           currency={currency}
-          initialDate={c.built.fields.date?.value}
+          initialDate={
+            c.built.fields.date?.source === "usual" ? undefined : c.built.fields.date?.value
+          }
           bar={bar}
           waiting={!!matchError || !!source.error || live?.result.fresh === false}
           disabled={

@@ -1089,3 +1089,103 @@ class AddIntake(Fixture):
             self.assertEqual(first.result(timeout=60), "earlier")
             self.assertEqual(result.result(timeout=60), "done")
             self.assertEqual(stages, ["Waiting for the earlier action.", "Saving…"])
+
+
+class AddPages(Fixture):
+    """Two open Add pages can hold the same unfinished item."""
+
+    ONE, TWO = "1" * 32, "2" * 32
+
+    def page(self, tab, seen=None):
+        return dict(page=dict(tab=tab, seen=seen))
+
+    def start(self, client, text=""):
+        body = dict(text=text, pieces=dict(edits={}), **self.page(self.ONE))
+        draft = client.post("/api/drafts", json=body).json()
+        return draft["id"], draft["updated_at"]
+
+    def type(self, client, identity, tab, seen, text, **edits):
+        body = dict(text=text, pieces=dict(edits=edits), **self.page(tab, seen))
+        return client.patch(f"/api/drafts/{identity}", json=body)
+
+    def send(self, client, identity, tab, seen, route="save", **body):
+        return client.post(
+            f"/api/drafts/{identity}/{route}", json=dict(body, **self.page(tab, seen))
+        )
+
+    def assert_other_page(self, response):
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"]["kind"], "other_page")
+
+    def test_a_page_never_replaces_words_it_has_not_seen(self):
+        with self.client(worker=False) as client:
+            identity, seen = self.start(client)
+            read = lambda: client.get(f"/api/drafts/{identity}").json()
+            self.assertEqual(
+                self.type(client, identity, self.TWO, seen, "tea 20").status_code, 200
+            )
+            self.assert_other_page(
+                self.type(client, identity, self.ONE, seen, "rent 900")
+            )
+            self.assert_other_page(self.send(client, identity, self.ONE, seen))
+            upload = client.post(
+                f"/api/drafts/{identity}/files",
+                files=[("files", ("r.png", png(), "image/png"))],
+                data=dict(tab=self.ONE, seen=seen),
+            )
+            self.assert_other_page(upload)
+            self.assertEqual((read()["text"], read()["files"]), ("tea 20", []))
+            # Its own page goes on, also when an earlier reply was lost.
+            for text in ("tea 25", "tea 30"):
+                self.assertEqual(
+                    self.type(client, identity, self.TWO, seen, text).status_code, 200
+                )
+            # The first page has now read the item, so it may carry on with it.
+            seen = read()["updated_at"]
+            self.assertEqual(
+                self.type(client, identity, self.ONE, seen, "tea 35").status_code, 200
+            )
+            self.assert_other_page(self.send(client, identity, self.TWO, None))
+
+    def test_saving_unchanged_words_again_does_not_take_the_item(self):
+        with self.client(worker=False) as client:
+            identity, seen = self.start(client, "tea 20")
+            self.type(client, identity, self.TWO, seen, "tea 20")
+            self.assertEqual(
+                self.type(client, identity, self.ONE, seen, "tea 25").status_code, 200
+            )
+
+    def test_a_file_belongs_to_the_page_that_attached_it(self):
+        with self.client(worker=False) as client:
+            identity, seen = self.start(client)
+            upload = client.post(
+                f"/api/drafts/{identity}/files",
+                files=[("files", ("r.png", png(), "image/png"))],
+                data=dict(tab=self.TWO, seen=seen),
+            )
+            self.assertEqual(upload.status_code, 201, upload.text)
+            self.assert_other_page(self.type(client, identity, self.ONE, seen, "rent"))
+            file = upload.json()["files"][0]["id"]
+            address = f"/api/drafts/{identity}/files/{file}"
+            self.assert_other_page(
+                client.delete(address, params=dict(tab=self.ONE, seen=seen))
+            )
+            self.assertEqual(
+                client.delete(address, params=dict(tab=self.TWO)).status_code, 200
+            )
+
+    def test_only_the_same_words_can_be_sent_twice(self):
+        with self.client(worker=False) as client:
+            for route in ("save", "continue"):
+                identity, seen = self.start(client, "tea 20")
+                body = {} if route == "save" else dict(choices={}, passwords={})
+                for tab in (self.ONE, self.ONE, self.TWO):
+                    again = self.send(client, identity, tab, seen, route, **body)
+                    self.assertEqual(again.status_code, 200, again.text)
+                self.assert_other_page(
+                    self.type(client, identity, self.TWO, seen, "rent 900")
+                )
+                for path in ("save", "continue", "usual", "bill"):
+                    self.assert_other_page(
+                        self.send(client, identity, self.TWO, "earlier", path)
+                    )
