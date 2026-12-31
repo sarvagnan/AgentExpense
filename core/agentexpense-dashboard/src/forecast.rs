@@ -70,6 +70,7 @@ pub struct Forecast<'a> {
     recurring: Vec<&'a str>,
     /// The full months before this one, each with its spending in the four parts.
     usual: IndexMap<&'a str, [f64; 4]>,
+    variable_spent: f64,
     excluded: Vec<Excluded>,
     items: Vec<(&'a Expected<'a>, Record<'a>)>,
 }
@@ -113,22 +114,32 @@ impl<'a> Forecast<'a> {
             .map(|month| (*month, [0.0; 4]))
             .collect();
         let mut excluded: IndexMap<Cow<'_, str>, Excluded> = IndexMap::new();
+        let mut variable_spent = 0.0;
         for record in records.iter().filter(|record| record.spends()) {
-            let Some(parts) = usual.get_mut(record.month()) else {
+            let parts = usual.get_mut(record.month());
+            let current_spending = record.month() == current && &*record.transaction.date <= today;
+            if parts.is_none() && !current_spending {
                 continue;
-            };
+            }
             let amount = record.spent - record.recurring(recurring);
             let instalment = instalment(&record.transaction.description);
             let (key, reason) = match (instalment, exclusion(record)) {
                 (Some(plan), _) => (Cow::Owned(plan), "instalment plan"),
                 (None, Some(reason)) => (Cow::Borrowed(record.ledger_account), reason),
                 (None, None) => {
-                    let day = day_of_month(&record.transaction.date);
-                    let part = PARTS.iter().position(|(_, last)| day <= *last);
-                    parts[part.expect("a day of the month")] += amount;
+                    if let Some(parts) = parts {
+                        let day = day_of_month(&record.transaction.date);
+                        let part = PARTS.iter().position(|(_, last)| day <= *last);
+                        parts[part.expect("a day of the month")] += amount;
+                    } else {
+                        variable_spent += amount;
+                    }
                     continue;
                 }
             };
+            if current_spending {
+                continue;
+            }
             let plan = matches!(key, Cow::Owned(_));
             let item = excluded.entry(key).or_insert_with_key(|key| Excluded {
                 reason: reason.to_owned(),
@@ -160,6 +171,7 @@ impl<'a> Forecast<'a> {
             first_full: first_full.to_owned(),
             recurring: sorted(recurring.iter().copied()),
             usual,
+            variable_spent,
             excluded,
             items,
             today: today.to_owned(),
@@ -253,6 +265,10 @@ impl Json for Forecast<'_> {
             // Today's estimate stays until an entry in this currency is dated today.
             let after = if self.paid_today { today } else { today - 1 };
             writer.field("variableAfterDay", after);
+            writer.field(
+                "variableSpent",
+                round_money(self.variable_spent, self.precision),
+            );
             writer.field("start", start.to_string());
             writer.field("end", start.after(13, None).to_string());
             // The months before this one are partial, and no average counts them.

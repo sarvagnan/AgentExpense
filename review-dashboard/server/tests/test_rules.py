@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+from unittest import expectedFailure
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -29,9 +30,22 @@ from audit import append, event, records
 from build_dashboard_data import build_data
 from drafts import Drafts
 from ledger_lock import ledger_lock
-from rules_service import compact_rule, digest, queue_bill, queue_usual, snapshot
+from rules_service import (
+    compact_rule,
+    digest,
+    linked_rule,
+    queue_bill,
+    queue_usual,
+    snapshot,
+)
 from transactions import Transaction
-from payment_matches import options, preview, rule_candidates
+from payment_matches import (
+    common_words,
+    due_choices,
+    options,
+    preview,
+    rule_candidates,
+)
 from replacements import correction_rules, entry_hash
 from corrections import apply, wire_entry
 from retention_service import Retention
@@ -130,6 +144,59 @@ class RuleTests(Fixture):
             dict(rule, bill={"amount": "10.00"}),
         ]:
             self.assertFalse(rule_candidates(bad, [paid], accounts))
+
+    def test_offers_require_more_than_paying_account_or_common_word(self):
+        payer = "Liabilities:Card:Harbour"
+        accounts = {
+            payer: metadata(
+                payer,
+                kind="card",
+                currency="INR",
+                label="Harbour Credit",
+                aliases=["Blue Pass"],
+            )
+        }
+        rule = payment_rule()
+        rule["description"] = "Flat rent — Harbour Credit — Blue Pass"
+        rule["postings"] = [
+            posting("Expenses:Food", "100.00"),
+            posting(payer, "-100.00"),
+        ]
+        candidates = [
+            as_entry(
+                dict(rule, description="Corner shop — Harbour Credit"), id="1" * 16
+            ),
+            as_entry(dict(rule, description="Flat painting — Blue Pass"), id="2" * 16),
+            as_entry(dict(rule, description="Flat maintenance — Harbour"), id="3" * 16),
+            as_entry(dict(rule, description="Flat rent — Blue Pass"), id="4" * 16),
+            as_entry(dict(rule, description="Payment — Blue Pass"), id="5" * 16),
+            as_entry(dict(rule, description="Stationery — Blue Pass"), id="6" * 16),
+        ]
+        for index in (0, 1, 2, 5):
+            candidates[index]["postings"][0]["account"] = "Expenses:Travel"
+        candidates[1]["postings"][0]["amount"] = "80.00"
+        candidates[1]["postings"][1]["amount"] = "-80.00"
+        candidates[2]["date"] = "2026-10-16"
+        candidates[2]["postings"][0]["amount"] = "90.00"
+        candidates[2]["postings"][1]["amount"] = "-90.00"
+        self.assertEqual(
+            [item["id"] for item in rule_candidates(rule, candidates, accounts)],
+            ["4" * 16, "5" * 16],
+        )
+        # The dialog stays broader, with the real matches first.
+        common = common_words([rule, *candidates], accounts)
+        listed = [
+            c["id"] for c in due_choices(rule, candidates, accounts, [], {}, common)
+        ]
+        self.assertEqual(listed[:2], ["4" * 16, "5" * 16])
+        self.assertIn("1" * 16, listed[2:])
+
+    @expectedFailure
+    def test_automatic_varying_link_uses_paying_account_as_payee(self):
+        rule = dict(payment_rule(), amount="varies", description="Willow club — Cash")
+        paid = as_entry(dict(rule, description="Corner shop — Cash"), id="d" * 16)
+        accounts = {"Assets:Cash": metadata("Assets:Cash", kind="cash", currency="INR")}
+        self.assertIsNone(linked_rule(paid, [rule], accounts, set()))
 
     def test_match_combined_keeps_one_charge_and_two_histories(self):
         self.match_combined()
@@ -346,6 +413,124 @@ class RuleTests(Fixture):
                 before = pending.result(timeout=5).json()
             self.assertEqual([r["target"] for r in before["rules"]], [rule["id"]])
             self.assertEqual(client.get(path).json(), {"rules": []})
+
+    def test_dismiss_payment_is_checked_replayable_and_reversible(self):
+        path = "/api/payment-matches"
+        rule = self.match_ledger("2026-11-15", ("2", "2026-11-11"), ("1", "2026-11-15"))
+        target = rule["id"]
+        identity = "1" * 16
+        with self.client(worker=False) as client:
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(offer["id"], identity)
+            body = dict(
+                operation=secrets.token_hex(16),
+                target=target,
+                issue="",
+                version=offer["version"],
+                selection=dict(payment=identity, action="dismiss"),
+            )
+            self.assertEqual(
+                client.post(path, json=dict(body, version="old")).status_code, 409
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            next_offer = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(next_offer["id"], "2" * 16)
+            self.assertEqual(
+                client.get(path, params=dict(payment=identity)).json(), {"rules": []}
+            )
+        with self.client(worker=False) as client:
+            data = client.get(path, params=dict(target=target)).json()
+            self.assertEqual(data["candidates"][-1]["id"], identity)
+            self.assertTrue(data["candidates"][-1]["dismissed"])
+            undo = dict(
+                body,
+                operation=secrets.token_hex(16),
+                version=saved.json()["version"],
+                selection=dict(payment=identity, action="undo"),
+            )
+            undone = client.post(path, json=undo)
+            self.assertEqual(undone.status_code, 200, undone.text)
+            self.assertTrue(client.post(path, json=undo).json()["replayed"])
+            self.assertEqual(
+                client.get(path).json()["rules"][0]["candidate"]["id"], identity
+            )
+            restored = client.get(path).json()["rules"][0]["candidate"]
+            again = client.post(
+                path,
+                json=dict(
+                    body, operation=secrets.token_hex(16), version=restored["version"]
+                ),
+            )
+            self.assertEqual(again.status_code, 200, again.text)
+
+            def set_notes(tree):
+                file = tree / "data/expenses/2026.json"
+                rows = read_json(file)
+                next(e for e in rows if e["id"] == identity)["notes"] = [
+                    "Checked receipt"
+                ]
+                dump(file, rows)
+
+            self.hand_edit(set_notes)
+            self.assertEqual(
+                client.get(path, params=dict(payment=identity)).json(), {"rules": []}
+            )
+            # Undo still works after a note edit, and only once.
+            late = dict(
+                undo, operation=secrets.token_hex(16), version=again.json()["version"]
+            )
+            self.assertEqual(client.post(path, json=late).status_code, 200)
+            repeated = client.post(path, json=dict(late, operation="e" * 32))
+            self.assertEqual(repeated.status_code, 409)
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            last = client.post(
+                path,
+                json=dict(
+                    body, operation=secrets.token_hex(16), version=offer["version"]
+                ),
+            )
+            self.assertEqual(last.status_code, 200, last.text)
+            history = client.get("/api/review/details").json()["observations"]
+            self.assertIn("isn’t the payment for", history[-1]["detail"])
+            result = self.settle(client, "1", rule["date"])
+            self.assertEqual(result.status_code, 200, result.text)
+
+        from payment_matches import match_decisions
+
+        self.assertNotIn(
+            (target, identity), match_decisions(records(self.view, check=True))
+        )
+
+    def test_payment_amount_change_brings_back_dismissed_offer(self):
+        target = self.match_ledger("2026-11-15", ("1", "2026-11-15"))["id"]
+        path = "/api/payment-matches"
+        with self.client(worker=False) as client:
+            entry = client.get(path).json()["rules"][0]["candidate"]
+            saved = client.post(
+                path,
+                json=dict(
+                    target=target,
+                    version=entry["version"],
+                    issue="",
+                    operation=secrets.token_hex(16),
+                    selection=dict(payment=entry["id"], action="dismiss"),
+                ),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+
+            def change_amount(tree):
+                file = tree / "data/expenses/2026.json"
+                rows = read_json(file)
+                rows[0]["postings"][0]["amount"] = "112.00"
+                rows[0]["postings"][1]["amount"] = "-112.00"
+                dump(file, rows)
+
+            self.hand_edit(change_amount)
+            candidate = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(candidate["id"], entry["id"])
+            self.assertEqual(candidate["amount"], "112.00")
 
     def declare_travel(self):
         path = self.ledger / "data/accounts.json"

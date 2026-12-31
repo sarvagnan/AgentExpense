@@ -105,6 +105,7 @@ export type DashboardData = {
     currentMonth: string;
     daysPassed: number;
     variableAfterDay: number;
+    variableSpent: number;
     start: string;
     end: string;
     firstFullMonth: string;

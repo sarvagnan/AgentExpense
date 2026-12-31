@@ -683,9 +683,12 @@
         "backfill",
         "bill-saved",
         "bill-removed",
-        "bill-paid"
+        "bill-paid",
+        "match-dismissed",
+        "match-undone"
       ]
     },
+    "payment_facts": {"$ref": "#/properties/request_hash"},
     "undoes": {
       "type": "string",
       "pattern": "^[0-9a-f]{32}$"
@@ -1520,6 +1523,13 @@
     },
     {
       "if": {
+        "required": ["rule_action"],
+        "properties": {"kind": {"const": "rule"}, "rule_action": {"enum": ["match-dismissed", "match-undone"]}}
+      },
+      "then": {"required": ["entry_id", "rule_id", "payment_facts", "actor", "note"]}
+    },
+    {
+      "if": {
         "properties": {
           "kind": {
             "const": "rule-review"
@@ -1703,6 +1713,7 @@
             "rule_changes",
             "rule_id",
             "rule_action",
+            "payment_facts",
             "undoes",
             "reversal_id",
             "rule_verdict",

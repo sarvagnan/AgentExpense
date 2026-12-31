@@ -13,6 +13,7 @@ import { runFirstRun } from "./first-run.mjs";
 import { runStatementPoll } from "./statement-poll.mjs";
 import { runViewTiming } from "./view-timing.mjs";
 import { runVarying } from "./varying.mjs";
+import { runPaymentMatches } from "./payment-matches.mjs";
 import { runAgentSignIn } from "./agent-sign-in.mjs";
 import { runUpdateNotice } from "./update-notice.mjs";
 import { runConfirmedBalances } from "./confirmed-balances.mjs";
@@ -87,6 +88,7 @@ const fullSuites = [
   profiled(runAccountGroups),
   (tools, timed) => ashaDesktop(tools) && profiled(runAccountTotals)(tools, timed),
   profiled(runVarying),
+  profiled(runPaymentMatches),
   profiled(runFirstRun),
 ];
 
@@ -121,6 +123,7 @@ export const focusedSuites = {
   "ledger-check": { runs: [profiled(runLedgerCheck)], recordErrors: true },
   "light-save": { runs: [runLightSave], saveCheckpoint: false },
   "owner-settings": { runs: [runOwnerSettings] },
+  "payment-matches": { runs: [runPaymentMatches], recordErrors: true },
   "post-add": {
     runs: [runCorrections, runConfirmedBalances, runLedgerCheck, ...afterLedgerCheck],
     trace: true,

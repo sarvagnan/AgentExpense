@@ -134,7 +134,13 @@ test("stale ledger keeps overdue commitments expected; today variable is consume
     "Overdue scheduled payment remains in the list",
   );
   assert.equal(forecast.variableAfterDay, 14);
-  const sample = first.transactions.find((row) => row.currency === "USD" && row.kind === "Expense");
+  assert.equal(forecast.variableSpent, 0);
+  const sample = first.transactions.find(
+    (row) =>
+      row.currency === "USD" &&
+      row.kind === "Expense" &&
+      !forecast.recurringAccounts.includes(row.ledgerAccount),
+  );
   const rows = JSON.parse(await readFile(f.file, "utf8"));
   addUsdPurchase(
     rows,
@@ -144,9 +150,31 @@ test("stale ledger keeps overdue commitments expected; today variable is consume
     "Fictional today purchase",
     "1.00",
   );
+  addUsdPurchase(rows, sample, "eeeeeeeeeeeeee10", "2026-11-15", "One-off expense", "4.00");
+  rows.at(-1)["excluded-from-estimate"] = { reason: "One-off expense" };
+  addUsdPurchase(
+    rows,
+    sample,
+    "eeeeeeeeeeeeee11",
+    "2026-11-15",
+    "Principal Amount Amortization - <2/6> Fictional workshop",
+    "8.00",
+  );
+  addUsdPurchase(
+    rows,
+    { ...sample, ledgerAccount: forecast.recurringAccounts[0] },
+    "eeeeeeeeeeeeee12",
+    "2026-11-15",
+    "Fictional commitment",
+    "16.00",
+  );
+  addUsdPurchase(rows, sample, "eeeeeeeeeeeeee13", "2026-11-16", "Future expense", "32.00");
   await writeFile(f.file, JSON.stringify(rows));
   const second = await f.build("2026-11-15");
-  assert.equal(second.forecasts.find((row) => row.currency === "USD").variableAfterDay, 15);
+  const updated = second.forecasts.find((row) => row.currency === "USD");
+  assert.equal(updated.variableAfterDay, 15);
+  assert.equal(updated.variableSpent, 1);
+  assert.deepEqual(updated.variable, forecast.variable);
   assert.equal(
     second.forecasts.find((row) => row.currency === "EUR").variableAfterDay,
     14,

@@ -62,12 +62,26 @@ the due date, planned amount and account with the actual charge. Choose
 **Link payment** only if this was a payment for that rule.
 
 An active rule without a saved bill can match a confirmed payment in the same
-currency that no other rule uses. A shared payee needs a matching
-destination, amount or exact day. Without a shared payee the destination and
-amount must match within three days of the nearest due date. Varying rules also
-need a shared payee and a simple payment. Unresolved duplicates are excluded.
-Forecast and Add suggest only payments nearest to the current due date and
-within 14 days of it.
+currency that no other rule uses. Forecast and Add suggest payments nearest to
+the current due date and within 14 days of it. They ignore words from the paying
+account when comparing payees. A shared payee needs a matching category or amount.
+Otherwise the categories and amount must match within three days of the due
+date. A lone word found in several other payees ranks below more distinctive
+evidence. Varying rules also need a shared payee and a simple payment.
+Unresolved duplicates are excluded. The full dialog can list broader matches
+and ranks stronger evidence first.
+
+Choose **Not this payment** to dismiss a suggestion for that rule across all
+due dates. Forecast shows the next match when there is one. **Undo** restores
+the suggestion. A change to the payment’s payee, amount or category lets it be
+suggested again. Editing notes keeps the dismissal. Dismissed payments remain
+at the end of **Match saved payment**. Linking one clears the dismissal.
+
+The payment-match summary includes the suggested `candidate` and its version.
+Send that version and `selection: {payment, action: "dismiss"}` to
+`POST /api/payment-matches` with the rule as `target`, an empty `issue` and
+a new operation ID. Undo uses `action: "undo"` and the version returned by the
+dismissal, which stays valid until that dismissal is undone, cleared or replaced.
 
 ### Choose which due date a payment covered
 

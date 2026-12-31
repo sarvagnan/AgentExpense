@@ -91,6 +91,18 @@
   justify-content: space-between;
   overflow-wrap: anywhere;
 }
+.forecast-matches small {
+  display: block;
+  color: var(--text-secondary);
+}
+.forecast > .metrics + .live-hint {
+  margin-block: 12px 16px;
+}
+.forecast-match-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 @media (max-width: 540px), (max-height: 530px) {
   .payment-match > header,
   .payment-match > footer,

@@ -1,5 +1,6 @@
 """Owner-selected links between saved entries. No agent-supplied posting edits."""
 
+from collections import Counter
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
@@ -11,6 +12,8 @@ from confirmed_balances import enforce_locks, raise_failure
 from format3_server import after_commit
 from ledger_writer import LedgerWriter
 from recurring import (
+    GENERIC,
+    KIND_WORDS,
     active,
     advance,
     main_postings,
@@ -23,6 +26,7 @@ from recurring import (
     same_payment,
     simple_payment,
     step_months,
+    words,
 )
 from rules_service import (
     chosen_links,
@@ -39,6 +43,9 @@ from review_checks import automatic_matches, checks_for, possible_duplicates, se
 from store import entries
 
 STALE = "The payment or its matches changed. Reopen the match and check the details."
+CHANGED = "This payment or rule has changed. Check the list and try again."
+# How a payment was made never identifies who was paid.
+METHOD_WORDS = {"upi", "debit", "transfer", "autopay"}
 
 
 def repayment(entry, accounts):
@@ -98,7 +105,27 @@ def purchases(receipt, person, actual, accounts):
                 )
 
 
-def plausible(rule, e, accounts, due):
+def payee_words(item, accounts):
+    """Who was paid, without the words that only name the paying account."""
+    payer = paying(item, accounts)
+    path = payer["account"] if payer else ""
+    meta = accounts.get(path, {})
+    account_words = words(
+        " ".join([path, meta.get("label") or "", *(meta.get("aliases") or [])])
+    )
+    return (
+        words(item["description"]) - account_words - GENERIC - KIND_WORDS - METHOD_WORDS
+    )
+
+
+def common_words(items, accounts):
+    """Words such as "flat" that several different payees share."""
+    payees = {frozenset(payee_words(item, accounts)) for item in items}
+    counts = Counter(word for payee in payees for word in payee)
+    return {word for word, count in counts.items() if count >= 3}
+
+
+def plausible(rule, e, accounts, due, common, *, offered=False):
     """The payment's details when it could be this rule's payment for that due date."""
     if e["reimbursement"] or e["status"] != "confirmed":
         return None
@@ -108,19 +135,29 @@ def plausible(rule, e, accounts, due):
     gap = days_apart(e["date"], due)
     main = {p["account"] for p in main_postings(rule, accounts)}
     destinations = {p["account"] for p in main_postings(e, accounts)}
-    merchant = payee_match(e, rule)
+    shared = payee_words(e, accounts) & payee_words(rule, accounts)
     same_amount = Decimal(paid["amount"]) == Decimal(expected["amount"])
     overlap = bool(main & destinations)
-    # A shared generic word or category alone is far too broad.
-    if not destinations or not (
-        merchant
+    strict = bool(
+        shared
+        and (overlap or same_amount)
+        or main == destinations
+        and same_amount
+        and gap <= 3
+    )
+    broad_merchant = not offered and payee_match(e, rule)
+    broad = (
+        broad_merchant
         and (overlap or same_amount or gap == 0)
         or overlap
         and same_amount
         and gap <= 3
-    ):
+    )
+    if not destinations or not (strict or not offered and broad):
         return None
-    if rule["amount"] == "varies" and (not simple_payment(e, accounts) or not merchant):
+    if rule["amount"] == "varies" and (
+        not simple_payment(e, accounts) or not (shared or broad_merchant)
+    ):
         return None
     changes = []
     if not same_amount:
@@ -138,7 +175,7 @@ def plausible(rule, e, accounts, due):
         amount=str(-Decimal(paid["amount"])),
         account=paid["account"],
         changes=changes,
-        rank=(not merchant, not overlap, gap),
+        rank=(not strict, not (shared - common or len(shared) > 1), not overlap, gap),
     )
 
 
@@ -155,15 +192,17 @@ def matchable(rule, accounts):
     )
 
 
-def rule_candidates(rule, actual, accounts):
+def rule_candidates(rule, actual, accounts, *, common=None, offered=True):
     """Payments offered without asking: near the current due date. Never auto-link."""
     due = rule["date"]
     if not matchable(rule, accounts) or any(
         e["rule"] == dict(id=rule["id"], occurrence=due) for e in actual
     ):
         return []
+    if common is None:
+        common = common_words([rule, *actual], accounts)
     found = [
-        plausible(rule, e, accounts, due)
+        plausible(rule, e, accounts, due, common, offered=offered)
         for e in actual
         if not e["rule"]
         and days_apart(e["date"], due) <= 14
@@ -176,7 +215,56 @@ def rule_candidates(rule, actual, accounts):
 PAYMENT_DAYS, RULE_DAYS = 62, 366
 
 
-def due_choices(rule, actual, accounts, lines):
+def payment_facts(entry, accounts):
+    """What a dismissal was about. A change to any of these offers the payment again."""
+    payer = paying(entry, accounts)
+    return digest(
+        [
+            entry["description"],
+            (str(Decimal(payer["amount"]).normalize()), payer["commodity"])
+            if payer
+            else None,
+            sorted({p["account"] for p in main_postings(entry, accounts)}),
+        ]
+    )
+
+
+def match_decisions(lines):
+    """Keep the latest decision for each pair until a save links that payment."""
+    decisions = {}
+    for line in lines:
+        if line["kind"] == "rule" and line["rule_action"] in (
+            "match-dismissed",
+            "match-undone",
+        ):
+            decisions[line["rule_id"], line["entry_id"]] = line
+        elif line["kind"] == "change" and decisions:
+            for edit in line.get("entries", []):
+                link = edit.get("changed_fields", {}).get("rule", {}).get("after")
+                if link:
+                    decisions.pop((link["id"], edit["id"]), None)
+            if line.get("note") == "Combined recurring payment":
+                for identity, (_, link) in combined_payments([line]).items():
+                    decisions.pop((link["id"], identity), None)
+        elif line["kind"] == "correction" and (link := line["after"].get("rule")):
+            decisions.pop((link["id"], line["entry_id"]), None)
+    return decisions
+
+
+def dismissed(decision, facts):
+    return (
+        decision.get("rule_action") == "match-dismissed"
+        and decision["payment_facts"] == facts
+    )
+
+
+def decision_version(rule, entry, decision):
+    """Binds a dismissal to the offer shown. Undo needs only the dismissal's own id, so
+    a later due date or an edited note doesn't take Undo away."""
+    return digest([rule, entry, decision.get("id")])
+
+
+def due_choices(rule, actual, accounts, lines, decisions, common):
     """Every payment the owner can match, with the unpaid due dates each could cover."""
     if not matchable(rule, accounts):
         return []
@@ -194,14 +282,21 @@ def due_choices(rule, actual, accounts, lines):
         for r in lines
         if r["kind"] == "rule" and r["rule_action"] == "bill-paid"
     }
+    hidden = {
+        e["id"]
+        for e in actual
+        if (decision := decisions.get((rule["id"], e["id"])))
+        and dismissed(decision, payment_facts(e, accounts))
+    }
     # A matching payment without a link already counts for its nearest due date.
     unlinked = {
         e["id"]: period_for(rule, e["date"])
         for e in actual
         if not e["rule"]
+        and e["id"] not in hidden
         and e["status"] == "confirmed"
         and same_payment(e, rule, accounts)
-        and payee_match(e, rule)
+        and payee_words(e, accounts) & payee_words(rule, accounts)
     }
     anchor = rule["schedule"]["anchor-day"] or date.fromisoformat(current).day
     anchored = dict(rule, schedule=dict(rule["schedule"], **{"anchor-day": anchor}))
@@ -215,7 +310,7 @@ def due_choices(rule, actual, accounts, lines):
         ):
             continue
         usual = period_for(rule, day)
-        candidate = plausible(rule, e, accounts, usual)
+        candidate = plausible(rule, e, accounts, usual, common)
         if not candidate:
             continue
         taken = {day for i, day in paid.items() if i != e["id"]}
@@ -262,16 +357,20 @@ def due_choices(rule, actual, accounts, lines):
         if not due_dates:
             continue
         near = usual == current and days_apart(day, current) <= 14
+        is_hidden = e["id"] in hidden
         candidate.update(
+            dismissed=is_hidden,
             due_dates=due_dates,
             linked=previous,
             suggested=usual
             if not previous and any(d["date"] == usual for d in due_dates)
             else None,
             rank=(
+                is_hidden,
+                candidate["rank"][0],
                 bool(previous),
                 not near,
-                candidate["rank"] if near else (),
+                candidate["rank"] if near else candidate["rank"][:3],
                 -date.fromisoformat(day).toordinal(),
             ),
         )
@@ -299,7 +398,7 @@ def rule_option(rule, candidates, accounts):
     )
 
 
-def combined_options(choice, rule, rules, actual, accounts):
+def combined_options(choice, rule, rules, actual, accounts, common):
     """An exact sum can explain a combined debit. The owner still chooses both."""
     if rule["amount"] == "varies":
         return
@@ -323,7 +422,9 @@ def combined_options(choice, rule, rules, actual, accounts):
                 continue
             if any(
                 c["id"] == candidate["id"]
-                for c in rule_candidates(other, actual, accounts)
+                for c in rule_candidates(
+                    other, actual, accounts, common=common, offered=False
+                )
             ):
                 candidate.setdefault("also", []).append(
                     dict(
@@ -336,32 +437,57 @@ def combined_options(choice, rule, rules, actual, accounts):
                 )
 
 
-def options(root, docs, lines, target="", issue="", payment=""):
-    accounts = docs[root / "data/accounts.json"]["accounts"]
+def matching_entries(root, docs, lines):
     ignored = ignored_entries(lines)
     actual = [e for e in entries(docs) if e["id"] not in ignored]
-    rules = docs[root / "data/forecast.json"]
     blocked = possible_duplicates(actual, docs[root / "data/card-statements.json"])
     actual = [e for e in actual if e["id"] not in blocked or e["rule"]]
+    return actual, blocked
+
+
+def options(root, docs, lines, target="", issue="", payment=""):
+    accounts = docs[root / "data/accounts.json"]["accounts"]
+    rules = docs[root / "data/forecast.json"]
+    actual, blocked = matching_entries(root, docs, lines)
     if not target:
         if issue:
             raise ValueError(STALE)
+        decisions = match_decisions(lines)
+        common = common_words([*rules, *actual], accounts)
         results = []
         if payment:
             actual = [e for e in actual if e["rule"] or e["id"] == payment]
+        by_id = {e["id"]: e for e in actual}
         for rule in rules:
-            choice = rule_option(
-                rule, rule_candidates(rule, actual, accounts), accounts
-            )
-            if choice and (
-                not payment or any(c["id"] == payment for c in choice["candidates"])
-            ):
+            for candidate in rule_candidates(rule, actual, accounts, common=common):
+                entry = by_id[candidate["id"]]
+                decision = decisions.get((rule["id"], entry["id"]), {})
+                if decision and dismissed(decision, payment_facts(entry, accounts)):
+                    continue
+                choice = rule_option(rule, [candidate], accounts)
+                assert choice is not None
                 results.append(
-                    {
-                        k: choice[k]
-                        for k in ("target", "date", "description", "currency", "amount")
-                    }
+                    dict(
+                        **{
+                            k: choice[k]
+                            for k in (
+                                "target",
+                                "date",
+                                "description",
+                                "currency",
+                                "amount",
+                            )
+                        },
+                        candidate={
+                            **{
+                                k: candidate[k]
+                                for k in ("id", "description", "date", "amount")
+                            },
+                            "version": decision_version(rule, entry, decision),
+                        },
+                    )
                 )
+                break
         return dict(rules=results)
     rule = next((r for r in rules if r["id"] == target), None)
     entry = next((e for e in actual if e["id"] == target), None)
@@ -399,9 +525,15 @@ def options(root, docs, lines, target="", issue="", payment=""):
             candidates=list(purchases(entry, person, actual, accounts)),
         )
     elif rule and not issue:
-        result = rule_option(rule, due_choices(rule, actual, accounts, lines), accounts)
+        decisions = match_decisions(lines)
+        common = common_words([*rules, *actual], accounts)
+        result = rule_option(
+            rule,
+            due_choices(rule, actual, accounts, lines, decisions, common),
+            accounts,
+        )
         if result:
-            combined_options(result, rule, rules, actual, accounts)
+            combined_options(result, rule, rules, actual, accounts, common)
     else:
         result = None
     if not result:
@@ -546,6 +678,79 @@ def prepare(root, docs, lines, body):
     return "Link saved payment to one forecast occurrence"
 
 
+def save_decision(session, root, docs, lines, body, key):
+    selection = body["selection"]
+    if body["issue"] or set(selection) != {"payment", "action"}:
+        raise ValueError(CHANGED)
+    target, identity = body["target"], selection["payment"]
+    undo = selection["action"] == "undo"
+    accounts = docs[root / "data/accounts.json"]["accounts"]
+    rules = docs[root / "data/forecast.json"]
+    actual, _ = matching_entries(root, docs, lines)
+    rule = next((r for r in rules if r["id"] == target), None)
+    entry = next((e for e in actual if e["id"] == identity), None)
+    decision = match_decisions(lines).get((target, identity), {})
+    if not rule or not entry or entry["rule"]:
+        raise ValueError(CHANGED)
+    if body["version"] != (
+        decision.get("id") if undo else decision_version(rule, entry, decision)
+    ):
+        raise ValueError(CHANGED)
+    facts = payment_facts(entry, accounts)
+    if (
+        undo != dismissed(decision, facts)
+        or not undo
+        and not any(
+            candidate["id"] == identity
+            for candidate in rule_candidates(rule, actual, accounts, common=set())
+        )
+    ):
+        raise ValueError(CHANGED)
+    operation = body["operation"]
+    action = "match-undone" if undo else "match-dismissed"
+    message = (
+        f"“{entry['description']}” can be suggested for “{rule['description']}” again."
+        if undo
+        else f"You said “{entry['description']}” isn’t the payment for “{rule['description']}”."
+    )
+    row = audit.event(
+        "rule",
+        rule_action=action,
+        rule_id=target,
+        entry_id=identity,
+        payment_facts=facts,
+        request_id=operation,
+        request_hash=key,
+        rule_changes=[],
+        actor="user",
+        note=message,
+    )
+    return session.plan(
+        "setup",
+        dict(
+            action="payment_match_decision",
+            undo=undo,
+            rule_id=target,
+            entry_id=identity,
+            payment_facts=facts,
+            request_hash=key,
+            note=message,
+            version=decision_version(rule, entry, row) if undo else row["id"],
+        ),
+        lambda: dict(versions=session.versions("ledger"), documents={}),
+        lambda: dict(
+            actor="user", operation_id=operation, audit_id=row["id"], time=row["time"]
+        ),
+        key=key,
+        checks=(lambda plan: check_decision_plan(plan, row),),
+    )()
+
+
+def check_decision_plan(plan, row):
+    if plan["audit"] != [row] or plan["documents"]:
+        raise ValueError(STALE)
+
+
 def apply(settings, body):
     from check_store import check_card_statements
 
@@ -571,6 +776,13 @@ def apply(settings, body):
         docs = session.absolute_documents()
         lines = session.audit_lines()
         policy(settings)
+        selection = body["selection"]
+        if isinstance(selection, dict) and selection.get("action") in (
+            "dismiss",
+            "undo",
+        ):
+            with read_only_pass():
+                return save_decision(session, root, docs, lines, body, key)
         # Keep the writer’s pinned snapshot intact for the native before/after check.
         before, docs = docs, deepcopy(docs)
         message = prepare(root, docs, lines, body)

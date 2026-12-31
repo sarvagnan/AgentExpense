@@ -67,6 +67,15 @@ pub enum Command {
         description: String,
         resolution: Option<MatchResolution>,
     },
+    PaymentMatchDecision {
+        undo: bool,
+        rule_id: String,
+        entry_id: String,
+        payment_facts: String,
+        request_hash: String,
+        note: String,
+        version: String,
+    },
     CommitSettings {
         description: String,
         documents: Map<String, Value>,
@@ -276,6 +285,38 @@ pub(super) fn plan(
             plan.audit.extend(close);
             plan.documents = documents;
             plan.receipt.result = result;
+            return Ok(plan);
+        }
+        Command::PaymentMatchDecision {
+            undo,
+            rule_id,
+            entry_id,
+            payment_facts,
+            request_hash,
+            note,
+            version,
+        } => {
+            let action = if undo {
+                "match-undone"
+            } else {
+                "match-dismissed"
+            };
+            let mut audit = context.audit_row("rule");
+            audit.extend([
+                ("actor".into(), json!(context.actor)),
+                ("rule_action".into(), json!(action)),
+                ("rule_id".into(), json!(rule_id)),
+                ("entry_id".into(), json!(entry_id)),
+                ("payment_facts".into(), json!(payment_facts)),
+                ("request_id".into(), json!(context.operation_id)),
+                ("request_hash".into(), json!(request_hash)),
+                ("rule_changes".into(), json!([])),
+                ("note".into(), json!(note)),
+            ]);
+            let result = json!({"audit_id": context.audit_id, "version": version});
+            let mut plan = output(snapshot, context, Map::new(), result);
+            plan.message = Some(note);
+            plan.audit.push(Value::Object(audit));
             return Ok(plan);
         }
         Command::CommitSettings {

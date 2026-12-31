@@ -158,6 +158,14 @@ created entries to rules and never creates rules; saved bills use their explicit
 occurrence, exact amount, currency and payee, and an ambiguous payment leaves the rule
 alone without failing Apply. Bill-paid events retain the statement file and doubts.
 
+**Not this payment** and **Undo** use the payment-match FIFO and the existing
+payment-match endpoint. The request identifies the rule and payment and supplies
+the version shown with the offer or returned by the dismissal. The writer
+checks the current pair and latest decision under the ledger lock. The audit
+event and receipt commit together without changing a payment or rule document.
+Identical retries replay the receipt. Linking the payment clears the dismissal
+in the same save.
+
 ## Dashboard publication
 
 After a commit `review-dashboard/server/data_refresh.py` marks the views stale in

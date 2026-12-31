@@ -544,6 +544,12 @@ def snapshot(
     automatic = observations(
         items, actual, accounts, paired, lines, at, pending=waiting_purchase
     )
+    automatic.extend(
+        dict(time=row["time"], entry="Possible payment", detail=row["note"])
+        for row in lines
+        if row["kind"] == "rule"
+        and row["rule_action"] in ("match-dismissed", "match-undone")
+    )
     show_person_offsets(items, actual, accounts, paired)
     items.sort(key=lambda item: not item["important"])
     history = [
