@@ -13,13 +13,12 @@ from format3_server import after_commit
 from ledger_writer import LedgerWriter
 from recurring import (
     GENERIC,
-    KIND_WORDS,
     active,
     advance,
     main_postings,
     occurrence,
     paying,
-    payee_match,
+    payee_words,
     period_for,
     recompute_estimate,
     read_only_pass,
@@ -44,8 +43,6 @@ from store import entries
 
 STALE = "The payment or its matches changed. Reopen the match and check the details."
 CHANGED = "This payment or rule has changed. Check the list and try again."
-# How a payment was made never identifies who was paid.
-METHOD_WORDS = {"upi", "debit", "transfer", "autopay"}
 
 
 def repayment(entry, accounts):
@@ -105,19 +102,6 @@ def purchases(receipt, person, actual, accounts):
                 )
 
 
-def payee_words(item, accounts):
-    """Who was paid, without the words that only name the paying account."""
-    payer = paying(item, accounts)
-    path = payer["account"] if payer else ""
-    meta = accounts.get(path, {})
-    account_words = words(
-        " ".join([path, meta.get("label") or "", *(meta.get("aliases") or [])])
-    )
-    return (
-        words(item["description"]) - account_words - GENERIC - KIND_WORDS - METHOD_WORDS
-    )
-
-
 def common_words(items, accounts):
     """Words such as "flat" that several different payees share."""
     payees = {frozenset(payee_words(item, accounts)) for item in items}
@@ -145,7 +129,10 @@ def plausible(rule, e, accounts, due, common, *, offered=False):
         and same_amount
         and gap <= 3
     )
-    broad_merchant = not offered and payee_match(e, rule)
+    # The dialog also lists payments that share only the account's name.
+    broad_merchant = not offered and bool(
+        words(e["description"]) & words(rule["description"]) - GENERIC
+    )
     broad = (
         broad_merchant
         and (overlap or same_amount or gap == 0)

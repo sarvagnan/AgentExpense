@@ -10,11 +10,17 @@ from write_plan import NativePlanningError, WriteRefusal, log
 def ledger_facts(root, documents, actual, *forms):
     # Python supplies lexical facts with exactly its Unicode case folding and
     # word boundaries. Rust determines matches, dates, and financial changes.
-    from recurring import words
+    from recurring import PAYING_KINDS, words
 
     accounts = documents[root / "data/accounts.json"]["accounts"]
     rules = documents[root / "data/forecast.json"]
     vocabulary = {}
+    # A paying account's own name in a description does not say who was paid.
+    for name, meta in accounts.items():
+        if meta.get("kind") in PAYING_KINDS:
+            for text in (name, meta.get("label"), *(meta.get("aliases") or ())):
+                if text:
+                    vocabulary[text] = sorted(words(text))
     for item in (*actual, *rules, *forms):
         if not isinstance(item, dict):
             continue

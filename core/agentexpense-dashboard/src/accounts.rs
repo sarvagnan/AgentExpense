@@ -64,6 +64,15 @@ impl<'a> Book<'a> {
         self.get(account)?.document["kind"].as_str()
     }
 
+    /// Everything an account is called: its name, label and aliases.
+    pub fn names<'b>(&'b self, account: &'b str) -> impl Iterator<Item = &'b str> {
+        let document = self.get(account).map(|meta| &meta.document);
+        let aliases = document.and_then(|document| document["aliases"].as_array());
+        std::iter::once(account)
+            .chain(document.and_then(|document| document["label"].as_str()))
+            .chain(aliases.into_iter().flatten().filter_map(Value::as_str))
+    }
+
     pub fn currency(&self, account: &str) -> Option<&'a str> {
         self.get(account)?.currency
     }

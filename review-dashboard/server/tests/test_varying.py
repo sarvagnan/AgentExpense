@@ -547,6 +547,29 @@ class VaryingTests(Fixture):
         self.assertEqual(result["rule"]["id"], r["id"])
         self.assertEqual(self.rule()["postings"][0]["amount"], "120.00")
 
+    def test_a_payment_sharing_only_the_accounts_name_is_not_linked(self):
+        r = self.seed()
+        r["description"] = "Willow Energy — Cash"
+        dump(self.ledger / "data/forecast.json", [r])
+        self.checkpoint("The rule names the account that pays it")
+        from rules_service import wire_proposal
+
+        drafts = Drafts(self.ledger)
+        draft = drafts.create("Paid Corner shop 120")
+        drafts.save_time(draft)
+        answer, _ = wire_proposal(
+            dict(r, description="Corner shop — Cash"),
+            "2026-11-15",
+            [],
+            self.ledger,
+            {"amount": "120.00"},
+            accounts=self.load()[self.ledger / "data/accounts.json"]["accounts"],
+        )
+        draft["proposal"] = answer
+        result = self.save_add(drafts, draft, answer)
+        self.assertIsNone(result.get("rule"))
+        self.assertEqual(self.rule(), r)
+
     def test_bill_payment_consumes_only_its_occurrence_when_early_or_late(self):
         for day in ("2026-10-10", "2026-12-20"):
             with self.subTest(payment_date=day):

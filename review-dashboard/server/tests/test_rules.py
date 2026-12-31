@@ -10,7 +10,6 @@ import secrets
 import shutil
 import subprocess
 import threading
-from unittest import expectedFailure
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -191,8 +190,7 @@ class RuleTests(Fixture):
         self.assertEqual(listed[:2], ["4" * 16, "5" * 16])
         self.assertIn("1" * 16, listed[2:])
 
-    @expectedFailure
-    def test_automatic_varying_link_uses_paying_account_as_payee(self):
+    def test_automatic_varying_link_ignores_the_paying_accounts_name(self):
         rule = dict(payment_rule(), amount="varies", description="Willow club — Cash")
         paid = as_entry(dict(rule, description="Corner shop — Cash"), id="d" * 16)
         accounts = {"Assets:Cash": metadata("Assets:Cash", kind="cash", currency="INR")}
@@ -852,7 +850,7 @@ class RuleTests(Fixture):
         from rules_service import ignored_entries
 
         # A payee whose case folds to more letters, paid to the bare Expenses account.
-        rule = {**payment_rule(), "amount": "varies", "description": "Straße"}
+        rule = {**payment_rule(), "amount": "varies", "description": "Straße — Cash"}
         rule["postings"] = [
             posting("Expenses", "50.00"),
             posting("Assets:Cash", "-50.00"),
@@ -862,8 +860,10 @@ class RuleTests(Fixture):
         accounts["accounts"]["Expenses"] = {"category": None}
         dump(declarations, accounts)
         rows = [
-            as_entry(rule, id=str(i) * 16, date=f"2026-09-0{i}") for i in range(1, 4)
+            as_entry(rule, id=str(i) * 16, date=f"2026-09-0{i}") for i in range(1, 5)
         ]
+        # Another payee from the same account shares only the account's name.
+        rows[3].update(description="Corner shop — Cash", rule=None)
         rows[1].update(description="STRASSE", rule=None)
         rows[1]["postings"] = [
             posting(

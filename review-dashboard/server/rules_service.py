@@ -145,7 +145,7 @@ def linked_rule(entry, rules, accounts, declined):
         and (
             r.get("amount") != "varies"
             or simple_payment(entry, accounts)
-            and payee_match(entry, r)
+            and payee_match(entry, r, accounts)
             and main_postings(entry, accounts)[0]["commodity"]
             == main_postings(r, accounts)[0]["commodity"]
         )

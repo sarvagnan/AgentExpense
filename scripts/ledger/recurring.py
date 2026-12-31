@@ -36,7 +36,6 @@ GENERIC = {
     "on",
     "for",
 }
-_GENERIC_FROZEN = frozenset(GENERIC)
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 _TENTH = Decimal(".1")
 # Words that name a kind of account (and its group) never identify one usual payment.
@@ -59,6 +58,9 @@ KIND_WORDS = {
     "account",
     "accounts",
 }
+# How a payment was made never identifies who was paid.
+METHOD_WORDS = {"upi", "debit", "transfer", "autopay"}
+_NOT_PAYEE = frozenset(GENERIC | KIND_WORDS | METHOD_WORDS)
 _PASS = ContextVar("recurring_pass", default=None)
 
 
@@ -126,11 +128,6 @@ def _words_frozen(text):
     return frozenset(_WORD_RE.findall(text.casefold()))
 
 
-@lru_cache(maxsize=8192)
-def _payee_words(text):
-    return _words_frozen(text) - _GENERIC_FROZEN
-
-
 def words(text):
     return set(_words_frozen(text))
 
@@ -163,6 +160,33 @@ def _account_sets(accounts):
         name for name, meta in accounts.items() if meta.get("kind") == "points"
     )
     return points, investments, payers, points_accts
+
+
+def _payer_words(accounts):
+    """For each paying account, the words that only name it."""
+    return {
+        name: _words_frozen(
+            " ".join([name, meta.get("label") or "", *(meta.get("aliases") or ())])
+        )
+        for name, meta in (accounts or {}).items()
+        if meta.get("kind") in PAYING_KINDS
+    }
+
+
+def payee_words(item, accounts):
+    """The words of a description that can say who was paid. The paying account's own
+    name often ends a description, so an unrelated payment from it would match."""
+    accounts = accounts or {}
+    return _reused("payee", item, accounts, partial(_payee_words, item, accounts))
+
+
+def _payee_words(item, accounts):
+    _, _, payers, points_accts = _acct_info(accounts)
+    payer = _paying_fast(item, payers, points_accts)
+    named = _reused(
+        "payer_words", accounts, accounts, partial(_payer_words, accounts)
+    ).get(payer["account"] if payer else None, frozenset())
+    return _words_frozen(item["description"]) - _NOT_PAYEE - named
 
 
 def _main_postings_fast(entry, points, investments):
@@ -345,8 +369,8 @@ def _within_ten_amounts(a, b):
     )
 
 
-def payee_match(one, two):
-    return bool(_payee_words(one["description"]) & _payee_words(two["description"]))
+def payee_match(one, two, accounts):
+    return bool(payee_words(one, accounts) & payee_words(two, accounts))
 
 
 def simple_payment(rule, accounts):
@@ -397,7 +421,7 @@ def payment_history(rule, actual, accounts):
     rule_main_postings = _main_postings_fast(rule, points, investments)
     currency = rule_main_postings[0]["commodity"]
     rule_id = rule["id"]
-    rule_words = _payee_words(rule["description"])
+    rule_words = payee_words(rule, accounts)
     rule_ident = _identity_fast(rule, points, investments, payers, points_accts)
     rule_main_tuple = (
         tuple(sorted({p["account"] for p in rule_main_postings}))
@@ -418,7 +442,7 @@ def payment_history(rule, actual, accounts):
     )
     if rule_words:
         for i, e, c in pool:
-            if c == currency and (_payee_words(e["description"]) & rule_words):
+            if c == currency and (payee_words(e, accounts) & rule_words):
                 matched.append((i, e))
 
     # Stable reverse order also respects ledger ordering for same-day payments.
@@ -904,7 +928,7 @@ def detect(actual, rules, accounts, settings, today):
         life = r["lifecycle"]
         if life not in ("paused", "ended", "removed"):
             continue
-        r_words = _payee_words(r["description"])
+        r_words = payee_words(r, accounts)
         if not r_words:
             continue
         r_ident = _identity_fast(r, points, investments, payers, points_accts)
@@ -965,7 +989,7 @@ def detect(actual, rules, accounts, settings, today):
         bucket = confirmed_by_ident.get(ident)
         if not bucket or len(bucket) < 2:
             continue
-        e_words = _payee_words(entry["description"])
+        e_words = payee_words(entry, accounts)
         if not e_words:
             continue
         if any(e_words & rw for rw in paused_by_ident.get(ident, ())) or any(
@@ -1001,7 +1025,7 @@ def detect(actual, rules, accounts, settings, today):
                 other["date"] <= removal_date or other["id"] in removal_ids
             ):
                 continue
-            if not (e_words & _payee_words(other["description"])):
+            if not (e_words & payee_words(other, accounts)):
                 continue
             oid = id(other)
             o_amt = amounts_cache.get(oid)

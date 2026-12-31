@@ -87,6 +87,32 @@ pub const GENERIC: &[&str] = &[
     "for",
 ];
 
+/// Words for a kind of account, or for how a payment was made. Like `GENERIC`, and like the
+/// paying account's own name, they never say who was paid.
+pub const PAYMENT_WORDS: &[&str] = &[
+    "bank",
+    "banks",
+    "card",
+    "cards",
+    "credit",
+    "cash",
+    "wallet",
+    "wallets",
+    "prepaid",
+    "loan",
+    "loans",
+    "investment",
+    "investments",
+    "person",
+    "people",
+    "account",
+    "accounts",
+    "upi",
+    "debit",
+    "transfer",
+    "autopay",
+];
+
 pub(in crate::commands) fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
@@ -190,11 +216,34 @@ impl Ledger {
             })
     }
 
-    fn payee(&self, one: &Value, two: &Value) -> bool {
-        let right = self.words(string(&two["description"]));
-        self.words(string(&one["description"]))
+    /// The words of a description that can say who was paid. The paying account's own name
+    /// often ends a description, so an unrelated payment from it would match.
+    fn payee_words<'a>(&'a self, item: &'a Value) -> impl Iterator<Item = &'a str> {
+        let payer = self
+            .payer(item)
+            .map(|index| string(&item["postings"][index]["account"]));
+        let named: BTreeSet<&str> = payer
+            .into_iter()
+            .flat_map(|name| {
+                let meta = &self.accounts[name];
+                [name, string(&meta["label"])]
+                    .into_iter()
+                    .chain(rows(&meta["aliases"]).iter().map(string))
+            })
+            .flat_map(|text| self.words(text))
+            .map(String::as_str)
+            .collect();
+        self.words(string(&item["description"]))
             .iter()
-            .any(|word| !GENERIC.contains(&word.as_str()) && right.contains(word))
+            .map(String::as_str)
+            .filter(move |word| {
+                !GENERIC.contains(word) && !PAYMENT_WORDS.contains(word) && !named.contains(word)
+            })
+    }
+
+    fn payee(&self, one: &Value, two: &Value) -> bool {
+        let right: BTreeSet<_> = self.payee_words(two).collect();
+        self.payee_words(one).any(|word| right.contains(word))
     }
 
     fn simple(&self, rule: &Value) -> Option<(usize, usize)> {
@@ -1103,6 +1152,43 @@ mod tests {
             ),
             "11172839450617283945061728.00"
         );
+    }
+
+    #[test]
+    fn the_paying_accounts_name_does_not_say_who_was_paid() {
+        let texts = [
+            "Willow power — Harbour credit card",
+            "Corner shop — Harbour card",
+            "Willow — Blue Pass",
+            "Pine — Blue Pass",
+            "Assets:Harbour",
+            "Harbour",
+            "Blue Pass",
+        ];
+        let words = texts.map(|text| {
+            let words = text.to_lowercase();
+            let words = words.split(|c: char| !c.is_alphabetic());
+            (
+                text.to_owned(),
+                words.filter(|w| !w.is_empty()).map(str::to_owned).collect(),
+            )
+        });
+        let ledger = Ledger {
+            accounts: serde_json::from_value(json!({
+                "Assets:Harbour": {"kind": "card", "label": "Harbour", "aliases": ["Blue Pass"]},
+            }))
+            .unwrap(),
+            words: HashMap::from(words),
+            ..Ledger::default()
+        };
+        let paid = |index: usize| {
+            json!({"description": texts[index],
+                   "postings": [{"account": "Assets:Harbour", "amount": "-10.00", "cost": null}]})
+        };
+        let rule = paid(0);
+        assert!(!ledger.payee(&paid(1), &rule));
+        assert!(ledger.payee(&paid(2), &rule));
+        assert!(!ledger.payee(&paid(3), &paid(2)));
     }
 
     #[test]

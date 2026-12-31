@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use agentexpense_core::commands::rules::payments::{GENERIC, PAYING_KINDS};
+use agentexpense_core::commands::rules::payments::{GENERIC, PAYING_KINDS, PAYMENT_WORDS};
 use agentexpense_core::documents::{
     Bill, Frequency, Lifecycle, Line, Rule, RuleAmount, Schedule, Status, ancillary, fold_case,
 };
@@ -400,8 +400,14 @@ impl<'t> History<'t> {
                 self.unlinked
                     .get(&[&*main.account, &*payer.account, main.currency])
         {
+            // The pool shares this payer, whose own name does not say who was paid.
+            let named: HashSet<_> = book.names(&payer.account).flat_map(tokens).collect();
             let mut words = tokens(&recurring.rule.description);
-            words.retain(|word| !GENERIC.contains(&word.as_str()));
+            words.retain(|word| {
+                !GENERIC.contains(&word.as_str())
+                    && !PAYMENT_WORDS.contains(&word.as_str())
+                    && !named.contains(word)
+            });
             result.extend(unlinked.iter().filter(|payment| {
                 !words.is_empty() && !tokens(&payment.transaction.description).is_disjoint(&words)
             }));
