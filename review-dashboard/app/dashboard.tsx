@@ -34,6 +34,7 @@ import { LedgerCheckBanner } from "./live/ledger-check-banner";
 import { RetentionNotice } from "./live/retention-notice";
 setPageNotice(RetentionNotice);
 import { useDrafts } from "./live/use-drafts";
+import { ruleQuestionText } from "./live/plain-text";
 import { LiveDraftsContext } from "./live/context";
 import {
   subscribeData,
@@ -1078,7 +1079,7 @@ function EntryDetails({
               </p>
               {transaction.provenance.questions.map((q, i) => (
                 <div className="earlier-answer" key={i}>
-                  <p>{q.question}</p>
+                  <p>{ruleQuestionText(q.question)}</p>
                   <p>
                     <strong>You:</strong> {q.answer || "Unanswered"}
                   </p>

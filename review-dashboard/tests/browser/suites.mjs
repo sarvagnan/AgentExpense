@@ -1269,12 +1269,14 @@ export async function runSuite({
           await expect(guess.getByRole("heading", { name: weak[1], exact: true })).toBeVisible();
           await guess.getByRole("radio", { name: "This payment only", exact: true }).check();
           await expect(
-            guess.getByRole("button", { name: "Add as usual", exact: true }),
+            page.getByRole("button", { name: "Add as usual", exact: true }),
           ).toBeEnabled();
           await expect(save).toBeEnabled();
-          await expect(save).toHaveText("Send to the agent instead");
-          await expect(save).not.toHaveClass(/\bprimary\b/);
-          await expect(barTitle).toHaveText("Add as usual above, or send it to the agent");
+          await expect(save).toHaveText("Add as usual");
+          await expect(barTitle).toHaveText(weak[1]);
+          await expect(
+            guess.getByRole("button", { name: "Send to the agent instead", exact: true }),
+          ).not.toHaveClass(/\bprimary\b/);
           assert.deepEqual(
             await page
               .locator(".add-page .button.primary")

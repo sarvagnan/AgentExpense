@@ -671,8 +671,7 @@ export function useComposer(active: boolean) {
   // The usual-payment card on show: a fixed card offers Add as usual first; a varying card needs a choice before anything is sent.
   const [directPath, setDirectPath] = useState<string | null>(null);
   const [ruleSaveRefusals, setRuleSaveRefusals] = useState(0);
-  const [usualCard, setUsualCard] = useState<"" | "fixed" | "varies">(""),
-    ruleDecisionNeeded = usualCard === "varies";
+  const [usualCard, setUsualCard] = useState<"" | "fixed" | "varies">("");
   const usualRetry = useRef<{
     id: string;
     signature: string;
@@ -898,7 +897,6 @@ export function useComposer(active: boolean) {
     ruleSaveRefusals,
     usualCard,
     setUsualCard,
-    ruleDecisionNeeded,
     form,
     draft,
     interpretation,

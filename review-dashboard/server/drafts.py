@@ -271,16 +271,22 @@ class Drafts:
                 from outcomes import queue_outcome
 
                 queue_outcome(draft, "not_expense")
+            # The payment's own files are filed first; those of a bill it paid follow.
+            receipts = (result.get("sources") or [])[: len(draft["files"])]
             if (
                 draft.get("usual_payment")
                 and result.get("entry_id")
-                and result.get("sources")
+                and receipts
                 and not draft.get("receipt_reading")
             ):
+                from receipts import digest
+
+                filed = [self.root.parent / source for source in receipts]
                 draft["receipt_reading"] = dict(
                     state="queued",
                     queued_at=now(),
-                    sources=result["sources"],
+                    sources=receipts,
+                    digests=[digest(path) for path in filed if path.is_file()],
                     entry_id=result["entry_id"],
                 )
             self.put(draft)  # The worker's next purge removes uploads.

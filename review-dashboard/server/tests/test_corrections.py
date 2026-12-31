@@ -27,7 +27,7 @@ from transactions import Transaction, payment
 from rules_service import addition_effects, queue_usual, released_schedule
 from ledger_lock import ledger_lock
 from audit import records
-from receipts import read, choose, validate_reading
+from receipts import digest, read, choose, validate_reading
 import agent
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -1451,7 +1451,7 @@ class ReceiptTests(Fixture):
     body = CorrectionTests.body
     save = CorrectionTests.save
 
-    def receipt(self, e, **values):
+    def receipt(self, e, *, before_read=None, **values):
         answer = dict(
             read_ok=True,
             payment_references=["receipt-reference"],
@@ -1481,10 +1481,13 @@ class ReceiptTests(Fixture):
                 queued_at=agent.now(),
                 entry_id=e["id"],
                 sources=e["evidence"],
+                digests=[digest(self.ledger / source) for source in e["evidence"]],
             ),
         )
         drafts.put(draft)
         worker = self.app_worker(drafts)
+        if before_read:
+            before_read(drafts, draft)
         read(worker, draft)
         return drafts, drafts.get(draft["id"]), worker
 
@@ -1818,6 +1821,117 @@ class ReceiptTests(Fixture):
         self.assertIn("Printed receipt detail", receipt_edit["after"]["notes"])
         self.assertEqual(receipt_edit["after"]["evidence"], current["evidence"])
         self.assertTrue((self.ledger / current["evidence"][0]).is_file())
+
+    def test_a_queued_reading_follows_its_receipt_to_the_new_date(self):
+        entry = self.seed()
+        body = self.body(entry)
+        body["proposal"]["entry"]["date"] = "2026-10-28"
+        moved = "Bills/2026-10-28/Willow.png"
+
+        def move(drafts, draft):
+            self.save(entry, body)
+            self.assertFalse((self.ledger / entry["evidence"][0]).exists())
+
+        _, draft, _ = self.receipt(entry, before_read=move, date="2026-10-28")
+        self.assertEqual(draft["receipt_reading"]["state"], "done")
+        self.assertEqual(draft["receipt_reading"]["sources"], [moved])
+        after = entries(self.load())[0]
+        self.assertEqual(after["evidence"], [moved])
+        self.assertIn("Printed receipt detail", after["notes"])
+
+    def test_a_queued_reading_ends_when_its_receipt_was_removed(self):
+        entry = self.seed()
+
+        def remove(drafts, draft):
+            self.save(entry, dict(self.body(entry), sources=[]))
+
+        with patch("agent.run", side_effect=AssertionError("Nothing to read")):
+            _, draft, _ = self.receipt(entry, before_read=remove)
+        self.assertEqual(draft["receipt_reading"]["state"], "dismissed")
+        self.assertEqual(
+            draft["receipt_reading"]["message"],
+            "The receipt is no longer attached to this entry.",
+        )
+
+    def test_a_waiting_question_ends_when_an_edit_settles_it(self):
+        entry = self.seed()
+        self.activate_format3()
+        _, draft, _ = self.receipt(entry, amount="120.00")
+        self.assertEqual(draft["receipt_reading"]["state"], "question")
+        with (
+            patch("daily_refresh.DailyRefresh.tick"),
+            patch("agent.run", side_effect=AssertionError("Receipt was read twice")),
+            self.client() as client,
+        ):
+            drafts = client.app.state.drafts
+
+            def correct(entry, amount):
+                body = self.body(entry)
+                rows = body["proposal"]["entry"]["postings"]
+                rows[0]["amount"], rows[1]["amount"] = amount, "-" + amount
+                response = client.post(
+                    f"/api/entries/{entry['id']}/corrections/{secrets.token_hex(16)}",
+                    json=body,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                return entries(load(self.view))[0]
+
+            def settled(ready):
+                with drafts.changed:
+                    self.assertTrue(
+                        drafts.changed.wait_for(
+                            lambda: ready(drafts.get(draft["id"])["receipt_reading"]),
+                            timeout=30,
+                        )
+                    )
+                return drafts.get(draft["id"])["receipt_reading"]
+
+            current = correct(entry, "110.00")
+            reading = settled(lambda r: r["version"] == entry_hash(current))
+            self.assertEqual(reading["state"], "question")
+            self.assertEqual(reading["entry_totals"], {self.currency: "110.00"})
+            self.assertEqual(
+                reading["reask"], "The entry changed. Check the updated details."
+            )
+            correct(current, "120.00")
+            settled(lambda r: r["state"] == "done")
+        after = entries(load(self.view))[0]
+        self.assertEqual(after["postings"][0]["amount"], "120.00")
+        self.assertIn("Printed receipt detail", after["notes"])
+        self.assertEqual(records(self.view)[-1]["receipt"]["choice"], "agree")
+
+    def test_files_cannot_change_while_their_correction_is_saving(self):
+        entry = self.seed()
+        with self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+            identity = client.post(
+                "/api/entries/" + entry["id"] + "/correction-form"
+            ).json()["id"]
+            url = "/api/drafts/" + identity
+            token = client.post(url + "/claim", json={}).json()["claim_token"]
+
+            def upload():
+                return client.post(
+                    url + "/files",
+                    files={"files": ("Receipt.png", png(), "image/png")},
+                    data={"claim_token": token},
+                )
+
+            first = upload()
+            self.assertEqual(first.status_code, 201, first.text)
+            file = first.json()["files"][0]["id"]
+            draft = drafts.get(identity)
+            draft["correction_save"] = "e" * 32
+            drafts.put(draft)
+            remove = f"{url}/files/{file}?claim_token={token}"
+            for response in (upload(), client.delete(remove)):
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertIn("Save has started", response.json()["detail"])
+            self.assertEqual([f["id"] for f in drafts.get(identity)["files"]], [file])
+            draft = drafts.get(identity)
+            del draft["correction_save"]
+            drafts.put(draft)
+            self.assertEqual(client.delete(remove).status_code, 200)
 
     def test_unreadable_and_unsafe_evidence_change_nothing(self):
         e = self.seed()

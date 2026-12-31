@@ -48,6 +48,12 @@ So that `make update` restarts the service after an update, add to the applicati
 {"service": {"systemd": "expense-dashboard.service"}}
 ```
 
+`make service` installs and restarts the unit named there, so a second installation on the
+same computer needs its own name, such as `expenses-next.service`, and its own port and
+state folder in that unit's drop-in. Without a name, `make service` uses
+`expense-dashboard.service`; if that unit already runs from another folder, it stops and
+changes nothing.
+
 Run `make service` again after selecting another ledger. Never edit the tracked
 unit in the application: `make update` refuses to run when the application has
 local changes.

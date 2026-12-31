@@ -50,9 +50,20 @@ class VaryingTests(Fixture):
     def rule(self):
         return read_json(self.view / "data/forecast.json")[0]
 
-    def usual(self, **body):
+    def usual(self, *, receipt=None, **body):
         drafts = Drafts(self.ledger)
         d = drafts.create("Willow Energy payment")
+        if receipt:
+            (drafts.folder(d["id"]) / "files/receipt.txt").write_text(receipt)
+            d["files"] = [
+                dict(
+                    id="1" * 32,
+                    name="receipt.txt",
+                    original_name="receipt.txt",
+                    extension=".txt",
+                    content_type="text/plain",
+                )
+            ]
         day = body.pop("date", "2026-11-15")
         queue_usual(
             self.settings, drafts, d, dict(rule_id=self.rule()["id"], date=day, **body)
@@ -264,6 +275,44 @@ class VaryingTests(Fixture):
         self.assertEqual(line["text"], d["text"])
         self.assertEqual(line["bill"]["evidence"], [source])
         self.assertTrue(self.ledger_clean())
+
+    def pay_filed_bill(self, receipt=None):
+        r = self.seed(bill=True)
+        bill = "Bills/2026-11-15/Willow-bill.txt"
+        (self.ledger / bill).parent.mkdir(parents=True, exist_ok=True)
+        (self.ledger / bill).write_text("Fictional bill evidence.")
+        r["bill"]["evidence"] = [bill]
+        dump(self.ledger / "data/forecast.json", [r])
+        self.checkpoint("Fictional filed bill")
+        drafts, draft, result = self.usual(receipt=receipt)
+        self.assertIn(bill, result["sources"])
+        return drafts, draft, result
+
+    def test_a_paid_bill_is_never_read_as_its_receipt(self):
+        from receipts import filed_receipts
+
+        _, draft, result = self.pay_filed_bill("Fictional receipt.")
+        receipt, bill = result["sources"]
+        reading = draft["receipt_reading"]
+        self.assertEqual(reading["sources"], [receipt])
+        # After a date change both files have new names; later evidence is not this receipt.
+        paths = {}
+        for name, text in dict(
+            bill="Fictional bill evidence.",
+            receipt="Fictional receipt.",
+            statement="Fictional bank statement.",
+        ).items():
+            paths[name] = f"Bills/2026-11-16/{name}.txt"
+            (self.ledger / paths[name]).parent.mkdir(parents=True, exist_ok=True)
+            (self.ledger / paths[name]).write_text(text)
+        entry = dict(evidence=[*paths.values(), "Told by the owner"])
+        self.assertEqual(
+            filed_receipts(self.ledger, reading, entry), [paths["receipt"]]
+        )
+
+    def test_paying_a_bill_without_a_receipt_reads_nothing(self):
+        _, draft, _ = self.pay_filed_bill()
+        self.assertNotIn("receipt_reading", draft)
 
     def test_native_amount_check_failure_leaves_payment_form_ready_for_retry(self):
         rule = self.seed()

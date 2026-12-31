@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from hashlib import file_digest
 import secrets
 import re
 import logging
@@ -166,6 +167,56 @@ def compare_entry(reading, entry, accounts):
     )
 
 
+def entry_changed(reading, entry, accounts):
+    """Compare a waiting question with its entry as it is now."""
+    compare_entry(reading, entry, accounts)
+    reading.pop("refusal", None)
+    reading["reask"] = "The entry changed. Check the updated details."
+
+
+def recheck_questions(settings, drafts):
+    """After an edit, a waiting question shows the entry as it is now, or ends when they agree."""
+    from agentexpense_core import format3_committed_entry
+    from ledger_manifest import SQLITE_DATABASE
+    from read_cache import committed_inputs
+
+    with drafts.mutex:
+        for draft in drafts.all():
+            reading = draft.get("receipt_reading", {})
+            if reading.get("state") != "question" or not reading.get("version"):
+                continue
+            entry = format3_committed_entry(
+                settings.ledger / SQLITE_DATABASE, reading["entry_id"]
+            )
+            if not entry or entry_hash(entry) == reading["version"]:
+                continue
+            path = "data/accounts.json"
+            documents = committed_inputs(settings.ledger, [path])[1]
+            entry_changed(reading, entry, documents[settings.ledger / path]["accounts"])
+            drafts.put(draft)
+
+
+def digest(path):
+    with path.open("rb") as handle:
+        return file_digest(handle, "sha256").hexdigest()
+
+
+def filed_receipts(root, reading, entry):
+    """The files attached with the payment, where its entry has them now.
+    A changed date renames them, so their contents identify them. A paid bill, a statement
+    and files attached later are not this payment's receipt."""
+
+    def receipt(source):
+        path = root / source
+        return source in reading["sources"] or (
+            source.startswith("Bills/")
+            and path.is_file()
+            and digest(path) in reading.get("digests", [])
+        )
+
+    return [source for source in entry["evidence"] if receipt(source)]
+
+
 def resume_cancelled(worker, identity, run=None):
     with worker.drafts.mutex:
         latest = worker.drafts.get(identity, include_discarded=True)
@@ -200,6 +251,22 @@ def read(worker, draft):
     if ready:
         choose(settings, worker.drafts, draft, "agree")
         return
+    from read_cache import committed_inputs
+
+    documents = committed_inputs(settings.ledger)[1]
+    entry = next(
+        (e for e in entries(documents) if e["id"] == reading["entry_id"]), None
+    )
+    if entry:
+        # An edit since the payment was saved may have moved or removed its receipt.
+        reading["sources"] = filed_receipts(settings.ledger, reading, entry)
+        if not reading["sources"]:
+            reading.update(
+                state="dismissed",
+                message="The receipt is no longer attached to this entry.",
+            )
+            worker.drafts.put(draft)
+            return
     for source in reading["sources"]:
         safe_evidence(settings.ledger, source)
     cancel = threading.Event()
@@ -270,8 +337,6 @@ def read(worker, draft):
         worker.drafts.put(draft)
         return
     with ledger_lock(settings.ledger):
-        from read_cache import committed_inputs
-
         documents = committed_inputs(settings.ledger)[1]
         entry = next(
             (e for e in entries(documents) if e["id"] == reading["entry_id"]), None
@@ -315,9 +380,7 @@ def choose(settings, drafts, draft, choice, version=None):
         nonlocal choice
         accounts = documents[settings.ledger / "data/accounts.json"]["accounts"]
         if entry_hash(current) != reading["version"]:
-            compare_entry(reading, current, accounts)
-            reading.pop("refusal", None)
-            reading["reask"] = "The entry changed. Check the updated details."
+            entry_changed(reading, current, accounts)
             draft["waiting"] = None
             drafts.put(draft)
             if reading["state"] == "question":

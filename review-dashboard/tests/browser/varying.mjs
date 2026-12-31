@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkUsualBar } from "./usual-bar.mjs";
 import { apiGet, ruleOperation, freshRules, networkIdle } from "./idle.mjs";
 
 export async function runVarying({
@@ -33,7 +34,7 @@ export async function runVarying({
     await expect(guess()).toContainText("Hearth Energy");
   };
   const clickSave = async (name, endpoint) => {
-    const button = guess().getByRole("button", { name, exact: true });
+    const button = page.getByRole("button", { name, exact: true });
     const [response] = await Promise.all([
       page.waitForResponse(
         (r) => r.url().endsWith("/" + endpoint) && r.request().method() === "POST",
@@ -64,28 +65,55 @@ export async function runVarying({
   await type("Hearth Energy");
   await expect(guess()).toContainText("estimate");
   await expect(page.locator(".expense-interpretation")).toHaveCount(0);
-  await expect(guess().getByRole("button", { name: "Add", exact: true })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
-  await expect(page.locator(".add-savebar strong")).toHaveText("Choose an action above");
+  // The bar holds the card's one main action and says what is missing; Not this leads to the agent.
+  const bar = page.locator(".add-savebar"),
+    asks = (text) => expect(bar.locator("strong")).toHaveText(text);
+  await expect(bar.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toHaveCount(0);
+  await asks("Type the amount");
   await snap("varying-needs-amount");
   await type("Hearth Energy 125.25 " + code);
   await expect(guess()).toContainText("Have you paid it?");
   await expect(guess().locator("input[type=radio]:checked")).toHaveCount(0);
   await expect(guess()).not.toContainText("This payment only");
   await expect(guess()).not.toContainText("Update the rule too");
+  await asks("Choose Paid or Bill only");
   await snap("varying-typed-undecided");
   await guess().getByLabel("Paid ", { exact: false }).first().check();
   await snap("varying-paid-choice");
   await type("Hearth Energy 2000 " + code);
   await expect(guess()).toContainText("more than twice");
   await guess().getByLabel("Bill only. Not paid yet", { exact: true }).check();
-  await expect(guess().getByRole("button", { name: "Save bill", exact: true })).toBeDisabled();
+  await expect(bar.getByRole("button", { name: "Save bill", exact: true })).toBeDisabled();
+  await asks("Check the amount");
   await snap("varying-amount-check");
   await type("Hearth Energy 125.25 " + code);
   await guess().getByLabel("Bill only. Not paid yet", { exact: true }).check();
   await guess().getByLabel("Pay by (optional)", { exact: true }).fill("2026-11-20");
-  await expect(guess().getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
+  await expect(bar.getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
+  await asks("Hearth Energy");
   await snap("varying-bill-only");
+  if (page.viewportSize().width <= 760) {
+    const paid = guess().getByLabel("Paid ", { exact: false }).first();
+    await checkUsualBar({
+      page,
+      expect,
+      overflow,
+      submit: bar.getByRole("button", { name: /^(Add|Paid .*)$/ }),
+      steps: [
+        { text: "Hearth Energy", asks: "Type the amount", control: words() },
+        {
+          text: "Hearth Energy 125.25 " + code,
+          asks: "Choose Paid or Bill only",
+          control: paid,
+          choose: () => paid.check(),
+        },
+      ],
+    });
+    await type("Hearth Energy 125.25 " + code);
+    await guess().getByLabel("Bill only. Not paid yet", { exact: true }).check();
+    await guess().getByLabel("Pay by (optional)", { exact: true }).fill("2026-11-20");
+  }
   const countBefore = (await freshRules(expect, get)).rules[0].varying.history.length;
   const saved = await clickSave("Save bill", "bill");
   assert.equal(saved.result.outcome, "bill");
@@ -111,7 +139,7 @@ export async function runVarying({
   await type("Hearth Energy");
   await expect(guess()).toContainText("November 2026 bill");
   await expect(guess()).not.toContainText("Have you paid it?");
-  await expect(guess().getByRole("button", { name: /^Add / })).toBeEnabled();
+  await expect(bar.getByRole("button", { name: /^Add / })).toBeEnabled();
   await snap("varying-saved-bill-add");
   let row = await openRules();
   await expect(row).toContainText("Bill received");
@@ -176,7 +204,7 @@ export async function runVarying({
   await guess().getByLabel("Bill only. Not paid yet", { exact: true }).check();
   await clickSave("Save bill", "bill");
   await type("Hearth Energy");
-  const button = guess().getByRole("button", { name: /^Add / });
+  const button = bar.getByRole("button", { name: /^Add / });
   await expect(button).toBeEnabled();
   const name = await button.innerText();
   const paid = await clickSave(name, "usual");

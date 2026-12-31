@@ -42,6 +42,7 @@ import { AgentNotice, agentBlocked, ReviewerRetry, FallbackNotice } from "./agen
 import { AgentProgress } from "./agent-progress";
 import { BalanceNotice } from "./balance-refusal";
 import { useAnswer } from "./answers";
+import { failureText, ruleQuestionText } from "./plain-text";
 import HandFinish, { LedgerFixNotice } from "./hand-finish";
 import ReceiptReading from "./receipt-reading";
 import Correction from "./correction";
@@ -224,15 +225,6 @@ function lastWordsEdit(
   return edit.pending.then((failure) =>
     wordsEdits.get(id) === edit ? { edit, failure } : lastWordsEdit(id),
   );
-}
-
-function ruleQuestionText(question: string) {
-  if (!question.startsWith("Update the rule from this payment?")) return question;
-  return question
-    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, (date) => formatCalendarDate(date))
-    .replace(/(-?\d+(?:\.\d+)?) ([A-Z][A-Z0-9_-]*)\b/g, (_, amount, currency) =>
-      commodityAmount(Number(amount), currency),
-    );
 }
 
 const finishEffect = "Opens a form for you to check and add the entry yourself.";
@@ -1004,7 +996,7 @@ export function DraftDetail({
           ) : d.state === "failed" ? (
             <>
               <p>Your words and files are kept.</p>
-              {d.error && !/^Agent exited -?\d+\b/i.test(d.error) && <p>{d.error}</p>}
+              {failureText(d.error) && <p>{failureText(d.error)}</p>}
               {lockedReceipts.map((file) => (
                 <label key={file.id}>
                   <span className="field-label">Password for {file.original_name}</span>

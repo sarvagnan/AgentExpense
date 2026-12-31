@@ -1,5 +1,6 @@
 import { canUseForPayment } from "./add-intake";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { dashboard } from "../data";
 import { localDate } from "../date-time";
 import { dayLabel, money, monthLong } from "../ui";
@@ -18,14 +19,86 @@ import { RuleSummary, entryHref } from "../rules";
 import type { Composer } from "./composer";
 import { mentionsPoints, typedRuleAmount } from "./builder";
 import { type MatchResult, type Rule, rulesApi, useRules } from "./rules-api";
+/** What a usual payment still needs: a title, a hint and the `data-need` control that gives it. */
+type Need = [title: string, hint: string, control: string];
+/** Add's save bar, where a usual payment puts its one main action and says what it needs. */
+export type UsualBar = {
+  slot: HTMLElement | null;
+  report: (state: { ready: boolean; text: [string, string]; control?: string }) => void;
+  /** The bar's own button, shown on the card meanwhile. */
+  instead: ReactNode;
+};
+/** The card's actions. Its main one goes in the save bar, when there is one. */
+function UsualActions({
+  bar,
+  need,
+  done,
+  disabled,
+  describedBy,
+  onAdd,
+  onDecline,
+  children,
+}: {
+  bar?: UsualBar;
+  need: Need | null;
+  /** What the bar says when nothing is missing. */
+  done: [string, string];
+  disabled: boolean;
+  describedBy?: string;
+  onAdd: () => void;
+  onDecline: () => void;
+  children: ReactNode;
+}) {
+  const ready = !disabled && !need,
+    [title, hint] = need || done,
+    control = need?.[2],
+    report = bar?.report;
+  useEffect(
+    () => report?.({ ready, text: [title, hint], control }),
+    [report, ready, title, hint, control],
+  );
+  const action = (
+    <button
+      type="button"
+      className="button primary"
+      aria-describedby={describedBy}
+      disabled={!ready}
+      onClick={onAdd}
+    >
+      {children}
+    </button>
+  );
+  return (
+    <div className="rule-actions">
+      {bar ? bar.instead : action}
+      {bar?.slot && createPortal(action, bar.slot)}
+      <button className="button" onClick={onDecline}>
+        Not this
+      </button>
+    </div>
+  );
+}
+const alreadyAdded = (month: string): Need => [
+  `Already added for ${month}`,
+  "Tick Add another anyway to add it again.",
+  "another",
+];
+const CHOOSE_DATE: Need = ["Choose the payment date", "Then add it as usual.", "date"],
+  CHOOSE_CHANGE: Need = [
+    "Choose one option first",
+    "This payment only, or Update the rule too.",
+    "change",
+  ];
 /** Self-contained so the guess can move with the composer into a future layout. */
 export function RuleGuess({
   composer: c,
+  bar,
   online,
   hidden = false,
   checkingFiles = false,
 }: {
   composer: Composer;
+  bar?: UsualBar;
   online: boolean | null;
   hidden?: boolean;
   checkingFiles?: boolean;
@@ -228,6 +301,7 @@ export function RuleGuess({
           text={choiceText}
           currency={currency}
           initialDate={c.built.fields.date?.value}
+          bar={bar}
           disabled={
             c.previewText !== c.form.text ||
             !fresh ||
@@ -280,7 +354,7 @@ function useRuleChoice(rule: Rule, date: string, amountChange = "") {
   const [selection, setSelection] = useState<{ key: string; update: boolean }>();
   const update = selection?.key === key ? selection.update : undefined;
   const control = difference && (
-    <fieldset className="rule-amount-choice">
+    <fieldset className="rule-amount-choice" data-need="change">
       <legend>{difference}</legend>
       <label>
         <input
@@ -317,6 +391,7 @@ function FixedRuleChoice({
   currency,
   initialDate,
   disabled,
+  bar,
   onAdd,
   onDecline,
 }: {
@@ -326,6 +401,7 @@ function FixedRuleChoice({
   currency: string;
   initialDate?: string;
   disabled: boolean;
+  bar?: UsualBar;
   onAdd: (body: NonNullable<Parameters<Composer["save"]>[0]>) => ReturnType<Composer["save"]>;
   onDecline: () => void;
 }) {
@@ -376,6 +452,17 @@ function FixedRuleChoice({
       : "",
   );
   const conversions = rule.postings.filter((p) => p.cost && p.cost.commodity !== p.commodity);
+  const need: Need | null = !date
+    ? CHOOSE_DATE
+    : paid && !another
+      ? alreadyAdded(monthLong(periodFor(rule, date)))
+      : extraDecimals
+        ? ["Check the amount", `${code} has at most ${minorUnits(code)} decimal places.`, "words"]
+        : awaiting
+          ? CHOOSE_CHANGE
+          : !pay && !account
+            ? ["Choose the paying account", "Then add it as usual.", "account"]
+            : null;
   return (
     <>
       <h3>{rule.description}</h3>
@@ -400,7 +487,7 @@ function FixedRuleChoice({
         Adds {date ? dayLabel(date) : "on the chosen payment date"}
         {relative ? ` (${relative})` : ""}
       </p>
-      <label>
+      <label data-need="date">
         <span className="field-label">Payment date</span>
         <input
           type="date"
@@ -421,7 +508,7 @@ function FixedRuleChoice({
       {control}
       {!pay && (
         <>
-          <label>
+          <label data-need="account">
             <span className="field-label">Paying account</span>
             <select
               aria-label="Paying account"
@@ -465,38 +552,29 @@ function FixedRuleChoice({
           . Statement reconciliation will correct it.
         </p>
       )}
-      <div className="rule-actions">
-        <button
-          className="button primary"
-          aria-describedby={paid ? `rule-paid-${rule.id}` : undefined}
-          disabled={
-            disabled ||
-            extraDecimals ||
-            awaiting ||
-            !date ||
-            (!pay && !account) ||
-            (!!paid && !another)
-          }
-          onClick={() =>
-            void onAdd({
-              rule_id: rule.id,
-              version: rule.version,
-              date,
-              update_rule: update,
-              ...(different ? { amount: String(typed) } : {}),
-              ...(!pay ? { account, remember_account: remember } : {}),
-              another_anyway: another,
-            })
-          }
-        >
-          Add as usual
-        </button>
-        <button className="button" onClick={onDecline}>
-          Not this
-        </button>
-      </div>
+      <UsualActions
+        bar={bar}
+        need={need}
+        done={[rule.description, "Added at once, without the agent."]}
+        disabled={disabled}
+        describedBy={paid ? `rule-paid-${rule.id}` : undefined}
+        onAdd={() =>
+          void onAdd({
+            rule_id: rule.id,
+            version: rule.version,
+            date,
+            update_rule: update,
+            ...(different ? { amount: String(typed) } : {}),
+            ...(!pay ? { account, remember_account: remember } : {}),
+            another_anyway: another,
+          })
+        }
+        onDecline={onDecline}
+      >
+        Add as usual
+      </UsualActions>
       {paid && (
-        <div className="rule-already" id={`rule-paid-${rule.id}`}>
+        <div className="rule-already" data-need="another" id={`rule-paid-${rule.id}`}>
           <p>
             {paid.id
               ? `Already added for ${monthLong(periodFor(rule, date))} on ${dayLabel(paid.date)}.`
@@ -528,6 +606,7 @@ function VaryingRuleChoice({
   currency,
   initialDate,
   disabled,
+  bar,
   onAdd,
   onDecline,
 }: Parameters<typeof FixedRuleChoice>[0]) {
@@ -550,6 +629,7 @@ function VaryingRuleChoice({
     check = valid ? varyingAmountCheck(rule, amount) : null,
     paid = paymentInPeriod(rule, bill?.occurrence || date);
   const label = valid ? money(amount!, code) : "",
+    billOnly = choice === "bill" && !bill,
     paying = bill || choice === "paid";
   const { control, update, awaiting } = useRuleChoice(
     rule,
@@ -561,12 +641,25 @@ function VaryingRuleChoice({
       version: rule.version,
       date,
       amount: String(amount),
-      ...(choice === "bill" && !bill
-        ? { bill_only: true, ...(payBy ? { pay_by: payBy } : {}) }
-        : {}),
+      ...(billOnly ? { bill_only: true, ...(payBy ? { pay_by: payBy } : {}) } : {}),
       ...(check ? { amount_anyway: anyway } : {}),
       ...(paying ? { update_rule: update, another_anyway: another } : {}),
     });
+  const need: Need | null = !valid
+    ? ["Type the amount", "Put it in the text box with your words.", "words"]
+    : !bill && !choice
+      ? ["Choose Paid or Bill only", "A bill is saved as not paid yet.", "choice"]
+      : !date
+        ? billOnly
+          ? ["Choose the date received", "Then save the bill.", "date"]
+          : CHOOSE_DATE
+        : paying && paid && !another
+          ? alreadyAdded(monthLong(bill?.occurrence || periodFor(rule, date)))
+          : check && !anyway
+            ? ["Check the amount", `If it is right, tick Add ${label} anyway.`, "anyway"]
+            : awaiting
+              ? CHOOSE_CHANGE
+              : null;
   return (
     <>
       <h3>{rule.description}</h3>
@@ -594,7 +687,7 @@ function VaryingRuleChoice({
       {bill ? (
         <p>Pay by {dayLabel(bill["pay-by"] || bill.occurrence)}</p>
       ) : valid ? (
-        <fieldset className="rule-amount-choice">
+        <fieldset className="rule-amount-choice" data-need="choice">
           <legend>Have you paid it?</legend>
           <label>
             <input
@@ -619,10 +712,8 @@ function VaryingRuleChoice({
         <p className="live-hint">Needs an amount</p>
       )}
       {(bill || choice) && (
-        <label>
-          <span className="field-label">
-            {choice === "bill" && !bill ? "Received" : "Payment date"}
-          </span>
+        <label data-need="date">
+          <span className="field-label">{billOnly ? "Received" : "Payment date"}</span>
           <input
             type="date"
             className="field"
@@ -647,7 +738,7 @@ function VaryingRuleChoice({
         </label>
       )}
       {check && (
-        <aside className="rule-amount-notice" role="status">
+        <aside className="rule-amount-notice" data-need="anyway" role="status">
           <p>
             {label} is{" "}
             {amount! > 2 * check.max ? "more than twice the highest" : "less than half the lowest"}{" "}
@@ -664,35 +755,22 @@ function VaryingRuleChoice({
         </aside>
       )}
       {control}
-      <div className="rule-actions">
-        <button
-          className="button primary"
-          aria-describedby={paying && paid ? `rule-paid-${rule.id}` : undefined}
-          disabled={
-            disabled ||
-            awaiting ||
-            !valid ||
-            !date ||
-            (!bill && !choice) ||
-            (!!check && !anyway) ||
-            (!!paying && !!paid && !another)
-          }
-          onClick={() => void add()}
-        >
-          {choice === "bill" && !bill
-            ? "Save bill"
-            : bill
-              ? `Add ${label}`
-              : choice === "paid"
-                ? `Paid ${label}`
-                : "Add"}
-        </button>
-        <button className="button" onClick={onDecline}>
-          Not this
-        </button>
-      </div>
+      <UsualActions
+        bar={bar}
+        need={need}
+        done={[
+          rule.description,
+          billOnly ? "Saved as a bill, not paid yet." : "Added at once, without the agent.",
+        ]}
+        disabled={disabled}
+        describedBy={paying && paid ? `rule-paid-${rule.id}` : undefined}
+        onAdd={() => void add()}
+        onDecline={onDecline}
+      >
+        {billOnly ? "Save bill" : bill ? `Add ${label}` : choice ? `Paid ${label}` : "Add"}
+      </UsualActions>
       {paying && paid && (
-        <div className="rule-already" id={`rule-paid-${rule.id}`}>
+        <div className="rule-already" data-need="another" id={`rule-paid-${rule.id}`}>
           <p>Already added for {monthLong(bill?.occurrence || periodFor(rule, date))}.</p>
           {paid.id && (
             <a className="button" href={entryHref(paid.id)}>

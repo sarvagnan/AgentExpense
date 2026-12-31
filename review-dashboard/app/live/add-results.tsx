@@ -1,7 +1,8 @@
 import { MatchButton, ForecastMatches } from "../payment-match";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { dashboard, dataStatus } from "../data";
-import { announce, money, useQueryState, Icon } from "../ui";
+import { announce, money, useQueryState, EntryLink, Icon } from "../ui";
+import { failureText, ruleQuestionText } from "./plain-text";
 import { plainReason } from "../first-run-state";
 import { ruleHref } from "../entry-links";
 import { api, type Draft, isRemoved } from "./api";
@@ -200,7 +201,11 @@ export const AddResults = memo(function AddResults({
   const entry = selected
     ? dashboard.transactions.find((e) => e.id === selected || e.storeId === selected)
     : undefined;
-  if (!rows.length) return null;
+  const details = entry && (
+    <TransactionDetails transaction={entry} onClose={() => setSelected("")} />
+  );
+  // Open entry in a new tab starts without this visit's results.
+  if (!rows.length) return details || null;
   return (
     <section className="just-added" aria-labelledby="just-added-title">
       <h2 id="just-added-title">Just added</h2>
@@ -215,7 +220,7 @@ export const AddResults = memo(function AddResults({
           />
         ))}
       </div>
-      {entry && <TransactionDetails transaction={entry} onClose={() => setSelected("")} />}
+      {details}
       <footer>
         <a href={`${import.meta.env.BASE_URL}queue/`}>Questions and work in Queue</a>
       </footer>
@@ -354,18 +359,17 @@ function ResultRow({
     : undefined;
   const entryReady = !!savedEntry;
   const entryLink = r?.entry_id && (
-    <a
+    <EntryLink
       className="result-link"
       aria-disabled={!entryReady || undefined}
-      href={`?entry=${r.entry_id}`}
-      onClick={(e) => {
-        e.preventDefault();
+      entryId={r.entry_id}
+      onOpen={() => {
         if (entryReady) onOpen(r.entry_id!);
       }}
     >
       Open entry
       <Icon name="chevron-right" />
-    </a>
+    </EntryLink>
   );
   const followupLink =
     status === "Bill saved" ? (
@@ -377,7 +381,7 @@ function ResultRow({
       ) : null
     ) : status === "Needs an answer" && !d.receipt_reading ? (
       <a className="result-link" href={queueHref(d.id)}>
-        {d.questions.at(-1)?.question || "Answer in Queue"}
+        {ruleQuestionText(d.questions.at(-1)?.question || "Answer in Queue")}
         <Icon name="chevron-right" />
       </a>
     ) : status === "Failed" ? (
@@ -405,7 +409,7 @@ function ResultRow({
       {status === "Failed" && (
         <p className="result-note">
           Your words and files are kept.
-          {d.error && (
+          {failureText(d.error) && (
             <>
               {" "}
               <button className="text-button" aria-expanded={more} onClick={() => setMore(!more)}>

@@ -169,7 +169,7 @@ export async function runAdd({
   const slotHeight = (await feedback.boundingBox()).height;
   const usual = page.getByRole("complementary", { name: "Usual payment" });
   const paymentDate = usual.getByLabel("Payment date"),
-    addUsual = usual.getByRole("button", { name: "Add as usual", exact: true });
+    addUsual = page.getByRole("button", { name: "Add as usual", exact: true });
   // Exercise the late-payment choice on a known date regardless of the day the suite runs.
   await words.fill("Birch rent 100 " + seed.currency);
   await paymentDate.fill("2026-11-12");

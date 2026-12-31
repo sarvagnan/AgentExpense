@@ -544,6 +544,12 @@ class Worker:
                 except Exception:
                     logging.exception("Update check deferred")
             self.drafts.purge()
+            try:
+                from receipts import recheck_questions
+
+                recheck_questions(self.settings, self.drafts)
+            except Exception:
+                logging.exception("Receipt questions were not compared again")
             # The line thread must not overwrite the agent lane's in-flight model.
             self.pause.tick()
             self.flush_audits()

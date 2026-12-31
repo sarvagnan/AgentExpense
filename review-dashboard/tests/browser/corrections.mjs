@@ -42,11 +42,11 @@ export async function runCorrections({
   });
   await expect(guess.getByLabel("Payment date")).toHaveValue(yesterday);
   await expect(guess).toContainText("(yesterday)");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
   await page.mouse.move(1, 1);
   await snap("usual-typed-date");
   await guess.getByLabel("Payment date").fill("");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeDisabled();
   await guess.getByLabel("Payment date").fill(yesterday);
   await guess.getByRole("button", { name: "Not this", exact: true }).click();
   await expect(guess).toHaveCount(0);
@@ -82,8 +82,8 @@ export async function runCorrections({
   await resetDrafts({ persona, empty: true });
   await go("add/");
   await words.fill("Birch rent yesterday");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   let added;
   await expect
     .poll(
@@ -242,7 +242,7 @@ export async function runCorrections({
   await words.fill(laterWords);
   await guess.getByLabel("Payment date").fill("2026-12-10");
   await guess.getByLabel("Update the rule too", { exact: true }).check();
-  await guess.getByRole("button", { name: "Add as usual", exact: true }).click();
+  await page.getByRole("button", { name: "Add as usual", exact: true }).click();
   let later;
   await expect
     .poll(
@@ -356,8 +356,8 @@ export async function runCorrections({
     .getByLabel("Upload files", { exact: true })
     .setInputFiles({ name: "Willow-receipt.png", mimeType: "image/png", buffer: receipt });
   await expect(page.locator(".pending-upload")).toHaveCount(0);
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   await expect
     .poll(
       async () => {
@@ -439,7 +439,7 @@ export async function runCorrections({
     .getByLabel("Upload files", { exact: true })
     .setInputFiles({ name: "Lantern-receipt.png", mimeType: "image/png", buffer: receipt });
   await expect(page.locator(".pending-upload")).toHaveCount(0);
-  const add = guess.getByRole("button", { name: "Add as usual" });
+  const add = page.getByRole("button", { name: "Add as usual" });
   await expect(add).toBeEnabled();
   await add.click();
   const card = page

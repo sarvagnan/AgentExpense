@@ -1,4 +1,5 @@
 import { checkUnsettledText, chooseAccount, typeFullPath } from "./account-picker.mjs";
+import { checkUsualBar } from "./usual-bar.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
 import { checkSkips } from "./skip-due-date.mjs";
 import assert from "node:assert/strict";
@@ -58,16 +59,18 @@ async function checkRules({
     await expect(words()).toHaveValue(text);
     await expect(guess()).toBeVisible();
   };
-  // Captures wait for the words check and the live match to settle: the bar's button is enabled then.
+  // Captures wait for the words check and the live match to settle: Continue is enabled then.
   const settled = async () => {
-    await expect(page.locator(".add-savebar .button")).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: /^(Continue|Send to the agent instead)$/ }),
+    ).toBeEnabled();
     await page.mouse.move(1, 1);
   };
   const add = async (text, configure = async () => {}) => {
     await type(text);
     await configure();
-    await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
-    await guess().getByRole("button", { name: "Add as usual", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+    await page.getByRole("button", { name: "Add as usual", exact: true }).click();
     // Words clear at the committed result: 6-8 s after the click on a loaded 2-vCPU box.
     await expect(words()).toHaveValue("", { timeout: 30000 });
     const draft = await expect
@@ -88,20 +91,40 @@ async function checkRules({
   await type("Birch rent 100 " + seed.currency);
   await expect(guess()).toContainText("Matched ‘birch’, ‘rent’");
   await expect(guess()).toContainText(new RegExp("100"));
-  // A fixed card: Add as usual is the only primary action, and the bar says what to do.
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  // A fixed card: the save bar holds Add as usual, the only primary action, and says what it needs.
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await settled();
-  await expect(page.locator(".add-savebar .button")).toHaveText("Send to the agent instead");
-  await expect(page.locator(".add-savebar .button")).not.toHaveClass(/\bprimary\b/);
-  await expect(page.locator(".add-savebar strong")).toHaveText(
-    "Add as usual above, or send it to the agent",
-  );
+  const bar = page.locator(".add-savebar");
+  await expect(bar.locator(".button")).toHaveText("Add as usual");
+  await expect(bar.locator("strong")).toHaveText("Birch rent");
+  await expect(
+    guess().getByRole("button", { name: "Send to the agent instead", exact: true }),
+  ).not.toHaveClass(/\bprimary\b/);
   assert.deepEqual(
     await page.locator(".add-page .button.primary").filter({ visible: true }).allInnerTexts(),
     ["Add as usual"],
   );
   await overflow("rule guess");
   await snap("rule-guess");
+  if (width <= 760) {
+    const keep = guess().getByLabel("This payment only", { exact: true });
+    await checkUsualBar({
+      page,
+      expect,
+      overflow,
+      submit: page.getByRole("button", { name: "Add as usual", exact: true }),
+      steps: [
+        {
+          text: "Birch rent 105 " + seed.currency,
+          asks: "Choose one option first",
+          control: keep,
+          choose: () => keep.check(),
+        },
+        { text: "Birch rent 100 " + seed.currency },
+      ],
+    });
+    await type("Birch rent 100 " + seed.currency);
+  }
   await guess().getByRole("button", { name: "Not this", exact: true }).click();
   await expect(guess()).toHaveCount(0);
   await expect
@@ -126,11 +149,11 @@ async function checkRules({
   await snap("rule-suggestions");
   await guess().getByRole("button", { name: "Clover lessons", exact: true }).click();
   await expect(guess().getByRole("heading", { name: "Clover lessons", exact: true })).toBeVisible();
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await type("Clover 40 " + seed.currency);
   await guess().getByLabel("Which rule did you mean?").selectOption(seed.rules[1].id);
   await expect(guess()).toContainText("Clover music");
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await settled();
   await snap("rule-pick-list");
   record("6c2 live typed guess, ranked pick list and durable Not this without submission");
@@ -139,7 +162,7 @@ async function checkRules({
   const first = await add("Birch rent 105 " + seed.currency, async () => {
     const keep = guess().getByLabel("This payment only", { exact: true }),
       update = guess().getByLabel("Update the rule too", { exact: true });
-    const submit = guess().getByRole("button", { name: "Add as usual", exact: true });
+    const submit = page.getByRole("button", { name: "Add as usual", exact: true });
     await expect(keep).not.toBeChecked();
     await expect(update).not.toBeChecked();
     await expect(submit).toBeDisabled();
@@ -157,6 +180,14 @@ async function checkRules({
   assert.equal((await byName("Birch rent")).postings[0].amount, "100.00");
   await expect(saved()).toContainText("Next due");
   await snap("rule-saved");
+  // Open entry keeps the browser's own new-tab clicks, and the new tab shows the entry.
+  const open = page.locator(".just-added-row").first().getByRole("link", { name: "Open entry" });
+  for (const how of [{ modifiers: ["ControlOrMeta"] }, { button: "middle" }]) {
+    const [tab] = await Promise.all([page.context().waitForEvent("page"), open.click(how)]);
+    await expect(tab.getByRole("dialog")).toContainText("Birch rent");
+    await tab.close();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
   const eligibility = await get("entries/" + first.result.entry_id + "/retention");
   const removed = await fetch(
     base + "api/retention/operations/" + crypto.randomUUID().replaceAll("-", ""),
@@ -189,7 +220,7 @@ async function checkRules({
     "href",
     new RegExp(second.result.entry_id),
   );
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
   await settled();
   await snap("rule-already-added");
   await words().fill("Birch rent 109 " + seed.currency);
@@ -197,7 +228,7 @@ async function checkRules({
   await guess().getByLabel("This payment only", { exact: true }).check();
   const [duplicateResponse] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith("/usual") && r.request().method() === "POST"),
-    guess().getByRole("button", { name: "Add as usual", exact: true }).click(),
+    page.getByRole("button", { name: "Add as usual", exact: true }).click(),
   ]);
   assert.ok(duplicateResponse.ok(), await duplicateResponse.text());
   const duplicate = await duplicateResponse.json();
@@ -209,9 +240,9 @@ async function checkRules({
   await expect(page.locator(".just-added-row").first()).toContainText("Birch rent");
   record("6c2 updating rule amount, duplicate-period disclosure, View entry and explicit override");
   await add("Fable support 15 " + seed.currency, async () => {
-    await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
     await guess().getByLabel("Paying account", { exact: true }).selectOption(seed.pay);
-    await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
     await guess().getByLabel("Use this account from now on", { exact: true }).check();
     await settled();
     await snap("rule-missing-payer");
@@ -527,9 +558,9 @@ async function checkRules({
       await guess()
         .getByLabel(/^Paid /)
         .check();
-      await expect(guess().getByRole("button", { name: /^Paid / })).toBeEnabled();
+      await expect(page.getByRole("button", { name: /^Paid / })).toBeEnabled();
       await guess().getByLabel("Bill only. Not paid yet", { exact: true }).check();
-      await expect(guess().getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
     } finally {
       writer.stdin.end();
       await closed;

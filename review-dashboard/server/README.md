@@ -10,8 +10,9 @@ and turn on the update notice (`{"updates": {"notice": true, "remote": "origin"}
 notice on, the worker lists the remote's tags with `git ls-remote` at most once a day, keeping
 the time in `<state>/update-check.json`; see [releasing](../../docs/RELEASING.md).
 On the server host, `make service` fills the tracked `expense-dashboard.service` with this
-installation's path, the selected `LEDGER_DIR` and `uv`, installs it when changed, reloads
-systemd and restarts it. It stops with an explanation on hosts without a user systemd session
+installation's path, the selected `LEDGER_DIR` and `uv`, installs it under the unit name in
+`local.json` when changed, reloads systemd and restarts it. Without a name it uses
+`expense-dashboard.service`, and refuses when that unit runs from another folder. It stops with an explanation on hosts without a user systemd session
 or without a selected ledger. Keep access settings in a systemd drop-in, never in the tracked
 unit; see [running the dashboard](../../docs/deploy/README.md) for systemd, launchd, reverse
 proxy and tailnet examples. The unit sets `EXPENSES_STATE_DIR=%S/agentexpense`, using
@@ -571,6 +572,7 @@ claim. Release/expiry retain the form and FIFO position and revoke consent.
 | POST `api/drafts/{id}/approve-accounts` | `proposal_hash`; approve exact retained agent proposal and queue without an agent call |
 
 Uploads use the existing files endpoint and checks with multipart `claim_token`.
+Upload and remove answer 409 while the form's correction is being saved.
 Removal accepts that token as a query parameter. A hand proposal uses the form shape
 (`Form` in `scripts/ledger/store_models.py`: the agent's answer plus every listed
 extension's fields), with `account-metadata` for new balance-sheet accounts;
@@ -739,6 +741,11 @@ Use the receipt / Keep the entry (`POST /api/drafts/{id}/receipt-choice`, `choic
 conversions require the correction form; statement locks also apply. Unreadable
 receipts change nothing. Pending readings/questions bypass the completed-draft
 24-hour expiry. Restart retains extraction results and operation identity.
+A queued reading reads only the files attached with the payment, by their contents, so
+it follows a changed date. A paid bill's files, statements and files attached later are
+left out; a payment without files of its own has no reading, and one whose files were
+removed ends. The worker compares a waiting question again after every save: it shows
+the entry as it is now, or saves the details without asking once they agree.
 
 Add uses one editing draft for words and attachments. `POST /api/add/interpret`
 recognises statement words; `POST /api/drafts/{id}/interpret` uses the reader

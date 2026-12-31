@@ -321,15 +321,17 @@ payments share it. One distinctive word alone is only a quiet suggestion ("Is th
 your …?", `suggestions` in `/api/rules/match`) that opens the card when chosen;
 shared words alone suggest nothing. A rule whose name has no distinctive word but two
 or more shared ones counts its whole name as one word: typed in full it is a
-suggestion, and with its amount a guess. While a
-fixed-amount card shows, Add as usual is the one primary action and Continue
-becomes "Send to the agent instead". Not this only records `declined_rules` on the
-editing draft and hides that guess. It never submits a payment or invokes an
-agent. Live matching owns the choice; the built snapshot mirrors matching for
-instant display. Add as usual supports a payment date, changed amount with either
-scope, missing payer, remembering that payer, duplicate-period override, receipts
-and planned conversion. Completed draft receipts supply next due, automatic-rule removal/editing and paused-match choices. These cards are
-independent of Add's current two-panel layout.
+suggestion, and with its amount a guess. While a card shows, its one primary action
+takes Continue's place in the save bar. The bar names the payment or says what is
+still missing; pressing that text goes to the missing control. On a fixed-amount card
+Continue moves to the card as "Send to the agent instead"; a varying card needs Not
+this first. Not this only records `declined_rules` on the editing draft and hides that
+guess. It never submits a payment or invokes an agent. Live matching owns the choice;
+the built snapshot mirrors matching for instant display. Add as usual supports a
+payment date, changed amount with either scope, missing payer, remembering that payer,
+duplicate-period override, receipts and planned conversion. Completed draft receipts
+supply next due, automatic-rule removal/editing and paused-match choices. These cards
+are independent of Add's current two-panel layout.
 
 Weekly review shows rule-removal proposals under **Queue › Needs you**. Open the
 linked rule and choose **Remove** or **Keep**. See [weekly review help](../review-dashboard/server/WEEKLY-REVIEW.md#needs-you).
@@ -429,7 +431,8 @@ addition audit. Rule changes retain complete before/after snapshots. Existing
 audit lines remain valid.
 
 Add shows about/estimate values and requires Paid or Bill only, neither selected
-by default; no-amount estimates cannot be added. Saved bills offer one payment
+by default; no-amount estimates cannot be added. That choice names the one action:
+Save bill, or Paid with the amount. Saved bills offer one payment
 action. Rules shows bill status/pay-by or the estimate and recent range. Its
 editor switches fixed/varying mode and charts up to 12 payments, highlighting the
 three used for the estimate with existing chart tokens. Forecast badges exact

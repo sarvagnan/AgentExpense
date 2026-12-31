@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { dashboard } from "../data";
 import { ErrorText, Dialog, dayLabel } from "../ui";
-import { RuleGuess } from "./rule-guess";
+import { RuleGuess, type UsualBar } from "./rule-guess";
 import { validatePiece } from "./persistence";
 import { LABELS, SOURCES } from "./builder";
 import { type FileChoice, type intakeView, type InterpretedFile } from "./add-intake";
@@ -10,10 +10,12 @@ export function AddUnderstood({
   composer: c,
   online,
   intake,
+  usualBar,
 }: {
   composer: Composer;
   online: boolean | null;
   intake: ReturnType<typeof intakeView>;
+  usualBar: UsualBar;
 }) {
   const [edit, setEdit] = useState<string | null>(null),
     [value, setValue] = useState("");
@@ -107,6 +109,7 @@ export function AddUnderstood({
               <div className="rule-guess-slot" hidden={hasUploads && !files.length}>
                 <RuleGuess
                   composer={c}
+                  bar={usualBar}
                   online={online}
                   hidden={hasUploads && !files.length}
                   checkingFiles={hasUploads && !c.interpretation.value}

@@ -2351,6 +2351,10 @@ def create_app(
     ):
         with drafts.mutex:
             draft = get(identity)
+            if draft.get("correction_save"):
+                raise HTTPException(
+                    409, "Save has started; check its result before changing the files"
+                )
             if claim_token:
                 with value_error_response(409):
                     drafts.require_claim(draft, claim_token)
@@ -2448,6 +2452,10 @@ def create_app(
     def remove_file(identity: str, file_id: str, claim_token: str | None = None):
         with drafts.mutex:
             draft = get(identity)
+            if draft.get("correction_save"):
+                raise HTTPException(
+                    409, "Save has started; check its result before changing the files"
+                )
             if claim_token:
                 with value_error_response(409):
                     drafts.require_claim(draft, claim_token)

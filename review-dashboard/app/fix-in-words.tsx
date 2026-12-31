@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { api, Draft } from "./live/api";
 import { AgentProgress } from "./live/agent-progress";
+import { failureText } from "./live/plain-text";
 import { RecordChanges, useChangeSet } from "./change-set";
 import { useWordsRequest, WordsField } from "./words-request";
 import { reviewPost } from "./review/weekly-api";
@@ -263,7 +264,9 @@ export function WordsDetail({
             )}
             {state === "checking" && <p className="live-hint">Checking the changes…</p>}
           </div>
-          {d.state === "failed" && d.error && <p className="live-hint">{d.error}</p>}
+          {d.state === "failed" && failureText(d.error) && (
+            <p className="live-hint">{failureText(d.error)}</p>
+          )}
           {d.state === "working" && progressPoll && (
             <AgentProgress path={`drafts/${d.id}`} poll={progressPoll} />
           )}

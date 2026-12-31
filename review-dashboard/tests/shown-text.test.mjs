@@ -1,0 +1,80 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createTestServer } from "./test-isolation.mjs";
+import { loadPublishedData } from "./load-data.mjs";
+
+const EXIT = "Agent exited 1; output withheld",
+  QUESTION =
+    "Update the rule from this payment? Amount from 499 INR to 549 INR. Date from 2026-03-05 to 2026-03-15.";
+
+test("Just added, Fix in words and entry details hide exit codes and write rule questions as Queue does", async () => {
+  const server = await createTestServer();
+  try {
+    const data = await loadPublishedData(server);
+    data.dashboard.meta.ledger.locale = "en-IN";
+    (await server.ssrLoadModule("/app/data.ts")).setData(data);
+    const { AddResults } = await server.ssrLoadModule("/app/live/add-results.tsx"),
+      { WordsDetail } = await server.ssrLoadModule("/app/fix-in-words.tsx"),
+      { TransactionDetails } = await server.ssrLoadModule("/app/dashboard.tsx");
+    const draft = (values) => ({
+      id: "a".repeat(32),
+      text: "Garden seeds",
+      created_at: "2026-03-15T10:00:00+05:30",
+      files: [],
+      questions: [],
+      ...values,
+    });
+    const added = (values) =>
+      renderToStaticMarkup(
+        createElement(AddResults, {
+          live: { drafts: [], statements: [], online: false },
+          rows: [{ id: "a".repeat(32), type: "draft", value: draft(values) }],
+        }),
+      );
+    const words = (error) =>
+      renderToStaticMarkup(
+        createElement(WordsDetail, {
+          draft: draft({ state: "failed", error, words: { state: "failed", exchange: [] } }),
+          onAction: async () => {},
+          onSaved() {},
+          onDiscard: async () => {},
+          blocked: false,
+        }),
+      );
+    const failed = added({ state: "failed", error: EXIT });
+    assert.match(failed, /Your words and files are kept\./);
+    assert.doesNotMatch(failed, />More</);
+    assert.match(added({ state: "failed", error: "The amount is missing" }), />More</);
+    assert.doesNotMatch(words(EXIT), /exited/);
+    assert.match(words("The amount is missing"), /The amount is missing/);
+
+    const [transaction] = data.dashboard.transactions;
+    const details = renderToStaticMarkup(
+      createElement(TransactionDetails, {
+        transaction: {
+          ...transaction,
+          provenance: {
+            text: "Garden seeds",
+            time: "2026-03-15T10:00:00+05:30",
+            savedAt: null,
+            models: [],
+            doubts: [],
+            questions: [{ question: QUESTION, answer: "Yes" }],
+          },
+        },
+        onClose() {},
+      }),
+    );
+    for (const html of [
+      added({ state: "question", questions: [{ question: QUESTION, answer: null }] }),
+      details,
+    ]) {
+      assert.match(html, /Amount from ₹499\.00 to ₹549\.00\. Date from /);
+      assert.doesNotMatch(html, /2026-03-05|499 INR/);
+    }
+  } finally {
+    await server.close();
+  }
+});
