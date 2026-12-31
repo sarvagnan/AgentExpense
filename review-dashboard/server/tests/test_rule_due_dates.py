@@ -10,6 +10,7 @@ from audit import event
 from build_dashboard_data import build_data
 from rules_service import digest, snapshot
 from store import dump, entries, read_json
+from support import operate
 
 OTHER = "f000000000000002"
 MONTHS = [f"2026-{month:02}-15" for month in range(3, 12)]
@@ -102,6 +103,8 @@ class RuleDueDateTests(RuleLedger):
             (MONTHS[-2:-1], MONTHS[:-2], -2, MONTHS[-2]),
             # Another payment that month has no link, so the owner decides what it paid.
             (MONTHS[-2:-1], ["2026-10-16"], -2, MONTHS[-2]),
+            # One near the date the rule waits for never moved the rule on.
+            (MONTHS[-2:-1], ["2026-11-10"], -2, MONTHS[-2]),
             # April to August were paid. September is the first date that was not.
             (MONTHS[:1], MONTHS[1:6], 0, MONTHS[6]),
         ):
@@ -110,6 +113,14 @@ class RuleDueDateTests(RuleLedger):
                     self.fresh_ledger()
                     self.seed_payments(self.scheduled(MONTHS[-1]), linked, unlinked)
                     self.assertEqual(remove(self.dated(MONTHS[removed])), due)
+
+    def test_a_payment_near_the_next_due_date_hides_no_unpaid_year(self):
+        for remove in (self.drop, self.delete):
+            with self.subTest(by=remove.__name__):
+                self.fresh_ledger()
+                rule = self.scheduled(YEARS[-1], "year")
+                self.seed_payments(rule, YEARS[-2:-1], ["2027-02-10"])
+                self.assertEqual(remove(self.dated(YEARS[-2])), YEARS[-2])
 
     def test_payments_that_do_not_count_do_not_hold_the_date(self):
         """One the owner turned down with Not this payment, and one from another category."""
@@ -232,6 +243,47 @@ class RuleDueDateTests(RuleLedger):
                 if (p.get("rule") or {}).get("id") == OTHER
             ]
             self.assertEqual(linked, [lessons["id"]])
+
+    def test_a_combined_payment_says_nothing_about_the_second_rules_amount(self):
+        first, second = payment_rule(), payment_rule(amount="40.00")
+        second.update(id=OTHER, description="Willow club lessons")
+        both = dict(first, description="Willow club and lessons")
+        paid = as_entry(both, id="d" * 16)
+        for leg, amount in zip(paid["postings"], ("140.00", "-140.00"), strict=True):
+            leg["amount"] = amount
+        own = [
+            as_entry(
+                second,
+                id=digit * 16,
+                date=day,
+                rule=dict(id=OTHER, occurrence=day),
+            )
+            for digit, day in (("a", MONTHS[-4]), ("b", MONTHS[-3]))
+        ]
+        dump(self.ledger / "data/forecast.json", [first, second])
+        dump(self.ledger / "data/expenses/2026.json", [*own, paid])
+        with self.client(worker=False) as client:
+            path = "/api/payment-matches"
+            choice = client.get(path, params=dict(target=RULE)).json()
+            body = dict(
+                operation=secrets.token_hex(16),
+                target=RULE,
+                issue="",
+                version=choice["version"],
+                selection=dict(payment=paid["id"], due_date=first["date"], also=OTHER),
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+        operate(
+            self.settings,
+            secrets.token_hex(16),
+            dict(action="edited", rule_id=OTHER, rule={"amount": "varies"}),
+        )
+        self.correct(self.dated(MONTHS[-3]), amount="42.00", kept=True, rule=1)
+        amounts = [
+            r["postings"][0]["amount"] for r in self.stored("data/forecast.json")
+        ]
+        self.assertEqual(amounts, ["100.00", "41.00"])
 
     def test_a_paid_bill_stays_paid_when_later_payments_passed_it(self):
         for later in (MONTHS[1:-1], []):

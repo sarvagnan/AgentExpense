@@ -754,6 +754,7 @@ class GateTests(unittest.TestCase):
             patch.object(module.subprocess, "run") as systemctl,
         ):
             systemctl.return_value.returncode = 0
+            systemctl.return_value.stdout = ""
             # No ledger selected: nothing is installed.
             with self.assertRaisesRegex(ValueError, "set LEDGER_DIR to your ledger"):
                 module.install()
@@ -787,5 +788,5 @@ class GateTests(unittest.TestCase):
             self.assertEqual(unit.stat().st_mtime_ns, modified)
             self.assertEqual(
                 [c.args[0][2] for c in systemctl.call_args_list],
-                ["show-environment", "daemon-reload", "restart"] * 2,
+                ["show-environment", "show", "daemon-reload", "restart"] * 2,
             )

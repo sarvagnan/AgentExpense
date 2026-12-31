@@ -34,6 +34,7 @@ function UsualActions({
   need,
   done,
   disabled,
+  waiting,
   describedBy,
   onAdd,
   onDecline,
@@ -44,13 +45,16 @@ function UsualActions({
   /** What the bar says when nothing is missing. */
   done: [string, string];
   disabled: boolean;
+  /** The card says why the action stays off for now. Typing alone never sets this. */
+  waiting: boolean;
   describedBy?: string;
   onAdd: () => void;
   onDecline: () => void;
   children: ReactNode;
 }) {
   const ready = !disabled && !need,
-    [title, hint] = need || done,
+    [title, hint] =
+      need || (disabled && waiting ? [done[0], "Not ready yet. The card says why."] : done),
     control = need?.[2],
     report = bar?.report;
   useEffect(
@@ -302,6 +306,7 @@ export function RuleGuess({
           currency={currency}
           initialDate={c.built.fields.date?.value}
           bar={bar}
+          waiting={!!matchError || catchingUp}
           disabled={
             c.previewText !== c.form.text ||
             !fresh ||
@@ -391,6 +396,7 @@ function FixedRuleChoice({
   currency,
   initialDate,
   disabled,
+  waiting,
   bar,
   onAdd,
   onDecline,
@@ -401,6 +407,7 @@ function FixedRuleChoice({
   currency: string;
   initialDate?: string;
   disabled: boolean;
+  waiting: boolean;
   bar?: UsualBar;
   onAdd: (body: NonNullable<Parameters<Composer["save"]>[0]>) => ReturnType<Composer["save"]>;
   onDecline: () => void;
@@ -557,6 +564,7 @@ function FixedRuleChoice({
         need={need}
         done={[rule.description, "Added at once, without the agent."]}
         disabled={disabled}
+        waiting={waiting}
         describedBy={paid ? `rule-paid-${rule.id}` : undefined}
         onAdd={() =>
           void onAdd({
@@ -606,6 +614,7 @@ function VaryingRuleChoice({
   currency,
   initialDate,
   disabled,
+  waiting,
   bar,
   onAdd,
   onDecline,
@@ -763,6 +772,7 @@ function VaryingRuleChoice({
           billOnly ? "Saved as a bill, not paid yet." : "Added at once, without the agent.",
         ]}
         disabled={disabled}
+        waiting={waiting}
         describedBy={paying && paid ? `rule-paid-${rule.id}` : undefined}
         onAdd={() => void add()}
         onDecline={onDecline}

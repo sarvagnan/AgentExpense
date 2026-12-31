@@ -227,7 +227,7 @@ class ChangeSetTests(Fixture):
         self.assertEqual(rule["date"], "2026-10-29")
         self.assertEqual(rule["postings"][0]["account"], "Expenses:Food")
 
-    def seed_months(self, *, paid="50.00", rule="50.00"):
+    def seed_months(self, *, paid="50.00", rule="50.00", unlinked=()):
         """The club paid in August, September and October, and due next in November."""
         self.seed()
         year = self.ledger / "data/expenses/2026.json"
@@ -242,6 +242,8 @@ class ChangeSetTests(Fixture):
         for payment in (*earlier, gym):
             for leg, sign in zip(payment["postings"], ("", "-"), strict=True):
                 leg["amount"] = sign + paid
+            if payment["id"] in unlinked:
+                payment["rule"] = None
         # The opening balance at the end of September follows the two older payments.
         spent = Decimal(paid) - Decimal("50.00")
         amount = Decimal(check["postings"][0]["assert"]["amount"]) - spent
@@ -256,17 +258,21 @@ class ChangeSetTests(Fixture):
         dump(self.ledger / "data/forecast.json", forecast)
 
     def test_the_rule_returns_to_one_date_whatever_order_payments_are_picked_in(self):
-        for chosen, due in (
-            ((SEPTEMBER, GYM), "2026-09-29"),
-            ((AUGUST, SEPTEMBER, GYM), "2026-08-29"),
+        for chosen, unlinked, due in (
+            ((SEPTEMBER, GYM), (), "2026-09-29"),
+            ((AUGUST, SEPTEMBER, GYM), (), "2026-08-29"),
             # September still counts, so August does not come back.
-            ((AUGUST, GYM), "2026-10-29"),
-            ((AUGUST, SEPTEMBER), "2026-11-29"),
+            ((AUGUST, GYM), (), "2026-10-29"),
+            ((AUGUST, SEPTEMBER), (), "2026-11-29"),
+            # A payment without a link counts until its category changes with the others.
+            ((SEPTEMBER, GYM), (GYM,), "2026-09-29"),
+            ((AUGUST, SEPTEMBER, GYM), (SEPTEMBER, GYM), "2026-08-29"),
+            ((AUGUST, SEPTEMBER), (GYM,), "2026-11-29"),
         ):
             for order in permutations(chosen):
-                with self.subTest(due=due, order=order):
+                with self.subTest(due=due, order=order, unlinked=unlinked):
                     self.fresh_ledger()
-                    self.seed_months()
+                    self.seed_months(unlinked=unlinked)
                     request = self.request(*order)
                     shown = preview(self.settings, request)["changes"]
                     dates = [c["after"]["date"] for c in shown if c["kind"] == "rule"]
@@ -277,7 +283,8 @@ class ChangeSetTests(Fixture):
                     rows = self.rows()
                     for identity in (AUGUST, SEPTEMBER, GYM):
                         link = rows[identity]["rule"]
-                        self.assertEqual(link is None, identity in chosen)
+                        gone = identity in chosen or identity in unlinked
+                        self.assertEqual(link is None, gone)
 
     def test_a_payment_of_another_amount_keeps_its_link_when_its_rule_moves_too(self):
         for order in permutations((AUGUST, SEPTEMBER, GYM)):

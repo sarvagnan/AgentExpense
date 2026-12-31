@@ -196,6 +196,13 @@ export async function runAdd({
   await refresh();
   const open = list.getByRole("link", { name: "Open entry", exact: true });
   await visibleAboveBar(open);
+  // Firefox on Linux can keep a small visual viewport offset after the tall card closes. It
+  // draws the page with that offset, but Playwright's pointer ignores it. A scroll clears it.
+  await page.evaluate(() => {
+    scrollTo(0, 1);
+    scrollTo(0, 0);
+  });
+  await expect.poll(() => page.evaluate(() => visualViewport.offsetTop)).toBe(0);
   await shots("rule");
   await list.getByRole("button", { name: "More", exact: true }).click();
   await visibleAboveBar(open);

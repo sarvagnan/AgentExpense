@@ -331,6 +331,12 @@ impl Prepared {
                 && let file = checked_path(root, path)?
                 && file.exists()
             {
+                // On a disk that ignores case, the new name can be the old file itself.
+                if let Some(old) = &op.old
+                    && owns_install(&checked_path(root, old)?, &file)?
+                {
+                    return Err(invalid("Evidence destination already exists"));
+                }
                 // A running backup still reads this retired file; recovery then removes it.
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM evidence_operations WHERE old_path=? AND state='switched')",
@@ -832,6 +838,32 @@ pub(super) mod tests {
         )
         .unwrap();
         assert!(run("later").err().unwrap().is::<EvidenceBusy>());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_move_to_another_name_of_the_same_file_keeps_the_file() {
+        // A disk that ignores case gives one file both names. A hard link does so on any disk.
+        let root = std::env::temp_dir().join(format!("format3-alias-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let _guard = guard(&root).unwrap();
+        let (old, new) = ("Bills/receipt.PDF", "Bills/filed.pdf");
+        fs::create_dir(root.join("Bills")).unwrap();
+        fs::write(root.join(old), b"abc").unwrap();
+        fs::hard_link(root.join(old), root.join(new)).unwrap();
+        let db = Connection::open(root.join("test.sqlite")).unwrap();
+        db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        let version = Cell::new(schema_version(&db).unwrap());
+        let host = Host(Cell::new(""));
+        let operation = [EvidenceOperation::Move {
+            source: old.into(),
+            target: new.into(),
+        }];
+        assert!(Prepared::copy(&db, &version, &root, "rename", &operation, &host).is_err());
+        recover(&db, &version, &root, &host, None).unwrap();
+        for name in [old, new] {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"abc");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

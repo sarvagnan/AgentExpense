@@ -385,6 +385,15 @@ class StatementApply(WriteCase):
                         list(self.bills(applied)), [f"Bills/{END}/{expected}"]
                     )
 
+    def test_an_identical_file_a_statement_cannot_name_is_left_alone(self):
+        self.case("card")
+        data, name = self.upload()
+        other = self.ledger / f"Bills/{END}/By hand.PDF"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(data)
+        applied = self.write(self.apply)
+        self.assertEqual(applied["result"]["source"], f"Bills/{END}/{name}")
+
     def test_card_apply_refuses_an_existing_reconciliation(self):
         self.case("card")
         path = reconciliation_path(self.ledger, END, CARD, {"label": "Juniper"})

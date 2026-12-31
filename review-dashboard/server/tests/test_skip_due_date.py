@@ -73,7 +73,9 @@ class RuleLedger(Fixture):
         """Correct the amount, so the payment no longer belongs to the rule."""
         return self.correct(entry, amount="9.00")
 
-    def correct(self, entry, *, amount=None, category=None, date=None, kept=False):
+    def correct(
+        self, entry, *, amount=None, category=None, date=None, kept=False, rule=0
+    ):
         """Edit entry. The page's warning and the save must name the same due date."""
         with self.client(worker=False) as client:
             url = f"/api/entries/{entry['id']}"
@@ -102,7 +104,7 @@ class RuleLedger(Fixture):
                 url + "/corrections/" + secrets.token_hex(16), json=body
             )
             self.assertEqual(saved.status_code, 200, saved.text)
-        due = self.rule()["date"]
+        due = self.stored("data/forecast.json")[rule]["date"]
         if not entry["rule"]:
             return due
         status = "kept" if kept else "dropped"

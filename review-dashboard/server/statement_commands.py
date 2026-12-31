@@ -106,10 +106,15 @@ def statement_target(root, ledger, end, name, upload):
     export, live = (base / "Bills" / end for base in (root, ledger))
     # A PDF is filed as its readable copy; the owner may have filed the file they uploaded.
     drafts = [upload, upload.with_name("original" + upload.suffix)]
+    pdf = Path(name).suffix.lower() == ".pdf"
+
+    def citable(path):
+        # A statement needs an extension, and a PDF exactly this one.
+        return path.suffix == ".pdf" if pdf else bool(path.suffix)
 
     def same_file(folder):
         for path in sorted(folder.glob("*"), key=lambda path: path.name != name):
-            if path.is_file() and not path.is_symlink():
+            if citable(path) and path.is_file() and not path.is_symlink():
                 for draft in drafts:
                     if draft.is_file() and cmp(path, draft, shallow=False):
                         return path, draft

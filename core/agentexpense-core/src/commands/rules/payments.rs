@@ -676,8 +676,9 @@ impl Ledger {
                 let paid = if entry["rule"]["id"] == rule["id"] {
                     Day::parse(&entry["rule"]["occurrence"])?
                 } else if self.counts(entry, held) {
+                    // One nearest the date the rule waits for never moved it on, so it proves nothing.
                     let paid = schedule.period(Day::parse(&entry["date"])?)?;
-                    if paid == own {
+                    if paid == own || paid >= Day::parse(&held["date"])? {
                         continue;
                     }
                     paid
@@ -1270,9 +1271,13 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
         ledger.settle(&mut rule, &ledger.rules[index], &after["rule"], &others)?;
     }
     if varying {
+        // A payment that covers two rules is listed again for its second one. Its whole
+        // amount says nothing about that rule.
+        let mut listed = BTreeSet::new();
         let history: Vec<_> = ledger
             .actual
             .iter()
+            .filter(|e| listed.insert(string(&e["id"])))
             .filter(|e| e["id"] != after["id"] && !input.ignored.contains(string(&e["id"])))
             .cloned()
             .chain(std::iter::once(after.clone()))

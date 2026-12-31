@@ -106,6 +106,21 @@ async function checkRules({
   );
   await overflow("rule guess");
   await snap("rule-guess");
+  // While the suggestions catch up with the ledger, the bar never promises a save.
+  const matchCall = /\/api\/rules\/match\?/;
+  await page.route(matchCall, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), fresh: false } });
+  });
+  await type("Birch rent 100 " + seed.currency + " ");
+  await expect(guess().getByRole("status")).toHaveText("Suggestions are catching up.");
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
+  await expect(bar).toContainText("Not ready yet. The card says why.");
+  await page.unroute(matchCall);
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  await expect(bar).toContainText("Added at once, without the agent.");
+  await type("Birch rent 100 " + seed.currency);
+  await settled();
   if (width <= 760) {
     const keep = guess().getByLabel("This payment only", { exact: true });
     await checkUsualBar({
