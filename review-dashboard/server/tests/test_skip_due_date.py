@@ -24,7 +24,9 @@ RULE = "f000000000000001"
 URL = "/api/rules/operations/"
 
 
-class SkipDueDateTests(Fixture):
+class RuleLedger(Fixture):
+    """One fictional monthly rule, its payments and the saves that remove them."""
+
     def seed(self, rule, actual=()):
         dump(self.ledger / "data/forecast.json", [rule])
         dump(self.ledger / "data/expenses/2026.json", list(actual))
@@ -41,10 +43,11 @@ class SkipDueDateTests(Fixture):
         rule = snapshot(self.settings)["rules"][0]
         return rule["date"], rule.get("skipped")
 
-    def pay(self, day):
+    def pay(self, day, **choices):
         drafts = Drafts(self.ledger)
         draft = drafts.create("Willow club")
-        queue_usual(self.settings, drafts, draft, dict(rule_id=RULE, date=day))
+        body = {"rule_id": RULE, "date": day, **choices}
+        queue_usual(self.settings, drafts, draft, body)
         result = self.save_add(drafts, draft, draft["proposal"])
         drafts.completed(draft, result)
         return next(e for e in entries(self.load()) if e["id"] == result["entry_id"])
@@ -55,6 +58,62 @@ class SkipDueDateTests(Fixture):
             payment_rule(day), id=digit * 16, date=day, rule=link, **changes
         )
 
+    def delete(self, entry):
+        body = dict(action="delete", entry_id=entry["id"], version=entry_hash(entry))
+        service = Retention(self.settings, Drafts(self.ledger))
+        self.trashed = service.operate(secrets.token_hex(16), body)["item_id"]
+        return self.rule()["date"]
+
+    def restore(self, item):
+        service = Retention(self.settings, Drafts(self.ledger))
+        body = dict(action="restore", item_id=item)
+        return service.operate(secrets.token_hex(16), body)
+
+    def drop(self, entry):
+        """Correct the amount, so the payment no longer belongs to the rule."""
+        return self.correct(entry, amount="9.00")
+
+    def correct(self, entry, *, amount=None, category=None, date=None, kept=False):
+        """Edit entry. The page's warning and the save must name the same due date."""
+        with self.client(worker=False) as client:
+            url = f"/api/entries/{entry['id']}"
+            draft = client.post(url + "/correction-form").json()
+            claim = client.post(f"/api/drafts/{draft['id']}/claim", json={}).json()
+            form = claim["form"]
+            if amount:
+                for leg, sign in zip(form["entry"]["postings"], ("", "-"), strict=True):
+                    leg["amount"] = sign + amount
+            if category:
+                form["entry"]["postings"][0]["account"] = category
+            if date:
+                form["entry"]["date"] = date
+            preview = client.post(
+                f"/api/drafts/{draft['id']}/hand-form",
+                json=dict(claim_token=claim["claim_token"], proposal=form),
+            ).json()
+            body = dict(
+                version=entry_hash(entry),
+                proposal=form,
+                sources=entry["evidence"],
+                approved_accounts=[],
+                reason="",
+            )
+            saved = client.post(
+                url + "/corrections/" + secrets.token_hex(16), json=body
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+        due = self.rule()["date"]
+        if not entry["rule"]:
+            return due
+        status = "kept" if kept else "dropped"
+        self.assertEqual(saved.json()["rule"]["status"], status)
+        self.assertEqual(saved.json()["rule"]["next_due"], due)
+        if not kept:
+            self.assertEqual(preview["forecast_warning"]["next_due"], due)
+        return due
+
+
+class SkipDueDateTests(RuleLedger):
     def test_each_skip_moves_one_date_on_the_rules_own_schedule(self):
         for every, interval, anchor, dates in (
             ("month", 1, 31, ("2026-01-31", "2026-02-28", "2026-03-31", "2026-04-30")),
@@ -204,45 +263,6 @@ class SkipDueDateTests(Fixture):
         self.assertEqual(outcome["next_due"], "2026-11-15")
         rules = documents[self.view / "data/forecast.json"]
         self.assertEqual(rules[0]["date"], "2026-11-15")
-
-    def delete(self, entry):
-        body = dict(action="delete", entry_id=entry["id"], version=entry_hash(entry))
-        service = Retention(self.settings, Drafts(self.ledger))
-        service.operate(secrets.token_hex(16), body)
-        return self.rule()["date"]
-
-    def drop(self, entry):
-        """Correct the amount, so the payment no longer belongs to the rule. The page's
-        warning and the save must name the same due date."""
-        with self.client(worker=False) as client:
-            url = f"/api/entries/{entry['id']}"
-            draft = client.post(url + "/correction-form").json()
-            claim = client.post(f"/api/drafts/{draft['id']}/claim", json={}).json()
-            form = claim["form"]
-            for leg, amount in zip(
-                form["entry"]["postings"], ("9.00", "-9.00"), strict=True
-            ):
-                leg["amount"] = amount
-            preview = client.post(
-                f"/api/drafts/{draft['id']}/hand-form",
-                json=dict(claim_token=claim["claim_token"], proposal=form),
-            ).json()
-            body = dict(
-                version=entry_hash(entry),
-                proposal=form,
-                sources=entry["evidence"],
-                approved_accounts=[],
-                reason="",
-            )
-            saved = client.post(
-                url + "/corrections/" + secrets.token_hex(16), json=body
-            )
-            self.assertEqual(saved.status_code, 200, saved.text)
-        due = self.rule()["date"]
-        self.assertEqual(saved.json()["rule"]["status"], "dropped")
-        self.assertEqual(saved.json()["rule"]["next_due"], due)
-        self.assertEqual(preview["forecast_warning"]["next_due"], due)
-        return due
 
     def test_a_removed_payment_reopens_its_date_after_an_old_skip_of_it(self):
         for remove in (self.delete, self.drop):

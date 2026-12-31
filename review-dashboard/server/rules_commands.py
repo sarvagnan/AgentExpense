@@ -135,12 +135,61 @@ def addition(
     return apply_effect(outcome, facts["rules"], entry)
 
 
+def removal(root, documents, lines, entry, link):
+    """The schedule of one of a payment's rules once the payment is deleted, and whether
+    other payments already cover or passed its due date. None when the rule is gone."""
+    from rules_service import (
+        chosen_links,
+        ignored_entries,
+        not_counted,
+        released_due,
+        released_schedule,
+        skipped_facts,
+        with_second_links,
+    )
+
+    rules = documents[root / "data/forecast.json"]
+    rule = next((r for r in rules if r["id"] == link["id"]), None)
+    if not rule:
+        return None
+    actual = entries(documents)
+    due = schedule = None
+    if link == entry["rule"]:
+        links = chosen_links(lines)
+        due = released_due(entry, rule, links)
+        if links.get(entry["id"], (None,))[0] != link:
+            others = [e for e in actual if e["id"] != entry["id"]]
+            schedule = released_schedule(entry, rule, lines, others)
+    dismissed = not_counted(root, documents, actual, lines)
+    facts = ledger_facts(root, documents, with_second_links(actual, lines), dismissed)
+    facts["skipped"] = skipped_facts(lines, actual)
+    outcome = effect(
+        {
+            "release": dict(
+                entry_id=entry["id"],
+                link=link,
+                ignored=sorted(ignored_entries(lines)),
+                due=due,
+                released_schedule=schedule,
+            )
+        },
+        facts,
+    )
+    return outcome["result"]
+
+
 def correction(root, documents, before, after, lines, chosen, due, schedule):
-    from rules_service import ignored_entries, not_counted, skipped_facts
+    from rules_service import (
+        ignored_entries,
+        not_counted,
+        skipped_facts,
+        with_second_links,
+    )
 
     actual = entries(documents)
     dismissed = not_counted(root, documents, actual, lines)
-    facts = ledger_facts(root, documents, actual, dismissed, before)
+    counted = with_second_links(actual, lines)
+    facts = ledger_facts(root, documents, counted, dismissed, before)
     facts["skipped"] = skipped_facts(lines, [before, *actual])
     outcome = effect(
         {

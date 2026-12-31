@@ -65,6 +65,14 @@ def plan(settings, documents, lines, changes, *, check_source=safe_evidence, mov
         raise ValueError("List each record once.")
     original, _ = rows_by_id(before, root)
     changed = []
+
+    def due(change):
+        link = original.get(change["target"], {}).get("rule")
+        return link["occurrence"] if link else ""
+
+    # The newest due date first, so each payment that leaves its rule takes the rule back
+    # past the ones that left with it, whatever order they were picked in.
+    changes = sorted(changes, key=lambda c: (due(c), c["target"]), reverse=True)
     # Rules first: a payment that changes with its rule still matches it and stays linked.
     for change in sorted(changes, key=lambda c: c["kind"] != "rule"):
         if change["kind"] == "rule":

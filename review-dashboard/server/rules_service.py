@@ -776,6 +776,13 @@ def combined_payments(lines):
     """The entry has one primary link. The same checked change records its second rule."""
     pairs = {}
     for row in lines:
+        if row["kind"] == "retention":
+            # Restore can leave out the second link: another payment covers that date.
+            result = row.get("result") or {}
+            for left in result.get("covered_dates", ()):
+                pair = pairs.get(result["entry_id"])
+                if pair and pair[1] == {k: left[k] for k in ("id", "occurrence")}:
+                    del pairs[result["entry_id"]]
         if row["kind"] != "change":
             continue
         for edit in row.get("entries", []):
@@ -793,6 +800,19 @@ def combined_payments(lines):
                 if due == link["occurrence"] and rule["id"] != link["id"]:
                     pairs[edit["id"]] = (link, dict(id=rule["id"], occurrence=due))
     return pairs
+
+
+def with_second_links(actual, lines):
+    """The payments, with a combined one listed again for its second rule."""
+    pairs = combined_payments(lines)
+    return [
+        *actual,
+        *(
+            dict(e, rule=pairs[e["id"]][1])
+            for e in actual
+            if e["rule"] and pairs.get(e["id"], (None,))[0] == e["rule"]
+        ),
+    ]
 
 
 def saved_links_and_dates(row):

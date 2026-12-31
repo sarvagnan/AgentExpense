@@ -170,6 +170,7 @@ impl<'r> Decisions<'r> {
             }
             match text_of(record, "kind") {
                 "change" => decisions.combine(record),
+                "retention" => decisions.separate(&record["result"]),
                 "correction" => {
                     let link = (&record["after"]["rule"], text_of(record, "entry_id"));
                     decisions.dismissed.remove(&(text_of(link.0, "id"), link.1));
@@ -214,6 +215,18 @@ impl<'r> Decisions<'r> {
         for rule in std::iter::once(text_of(record, "rule_id")).chain(changed) {
             self.reviews.remove(rule);
             self.states.insert(rule, state);
+        }
+    }
+
+    /// Restore can leave out the second link: another payment covers that date.
+    fn separate(&mut self, result: &'r Value) {
+        let entry = text_of(result, "entry_id");
+        for left in list(result, "covered_dates") {
+            if self.combined.get(entry).is_some_and(|pair| {
+                pair.rule == text_of(left, "id") && pair.occurrence == text_of(left, "occurrence")
+            }) {
+                self.combined.remove(entry);
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 //! Project rule effects computed before the checked transaction.
 
-use ::agentexpense_core::commands::rules::payments::{self, Addition, Correction, Ledger};
+use ::agentexpense_core::commands::rules::payments::{self, Addition, Correction, Ledger, Release};
 use pyo3::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use crate::{encode_python, to_python, value_error};
 enum Effect {
     Addition(Box<Addition>),
     Correction(Correction),
+    Release(Release),
     Detect(Value),
     AmountCheck { rule: Value, amount: Value },
 }
@@ -39,6 +40,7 @@ fn rule_effect<'py>(
     let outcome = match effect {
         Effect::Addition(input) => payments::addition(&mut ledger, *input, &mut allocate),
         Effect::Correction(input) => payments::correction(&mut ledger, input),
+        Effect::Release(input) => payments::release(&ledger, input),
         Effect::Detect(day) => ledger
             .detect(&day, &mut allocate)
             .map(|(rules, suggestions)| json!({"rules": rules, "suggestions": suggestions})),

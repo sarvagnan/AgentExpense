@@ -9,6 +9,7 @@ import { formatTimestamp } from "../date-time";
 import { ErrorText, Dialog, PageHeader, Icon, plural } from "../ui";
 import { useInteractionSnapshot } from "./interaction";
 import {
+  restoredText,
   retentionOperation,
   type Limits,
   type RetentionResult as Result,
@@ -328,12 +329,11 @@ export default function Trash() {
               ? null
               : current,
           );
-        const action = result.unlinked_rules
-          ? "restore-unlinked"
-          : (body as { action: string }).action;
+        const { action } = body as { action: string };
+        const outcome = action === "remove" ? action : restoredText(result);
         const receipts = {
           ...completedRef.current,
-          ...Object.fromEntries(ids.map((id) => [id, action])),
+          ...Object.fromEntries(ids.map((id) => [id, outcome])),
         };
         completedRef.current = receipts;
         setCompleted(receipts);
@@ -420,10 +420,8 @@ export default function Trash() {
                 {completed[item.id] ? (
                   completed[item.id] === "remove" ? (
                     "Removed for good."
-                  ) : completed[item.id] === "restore-unlinked" ? (
-                    "Restored. A rule it was linked to has been deleted, so that link was cleared."
                   ) : (
-                    "Restored."
+                    completed[item.id]
                   )
                 ) : (
                   <>Removed for good {formatTimestamp(item.expires_at)}</>

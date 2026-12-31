@@ -25,7 +25,7 @@ pub struct Ledger {
     never_automatic: Vec<String>,
     /// Due dates of each rule whose skip still stands.
     #[serde(default)]
-    skipped: HashMap<String, BTreeSet<String>>,
+    pub(in crate::commands) skipped: HashMap<String, BTreeSet<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +64,16 @@ pub struct Correction {
     /// Where the rule returns when a chosen payment stops counting for it.
     pub due: Option<String>,
     /// The schedule from just before a payment that stops counting for the rule.
+    pub released_schedule: Option<Value>,
+}
+
+/// A payment that leaves the ledger, for one of the rules it is linked to.
+#[derive(Debug, Deserialize)]
+pub struct Release {
+    pub entry_id: String,
+    pub link: Value,
+    pub ignored: BTreeSet<String>,
+    pub due: Option<String>,
     pub released_schedule: Option<Value>,
 }
 
@@ -225,6 +235,31 @@ impl Ledger {
             && self.payer(rule).is_none_or(|payer| {
                 rule["postings"][payer]["account"] == entry["postings"][index]["account"]
             })
+    }
+
+    /// Whether a payment without a link counts for its nearest due date, as when the owner
+    /// matches saved payments (`due_choices` in the server).
+    fn counts(&self, entry: &Value, rule: &Value) -> bool {
+        entry["rule"].is_null()
+            && entry["status"] == "confirmed"
+            && self.same(entry, rule)
+            && self.payee(entry, rule)
+    }
+
+    /// Whether only the category of a payment differs.
+    fn recategorised(&self, before: &Value, after: &Value) -> bool {
+        let uncategorised = |entry: &Value| {
+            let mut entry = entry.clone();
+            for posting in entry["postings"].as_array_mut().into_iter().flatten() {
+                if self.kind(&posting["account"]).is_empty() {
+                    posting["account"] = Value::Null;
+                }
+            }
+            entry
+        };
+        before["date"] == after["date"]
+            && before["description"] == after["description"]
+            && same_postings(&uncategorised(before), &uncategorised(after))
     }
 
     /// The words of a description that can say who was paid. The paying account's own name
@@ -418,6 +453,14 @@ impl Ledger {
             })
     }
 
+    /// The payments that still count without this one.
+    fn others(&self, id: &str, ignored: &BTreeSet<String>) -> Vec<&Value> {
+        self.actual
+            .iter()
+            .filter(|e| e["id"] != id && !ignored.contains(string(&e["id"])))
+            .collect()
+    }
+
     pub(super) fn covered(&self, rule: &Value) -> BTreeSet<String> {
         self.actual
             .iter()
@@ -535,6 +578,12 @@ impl Schedule {
         }
     }
 
+    /// The due date after the one that `day` belongs to.
+    fn following(&self, day: Day) -> Result<Day, Refusal> {
+        let due = self.period(day)?;
+        self.occurrence((due.month() - self.start.month()).div_euclid(self.step) + 1)
+    }
+
     fn advance(&self, rule: &mut Value, through: Day) -> Result<(), Refusal> {
         let index = (through.month() - self.start.month())
             .div_euclid(self.step)
@@ -563,7 +612,7 @@ pub(in crate::commands) fn restore_schedule(rule: &mut Value, schedule: Value) {
 
 impl Ledger {
     /// A payment that moves a rule never makes a skipped date due again.
-    fn step_past_skips(&self, rule: &mut Value) -> Result<(), Refusal> {
+    pub(in crate::commands) fn step_past_skips(&self, rule: &mut Value) -> Result<(), Refusal> {
         let Some(skipped) = self.skipped.get(string(&rule["id"])) else {
             return Ok(());
         };
@@ -572,6 +621,84 @@ impl Ledger {
             Schedule::from_rule(rule)?.advance(rule, due)?;
         }
         Ok(())
+    }
+
+    /// Takes a payment away from its rule: its own due date becomes due again, unless
+    /// another payment covers that date or payments after it already passed it. Returns
+    /// whether one did. `others` are the payments that still count.
+    fn release(
+        &self,
+        rule: &mut Value,
+        link: &Value,
+        others: &[&Value],
+        due: Option<String>,
+        schedule: Option<Value>,
+    ) -> Result<bool, Refusal> {
+        if others.iter().any(|e| e["rule"] == *link) {
+            return Ok(true);
+        }
+        let held = rule.clone();
+        if let Some(due) = due {
+            set_date(rule, json!(due));
+        } else if let Some(schedule) = schedule {
+            restore_schedule(rule, schedule);
+        } else if others.iter().any(|e| {
+            e["rule"]["id"] == link["id"]
+                && string(&e["rule"]["occurrence"]) > string(&link["occurrence"])
+        }) {
+            return Ok(true);
+        } else {
+            let due = json!(string(&rule["date"]).min(string(&link["occurrence"])));
+            set_date(rule, due);
+            let due = Schedule::from_rule(rule)?.occurrence(0)?;
+            set_date(rule, due.value());
+        }
+        self.settle(rule, &held, link, others)
+    }
+
+    /// A changed payment never sends its rule back to a due date that the payments still
+    /// counting for the rule have passed: the first date after them is the earliest. A
+    /// skipped date stays skipped. `link` is the changed payment's: one without a link for
+    /// that same due date does not pay it. Returns whether such payments moved the rule on.
+    fn settle(
+        &self,
+        rule: &mut Value,
+        held: &Value,
+        link: &Value,
+        others: &[&Value],
+    ) -> Result<bool, Refusal> {
+        let due = Day::parse(&rule["date"])?;
+        let mut passed = None;
+        if due < Day::parse(&held["date"])? {
+            let (returned, schedule) = (Schedule::from_rule(rule)?, Schedule::from_rule(held)?);
+            let own = schedule.period(Day::parse(&link["occurrence"])?)?;
+            for entry in others {
+                let paid = if entry["rule"]["id"] == rule["id"] {
+                    Day::parse(&entry["rule"]["occurrence"])?
+                } else if self.counts(entry, held) {
+                    let paid = schedule.period(Day::parse(&entry["date"])?)?;
+                    if paid == own {
+                        continue;
+                    }
+                    paid
+                } else {
+                    continue;
+                };
+                // The two schedules can name different days for one due date.
+                if returned.period(paid)? >= due {
+                    passed = passed.max(Some(schedule.following(paid)?));
+                }
+            }
+        }
+        if let Some(next) = passed {
+            let next = next.min(Day::parse(&held["date"])?);
+            rule["schedule"] = held["schedule"].clone();
+            set_date(rule, next.value());
+        }
+        if rule["date"] != held["date"] {
+            self.step_past_skips(rule)?;
+        }
+        Ok(passed.is_some())
     }
 
     fn candidate(
@@ -1079,6 +1206,8 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     let unchanged =
         (before["date"] == after["date"] || chosen(&before)) && same_postings(&before, &after);
     let kept = unchanged
+        || ledger.recategorised(&before, &after)
+            && ledger.destinations(&after) == ledger.destinations(&rule)
         || ledger.same(&after, &rule)
             && if varying {
                 ledger.simple(&after).is_some()
@@ -1098,6 +1227,7 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     } else {
         Value::Null
     };
+    let others = ledger.others(string(&after["id"]), &input.ignored);
     let mut actual: Vec<_> = ledger
         .actual
         .iter()
@@ -1125,33 +1255,19 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     // A correction that keeps the payment's date and link leaves the schedule alone: it may
     // hold a day the owner chose for this payment.
     let unmoved = kept && (before["date"] == after["date"] || chosen(&before));
-    if let (false, Some(due)) = (kept, input.due) {
-        set_date(&mut rule, json!(due));
-    } else if !kept && actual.iter().any(|entry| entry["rule"] == *link) {
-        // Another payment still covers this due date.
-    } else if let (false, Some(schedule)) = (kept, input.released_schedule) {
-        restore_schedule(&mut rule, schedule);
+    if !kept {
+        ledger.release(&mut rule, link, &others, input.due, input.released_schedule)?;
     } else if !unmoved
         && first_max_by_key(std::iter::once(&before).chain(actual.iter().copied()), key)
             == Some(&before)
     {
-        if kept {
-            actual.push(&after);
-        }
-        if !kept {
-            // Its own due date becomes due again, as after Delete.
-            let due = json!(string(&rule["date"]).min(string(&link["occurrence"])));
-            set_date(&mut rule, due);
-            let due = Schedule::from_rule(&rule)?.occurrence(0)?;
-            set_date(&mut rule, due.value());
-        } else if let Some(latest) = first_max_by_key(actual, key) {
+        actual.push(&after);
+        if let Some(latest) = first_max_by_key(actual, key) {
             set_date(&mut rule, latest["rule"]["occurrence"].clone());
             Schedule::from_rule(&rule)?
                 .advance(&mut rule, Day::parse(&json!(paid_through(latest)))?)?;
         }
-    }
-    if rule["date"] != ledger.rules[index]["date"] {
-        ledger.step_past_skips(&mut rule)?;
+        ledger.settle(&mut rule, &ledger.rules[index], &after["rule"], &others)?;
     }
     if varying {
         let history: Vec<_> = ledger
@@ -1166,6 +1282,22 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     let result = json!({"status": if kept {"kept"} else {"dropped"}, "description": rule["description"], "next_due": rule["date"]});
     ledger.rules[index] = rule;
     Ok(json!({"entry": after, "result": result}))
+}
+
+/// Where a rule goes when a payment linked to it leaves the ledger, and whether other
+/// payments already passed or cover its due date.
+pub fn release(ledger: &Ledger, input: Release) -> Result<Value, Refusal> {
+    let rule = ledger.rules.iter().find(|r| r["id"] == input.link["id"]);
+    let mut rule = rule.ok_or_else(super::missing_facts)?.clone();
+    let others = ledger.others(&input.entry_id, &input.ignored);
+    let passed = ledger.release(
+        &mut rule,
+        &input.link,
+        &others,
+        input.due,
+        input.released_schedule,
+    )?;
+    Ok(json!({"schedule": rule["schedule"], "passed": passed}))
 }
 
 #[cfg(kani)]

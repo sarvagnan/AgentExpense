@@ -105,13 +105,27 @@ settled a saved bill, or two rules at once, keeps its due date.
 A linked payment counts for the due date it names, however late it was paid. It
 does not make the rule stale, or hold back the next payment. Editing the payment's
 date keeps a due date you chose. Delete, or an edit that removes the link, returns
-the rule to where it was before the match; if later payments have moved the rule
-on, Delete makes the payment's own due date due again, as for any payment.
+the rule to where it was before the match.
 
 The same holds for a payment linked when it was added: the rule returns to the due
 date and day it had just before the payment. `released_schedule`
 (`server/rules_service.py`) reads them from the audit. If the schedule has changed
 since, or the audit does not have them, the payment's own due date becomes due again.
+
+A rule never returns to a due date that later payments have passed. Those are the
+payments linked to it, and confirmed payments without a link that have its accounts and
+payee, except those turned down with **Not this payment**. Each counts for its nearest
+due date; one without a link for the removed payment's own due date does not hold the
+rule there. The rule returns to the first due date after them at the earliest, and never
+moves forward. A date that nothing paid after them is still due. `settle` in the core
+(`rules/payments.rs`) decides this for corrections, Delete and changes to several entries.
+
+- A change of category alone keeps the link when the rule has the new category too, even if
+  the amount differs from a fixed rule. A changed amount, payee or paying account is
+  checked against the rule.
+- When a change to several entries takes payments away from their rule, the rule returns to
+  the earliest of their due dates that is after the last payment still counting. The order
+  in which they were selected makes no difference.
 
 ### Skip a due date that was not paid
 
@@ -135,8 +149,8 @@ date offers **Move past last payment** instead.
   payment**. The next due date stays.
 - Correcting, deleting, adding or matching another payment, and **Move past last
   payment**, do not make a date due again while its skip stands. Restore from Trash
-  can, when deleted payments come back in another order. A payment linked to the date ends the skip, so removing that
-  payment does not bring Undo back.
+  does not either, in whatever order payments come back. A payment linked to the date
+  ends the skip, so removing that payment does not bring Undo back.
 
 If two eligible fixed rules have the same due date and the amounts add up
 exactly, choose whether the charge covered both or just the selected rule.
@@ -431,8 +445,12 @@ not a confirmed balance on its closing date; see [statement readers](READERS.md)
 
 Payment removal uses the shared retention service (`make retention`), with the
 ordinary FIFO, ledger lock and strict checks.
-A deleted linked payment returns the rule to the due date it had before the payment. A paid saved bill
-returns with its evidence. Restore pays the same occurrence and clears that bill.
+A deleted linked payment returns the rule to the due date it had before the payment, unless
+later payments have passed it ([details](#choose-which-due-date-a-payment-covered)). A paid
+saved bill returns with its evidence, unless the rule stays past its due date. Restore pays
+the same occurrence and clears that bill. If another payment is linked to that due date by
+then, Restore brings the payment back without its link; the Trash page, the result
+(`covered_dates`) and the saved message say so.
 Both call `recurring.recompute_estimate` on the final actual entries, excluding
 entries in Trash. Historical reversal audit records remain valid and continue to
 exclude their original/reversing entries from payment history. There is no current
