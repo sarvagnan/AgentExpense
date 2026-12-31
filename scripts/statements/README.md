@@ -87,7 +87,8 @@ legacy month-card filenames remain readable.
    the actual postings of a confirmed charge on the same statement.
    A restricted second reading may recover extraction failures and must pass
    the same totals checks.
-4. Apply files the PDF under `Bills/<period-end>/`, writes membership, summary and
+4. Apply files the PDF under `Bills/<period-end>/` (a file there with the same bytes is
+   used again; another file with its name leaves it a free name, `<name>-2`), writes membership, summary and
    reconciliation rows, appends an audit event and commits under the ledger lock.
    The Rust planner builds the whole change from the locked checklist
    before filing anything. The original revision and upload are checked again just

@@ -44,6 +44,9 @@ pub struct State {
     original_name: String,
     upload: String,
     source: String,
+    /// The source is evidence the ledger already holds, so there is nothing to copy.
+    #[serde(default)]
+    filed: bool,
     reconciliation: String,
     opening_day: String,
     entry_template: Value,
@@ -942,10 +945,12 @@ pub(super) fn plan(
     plan.documents = documents;
     plan.audit = audit;
     plan.message = Some(message);
-    plan.evidence.push(EvidenceOperation::Copy {
-        upload: state.upload,
-        target: state.source,
-    });
+    if !state.filed {
+        plan.evidence.push(EvidenceOperation::Copy {
+            upload: state.upload,
+            target: state.source,
+        });
+    }
     Ok(plan)
 }
 

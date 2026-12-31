@@ -388,6 +388,22 @@ class BankApply(Fixture):
                 self.assertEqual((self.head(), records(self.view)), (revision, audit))
                 request.assert_called_once_with(revision)
 
+    def test_a_bank_checklist_is_rebuilt_after_a_later_save_and_keeps_start_date(self):
+        sessions = self.setup_bank(start="2026-01-02")
+        data = b"Date,Description,Amount,Balance,Reference\n2026-01-01,Old Fable purchase,-5.00,100.00,OLD-001\n2026-01-02,Fable Shop,-10.00,90.00,REF-001\n"
+        session = self.read_bank(sessions, data)
+        rules = [item["rule"] for item in session["plan"]["items"]]
+        self.assertIn("pre_start", rules)
+        year = self.ledger / "data/expenses/2026.json"
+        rows = self.load()[year]
+        rows[0]["notes"] = ["A fictional note"]
+        dump(year, rows)
+        self.checkpoint("Change the fictional ledger under the checklist")
+        fresh = sessions.replan_pending(session)
+        self.assertNotIn("replan_kept", fresh)
+        self.assertEqual(fresh["replanned"]["reset"], 0)
+        self.assertEqual([item["rule"] for item in fresh["plan"]["items"]], rules)
+
     def test_bank_apply_summary_membership_assertion_evidence_audit_commit(self):
         sessions = self.setup_bank()
         session = self.read_bank(sessions)

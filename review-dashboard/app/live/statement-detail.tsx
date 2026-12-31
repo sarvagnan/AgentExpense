@@ -732,7 +732,11 @@ export default function StatementDetail({
         const d = await apiS.list(c.signal);
         const target = selectedId.current;
         let selected = d.sessions.find((s) => s.id === target) || null;
-        if (target && !selected && !d.recoverable?.some((s) => s.id === target)) {
+        // Reading one statement rebuilds its checklist when the ledger has changed.
+        if (
+          target &&
+          (selected?.checklist_stale || (!selected && !d.recoverable?.some((s) => s.id === target)))
+        ) {
           try {
             selected = await apiS.get(target, c.signal);
           } catch (e) {
@@ -740,7 +744,9 @@ export default function StatementDetail({
           }
         }
         if (!active.current || c.signal.aborted) return;
-        d.sessions = d.sessions.filter((s) => !s.trashed_at && !isRemoved(s.id));
+        d.sessions = d.sessions
+          .filter((s) => !s.trashed_at && !isRemoved(s.id))
+          .map((s) => (s.id === selected?.id ? selected : s));
         if (selected?.trashed_at || (selected && isRemoved(selected.id))) selected = null;
         setData(d);
         if (selectedId.current === target)
@@ -1604,10 +1610,12 @@ export default function StatementDetail({
                       <strong>{identity(s)}</strong>
                       <span className="statement-session-meta">
                         {status[s.state]} ·{" "}
-                        {s.plan
-                          ? s.plan.items.filter((i) => i.needs_user && !i.decision).length +
-                            " to decide · "
-                          : ""}
+                        {s.checklist_stale
+                          ? "Rows checked again when you open it · "
+                          : s.plan
+                            ? s.plan.items.filter((i) => i.needs_user && !i.decision).length +
+                              " to decide · "
+                            : ""}
                         Started {time(s.client_time || s.created_at)}
                         {id === s.id ? " · Current" : ""}
                       </span>

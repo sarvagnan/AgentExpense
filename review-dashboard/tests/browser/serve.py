@@ -1072,6 +1072,16 @@ def reader_scenario(body: dict):
     )
 
 
+@app.post("/__test/unrelated-change")
+def unrelated_change():
+    """A saved note on the oldest entry of 2026: every open checklist is now out of date."""
+    year = settings.ledger / "data/expenses/2026.json"
+    rows = stored(year)
+    rows[0]["notes"] = [*rows[0]["notes"], "Fictional unrelated note"]
+    update_settings(settings, lambda: {year: rows}, {}, "Fictional unrelated change")
+    return dict(ok=True)
+
+
 @app.post("/__test/reader-file")
 def reader_file(extension: str):
 

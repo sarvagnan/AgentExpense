@@ -3551,27 +3551,8 @@ def create_app(
             )
 
         sessions = statements.purge()
-        reread = False
-        blocked = False
-        for session in sessions:
-            if statements.needs_replan(session):
-                reread = True
-                try:
-                    statements.replan_pending(session, blocking=False)
-                except BlockingIOError:
-                    blocked = True
-                    break
         if view == "queue-v1":
-            if reread:
-                sessions = statements.all()
             items = [statement_queue_item(s) for s in sessions if active(s)]
-            if blocked:
-                # A prior ETag must not suppress the retry while a writer holds
-                # the ledger and the checklist may be out of date.
-                return JSONResponse(
-                    dict(sessions=items, fresh=False),
-                    headers={"Cache-Control": "private, no-store"},
-                )
             return conditional_json(request, dict(sessions=items))
 
         metadata = statement_metadata_cache.committed(
@@ -3585,7 +3566,12 @@ def create_app(
             request,
             dict(
                 **metadata,
-                sessions=[s for s in sessions if active(s)],
+                # Opening a statement rebuilds its checklist; the list only marks it.
+                sessions=[
+                    dict(s, checklist_stale=True) if statements.needs_replan(s) else s
+                    for s in sessions
+                    if active(s)
+                ],
                 recoverable=[
                     s
                     for s in sessions

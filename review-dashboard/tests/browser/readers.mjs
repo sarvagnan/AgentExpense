@@ -84,6 +84,15 @@ export async function runReaderWorkflows({
       .getByRole("combobox", { name: "Decision for " + unmatched.row.description, exact: true })
       .selectOption("pending");
     await expect(page.getByRole("button", { name: "Review apply", exact: true })).toBeEnabled();
+    if (extension === "csv") {
+      // Another save makes the open checklist out of date. The page reads it again by itself.
+      await control("unrelated-change", {});
+      await expect(page.locator(".statement-replanned")).toContainText(
+        "Your earlier choices are kept.",
+      );
+      await expect(matchChoice).toHaveValue(`match:${delayed.candidates[0].entryId}`);
+      await expect(page.getByRole("button", { name: "Review apply", exact: true })).toBeEnabled();
+    }
     await page.locator(".statement-automatic > summary").click();
     await expect(page.locator(".statement-automatic")).toContainText("Covered by opening balances");
     await page.locator(".statement-row-details").first().locator("summary").click();

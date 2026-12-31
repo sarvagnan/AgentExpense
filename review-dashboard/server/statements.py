@@ -39,6 +39,7 @@ from statement_pdf import (
 )
 from statement_rules import (
     MATCH_RULE_VERSION,
+    ledger_start_date,
     plan,
     saved_choices,
     review_dependent_refund,
@@ -181,7 +182,7 @@ def statement_opening(documents, root, statement):
         if statement.get("kind") == "bank"
         else -Decimal(statement["previousBalance"])
     )
-    opening_date = movement_start(statement, read_manifest(root).get("startDate"))
+    opening_date = movement_start(statement, ledger_start_date(documents, root))
     if statement.get("kind") == "bank":
         balance += sum(
             (signed(r) for r in statement["rows"] if r["date"] < opening_date),
@@ -438,114 +439,119 @@ class Statements:
             and "items" in session.get("plan", {})
         ):
             return False
-        if session["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
-            return True
         try:
             current = fingerprint(self.settings.ledger)
         except OSError:
             return False
-        return current != session.get("fingerprint") and current != session.get(
-            "replan_kept"
+        # A change outside the checklist's domains can also refuse Apply as stale.
+        return current != session.get("replan_kept") and (
+            session["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION
+            or current != session.get("fingerprint")
+            or session.get("failure_reason") == "stale_checklist"
         )
 
-    def replan_pending(self, session, *, blocking=True):
+    def stale_advice(self, session):
+        """What works after the ledger changed under this checklist."""
+        refused = dict(session, state="failed", failure_reason="stale_checklist")
+        refused.pop("apply_started", None)
+        return "The ledger changed. " + (
+            "Open this statement again to rebuild its checklist."
+            if self.needs_replan(refused)
+            else "Upload this statement again to rebuild the checklist."
+        )
+
+    def replan_pending(self, session):
         """Rebuild a pending checklist from its stored rows against the current ledger.
 
-        Saved choices the current ledger still allows are kept; the others are reset
-        and those rows are asked again. Apply still checks everything when it saves."""
-        if not self.needs_replan(session):
-            return session
-        identity = session["id"]
-        filed = None
-        with (
-            ledger_lock(self.settings.ledger, blocking=blocking),
-            self.committed(),
-            self.mutex,
-        ):
-            session = self.get(identity, include_discarded=True)
-            if not self.needs_replan(session):
-                return session
-            current = self.current_fingerprint()
-            changed = current != session.get("fingerprint")
-            documents = load(self.ledger)
-            statement = session["statement"]
-            account = statement["account"]
-            on_account = [
-                f
-                for f in documents[self.ledger / "data/card-statements.json"]
-                if f["account"] == account
-            ]
-            filed = next(
-                (f for f in on_account if f["end"] == statement["periodEnd"]), None
-            )
-            if filed:
-                session.update(
-                    state="already_filed",
-                    filed=filed,
-                    error=None,
-                    failure_reason=None,
-                    fingerprint=current,
-                )
-            elif on_account and statement["periodEnd"] <= max(
-                f["end"] for f in on_account
-            ):
-                session.update(
-                    state="failed",
-                    failure_reason="predates_filed",
-                    fingerprint=current,
-                    error="This statement predates the latest filed statement. Resolve the missing history before applying it.",
-                )
-            elif session["plan"].get(
-                "match_rule_version", 0
-            ) >= MATCH_RULE_VERSION and is_fresh(self.ledger, documents):
-                # Setup reads its files again itself when it imports them.
-                session["replan_kept"] = current
-            else:
-                choices = saved_choices(session)
-                try:
-                    fresh = plan(documents, statement, self.ledger)
-                    kept = still_allowed(
-                        choices,
-                        fresh,
-                        documents[self.ledger / "data/accounts.json"]["accounts"],
-                        account,
-                    )
-                    checklist = (
-                        plan(documents, statement, self.ledger, fixed=kept)
-                        if kept
-                        else fresh
-                    )
-                    opening = statement_opening(documents, self.ledger, statement)
-                except (KeyError, ValueError) as error:
-                    # Only a fresh reading can plan it (for example a first-run file read
-                    # before its account existed); keep the session as it is and do not
-                    # try again until the ledger changes once more.
-                    logging.getLogger(__name__).info(
-                        "Pending statement checklist kept: %s", type(error).__name__
-                    )
-                    session["replan_kept"] = current
-                    self.put(session)
-                    return session
-                session.pop("replan_kept", None)
-                session.update(plan=checklist, fingerprint=current, opening=opening)
-                for serial in sorted(set(choices) - set(kept)):
-                    session["decisions"].append(
-                        dict(
-                            serial=serial,
-                            time=now(),
-                            action="reset",
-                            by="ledger changed",
-                        )
-                    )
-                if changed:
-                    session["replanned"] = dict(
-                        time=now(), reset=len(choices) - len(kept)
-                    )
-                if session.get("failure_reason") == "stale_checklist":
-                    session.update(state="review", error=None, failure_reason=None)
-            self.put(session)
+        It reads one committed revision and holds neither the ledger lock nor the mutex
+        while it plans, so saves and other requests never wait for it. A choice or a
+        ledger change made meanwhile starts it again. Saved choices the current ledger
+        still allows are kept; the others are reset and those rows are asked again.
+        Apply still checks everything when it saves."""
+        while self.needs_replan(session):
+            before = self.get(session["id"], include_discarded=True)
+            if not self.needs_replan(before):
+                return before
+            # Read before the documents, so the checklist's pin is never newer than them.
+            current = fingerprint(self.settings.ledger)
+            session = self.replanned(deepcopy(before), self.documents(), current)
+            with self.mutex:
+                latest = self.get(session["id"], include_discarded=True)
+                if latest != before:
+                    session = latest
+                    continue
+                self.put(session)
+            if session["state"] == "already_filed":
+                self.remove_files(session)
+        return session
+
+    def replanned(self, session, documents, current):
+        """The session with its checklist planned again from these documents."""
+        root = self.settings.ledger
+        changed = current != session.get("fingerprint")
+        statement = session["statement"]
+        account = statement["account"]
+        on_account = [
+            f
+            for f in documents[root / "data/card-statements.json"]
+            if f["account"] == account
+        ]
+        filed = next(
+            (f for f in on_account if f["end"] == statement["periodEnd"]), None
+        )
         if filed:
-            self.remove_files(session)
+            session.update(
+                state="already_filed",
+                filed=filed,
+                error=None,
+                failure_reason=None,
+                fingerprint=current,
+            )
+            return session
+        if on_account and statement["periodEnd"] <= max(f["end"] for f in on_account):
+            session.update(
+                state="failed",
+                failure_reason="predates_filed",
+                fingerprint=current,
+                error="This statement predates the latest filed statement. Resolve the missing history before applying it.",
+            )
+            return session
+        if session["plan"].get(
+            "match_rule_version", 0
+        ) >= MATCH_RULE_VERSION and is_fresh(root, documents):
+            # Setup reads its files again itself when it imports them.
+            session["replan_kept"] = current
+            return session
+        choices = saved_choices(session)
+        try:
+            fresh = plan(documents, statement, root)
+            kept = still_allowed(
+                choices,
+                fresh,
+                documents[root / "data/accounts.json"]["accounts"],
+                account,
+            )
+            checklist = plan(documents, statement, root, fixed=kept) if kept else fresh
+            opening = statement_opening(documents, root, statement)
+        except (KeyError, ValueError) as error:
+            # Only a fresh reading can plan it (for example a first-run file read
+            # before its account existed); keep the session as it is and do not
+            # try again until the ledger changes once more.
+            logging.getLogger(__name__).info(
+                "Pending statement checklist kept: %s", type(error).__name__
+            )
+            session["replan_kept"] = current
+            return session
+        session.pop("replan_kept", None)
+        session.update(plan=checklist, fingerprint=current, opening=opening)
+        for serial in sorted(set(choices) - set(kept)):
+            session["decisions"].append(
+                dict(serial=serial, time=now(), action="reset", by="ledger changed")
+            )
+        if changed:
+            session["replanned"] = dict(time=now(), reset=len(choices) - len(kept))
+        if session.get("failure_reason") == "stale_checklist":
+            session.update(state="review", error=None, failure_reason=None)
         return session
 
     def purge(self, *, worker=False):
@@ -1591,14 +1597,12 @@ class Statements:
             if s["state"] not in ("found", "review", "failed") or "plan" not in s:
                 raise ValueError("This statement is not ready to apply.")
             if s.get("failure_reason") == "stale_checklist":
-                raise ValueError(
-                    "The ledger changed. Open this statement again to rebuild its checklist."
-                    if "rows" in s.get("statement", {})
-                    else "Upload this statement again to rebuild the checklist."
-                )
+                raise ValueError(self.stale_advice(s))
             if s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
                 raise ValueError(
                     "Matching rules changed. Open the statement to review it again."
+                    if self.needs_replan(s)
+                    else "Matching rules changed. Upload this statement again."
                 )
             if any(i["needs_user"] and not i["decision"] for i in s["plan"]["items"]):
                 raise ValueError("Decide every row that needs you before applying.")
@@ -1616,9 +1620,7 @@ class Statements:
     def recover_work(self):
         for s in self.all():
             try:
-                self.replan_pending(s, blocking=False)
-            except BlockingIOError:
-                pass  # A later open can upgrade the checklist after the writer finishes.
+                self.replan_pending(s)
             except (OSError, ValueError):
                 logging.getLogger(__name__).exception(
                     "Pending statement checklist could not be refreshed"
@@ -1911,11 +1913,12 @@ class StatementTransaction(Transaction):
                 if pin:
                     pin.check()
         except ValueError as error:
-            raise StaleChecklist(
-                "The ledger changed. Upload this statement again to rebuild the checklist."
-            ) from error
+            raise self.stale() from error
 
-    def pin_targets(self, target, reconciliation):
+    def stale(self):
+        return StaleChecklist(self.drafts.stale_advice(self.draft))
+
+    def pin_targets(self, target, reconciliation, *, filed=False):
         from statement_commands import file_version
 
         def current():
@@ -1924,6 +1927,8 @@ class StatementTransaction(Transaction):
             } | {"statement-paths": repr((target.resolve(), reconciliation.resolve()))}
 
         expected = {str(path): "missing" for path in (target, reconciliation)}
+        if filed:
+            expected[str(target)] = file_version(target)
         expected["statement-paths"] = repr((target.resolve(), reconciliation.resolve()))
         self.target_inputs = WriteInputs(current, expected=expected)
 

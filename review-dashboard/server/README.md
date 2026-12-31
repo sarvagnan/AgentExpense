@@ -365,7 +365,7 @@ source citations, signed bank summaries, overlap and start-date rules.
 
 | Method/path | Purpose |
 | --- | --- |
-| GET `api/statements` | Sessions, filed summaries, declared accounts and reader descriptions |
+| GET `api/statements` | Sessions (`checklist_stale` when the ledger changed since the checklist was made), filed summaries, declared accounts and reader descriptions |
 | GET `api/statements?view=queue-v1` | Active session IDs, status, filename, creation time, error, duplicate and Trash markers, and statement captions for Queue and Add |
 | POST `api/statements` | Multipart `file` (configured PDF/CSV/XLSX/XLS or personal format, at most 25 MiB), `client_time`, `client_zone` |
 | GET `api/statements/filed/{end}` | Stored summary and reconciliation rows |
@@ -421,7 +421,8 @@ late reader results cannot resurrect a discarded or restored generation.
 The worker rechecks that state under the ledger lock immediately before mutation.
 Once the checked transaction starts it finishes or rolls back, preserving the
 existing transaction guarantees. Stale fingerprints return `failure_reason:
-stale_checklist`, keep the old choices, and refuse another Apply on that checklist.
+stale_checklist`, keep the old choices, and refuse another Apply on that checklist
+until opening the statement has rebuilt it.
 Stored rows include entry links and conversion notes only where actual membership
 and recorded notes establish them; no historical matching rule is inferred.
 

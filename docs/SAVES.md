@@ -71,7 +71,8 @@ and a build publishes only while its revision is still wanted).
   A no-op catch-up or backfill keeps its receipt in `drafts/rules/` without a new
   ledger revision. A queued bill uses its draft ID, stages its compressed evidence,
   and completes from the saved receipt on restart.
-- **Statements.** Reading and checklists use a pinned export; the checklist pin is the
+- **Statements.** Reading uses a pinned export, and rebuilding a checklist reads one
+  committed revision; the checklist pin is the
   incarnation and the accounts, entries, rules and statements change numbers, so audit-only
   saves and price updates do not ask for the upload again. Apply replays by session ID and
   generation; the receipt is checked before the ledger-check and stale refusals. The card
@@ -424,10 +425,14 @@ copy, never a transient found state. Hint reads return a blank hint during rollb
 read/parse errors; locked save validation is unchanged.
 
 A pending statement checklist is rebuilt from its stored rows at startup, when
-it is opened or listed, and before Apply, whenever it was made under an earlier
-matching rule or over a ledger that has changed since (including after an Apply
-refused as stale), under the ledger lock. A list skips a rebuild while a save holds
-the lock. Saved row choices the current ledger still offers are kept and stay
+it is opened, before a row decision and before Apply, whenever it was made under an
+earlier matching rule or over a ledger that has changed since (including after an
+Apply refused as stale). The rebuild plans from one committed revision without the
+ledger lock or the statements mutex, so a save, the list and other requests never
+wait for it; a choice or a ledger change made meanwhile starts it again. The list
+never rebuilds: it marks an out-of-date checklist with `checklist_stale`, and the
+page then reads that statement by itself if it is open. Until then its state in the
+list and in Queue is the stored one. Saved row choices the current ledger still offers are kept and stay
 reserved; a match whose entry is no longer a candidate, an account no longer
 declared, or a choice for a row that now settles by itself is reset with a
 `ledger changed` history line, and the statement says how many rows to decide
@@ -437,7 +442,7 @@ statements) a ledger change leaves the checklist to setup's own re-read at
 import, and a checklist that only a fresh reading can plan is kept as it is; both
 are retried only after the ledger changes again. Apply refuses once when its rebuild changed
 the checklist, so the owner sees it first. An accepted Apply keeps its checklist;
-only a session without stored rows asks for a fresh upload.
+only a checklist that cannot be rebuilt from its stored rows asks for a fresh upload.
 
 Setup import consumes the same committed-session event for ordinary saves, local
 Retry, shelf Retry and recovery. It merges the real applied sessions before

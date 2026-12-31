@@ -3,6 +3,7 @@
 from collections import Counter
 from decimal import ROUND_FLOOR, Decimal
 import re
+from ledger_manifest import read_manifest
 from reconcile_statement import merchant_name as normal
 from statement_readers import money_text
 from reconcile_statement import (
@@ -216,17 +217,22 @@ def _reversal(pair, by_id, account, currency, amount):
     ] + [posting(account, money_text(amount), currency)]
 
 
+def ledger_start_date(documents, root):
+    """The ledger's startDate: committed documents hold the settings, an export has a file."""
+    manifest = documents.get(root / "ledger.json") or read_manifest(root)
+    return manifest.get("startDate")
+
+
 def plan(documents, statement, root, *, fixed=None):
     fixed = fixed or {}
     if statement.get("kind") == "bank":
         from reconcile_bank import bank_plan
-        from ledger_manifest import read_manifest
 
         result = bank_plan(
             documents,
             statement,
             root,
-            read_manifest(root).get("startDate"),
+            ledger_start_date(documents, root),
             fixed=fixed,
             reserved=fixed_matches(fixed),
         )

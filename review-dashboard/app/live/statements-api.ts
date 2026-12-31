@@ -90,6 +90,8 @@ export type StatementSession = {
   failure_reason?: string;
   checklist_revision?: string;
   replanned?: { time: string; reset: number };
+  /** The list only: the ledger changed since this checklist was made. Opening it rebuilds it. */
+  checklist_stale?: boolean;
   error: string | null;
   waiting: string | null;
   statement?: {
