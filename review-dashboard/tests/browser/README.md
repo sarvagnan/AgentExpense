@@ -550,6 +550,11 @@ and 30-second Trash poll; a server clock double checks Saved/Trash expiry bounda
 movement through Explorer and Journal rows across sorting, filtering and data
 replacement, and Explorer search focus and typing through a held data reload.
 
+`BROWSER_FOCUS=explorer-search` puts a long fictional history before the persona's entries
+in the page's data. It searches every month by words, notes, references and exact amounts,
+limits by account and date, and checks reload, Back, and the rows and scroll position after
+Edit. It then opens entries in a long account history and counts the rows drawn again.
+
 `BROWSER_FOCUS=first-run` runs the same setup scenarios as the default matrix.
 `/__test/first-run` installs a fresh SQLite ledger in the persona's own currency and
 locale, then `{restore:true}` puts the persona's store back. The path runs through the

@@ -48,6 +48,8 @@ type PickerProps = {
   onChange: (account: string, detail?: CreatedAccount) => void;
   attributes?: AriaAttributes;
   label?: string;
+  /** Shown while no account is chosen. */
+  placeholder?: string;
   only?: "category" | "payment";
   hint?: string;
   existing?: boolean;
@@ -144,6 +146,7 @@ export function AccountPicker({
   onChange,
   attributes,
   label = "Account",
+  placeholder = "Choose",
   only,
   hint,
   existing,
@@ -520,7 +523,7 @@ export function AccountPicker({
         data-unsettled={unsettled || undefined}
         value={opened || unsettled ? (query ?? "") : selectedLabel}
         title={value}
-        placeholder={opened ? selectedLabel || "Search" : "Choose"}
+        placeholder={opened ? selectedLabel || "Search" : placeholder}
         autoComplete="off"
         spellCheck={false}
         readOnly={readOnly || creating !== null}

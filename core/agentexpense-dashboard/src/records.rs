@@ -329,6 +329,8 @@ impl Json for Row<'_> {
             writer.field("sourceReference", transaction.reference());
             writer.field("classification", transaction.classification());
             writer.field("originalAmount", record.original_amount());
+            writer.field("notes", transaction.notes());
+            writer.field("references", transaction.references());
             writer.field("fuelLog", record.fuel.as_ref());
             writer.key("postings");
             writer.array(|writer| {

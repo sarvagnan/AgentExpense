@@ -35,6 +35,8 @@ const BOUGHT = {
   sourceReference: "",
   classification: "",
   originalAmount: "",
+  notes: [],
+  references: [],
   fuelLog: null,
   postings: [
     { account: "Expenses:Garden", amount: 549, currency: "INR", label: "Garden" },

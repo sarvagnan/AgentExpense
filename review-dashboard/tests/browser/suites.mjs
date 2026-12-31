@@ -13,6 +13,7 @@ import { runAccountGroups, runAccountTotals } from "./account-groups.mjs";
 import { runFirstRun } from "./first-run.mjs";
 import { runStatementPoll } from "./statement-poll.mjs";
 import { runViewTiming } from "./view-timing.mjs";
+import { runExplorerSearch } from "./explorer-search.mjs";
 import { runVarying } from "./varying.mjs";
 import { runPaymentMatches } from "./payment-matches.mjs";
 import { runAgentSignIn } from "./agent-sign-in.mjs";
@@ -51,6 +52,7 @@ const afterLedgerCheck = [
   runLightSave,
   runRetention,
   runViewTiming,
+  runExplorerSearch,
   runAccountGroups,
   runVarying,
   runFirstRun,
@@ -86,6 +88,7 @@ const fullSuites = [
   ].map(profiled),
   (tools, timed) => ashaDesktop(tools) && profiled(runStatementPoll)(tools, timed),
   profiled(runViewTiming),
+  profiled(runExplorerSearch),
   profiled(runAccountGroups),
   (tools, timed) => ashaDesktop(tools) && profiled(runAccountTotals)(tools, timed),
   profiled(runVarying),
@@ -116,6 +119,7 @@ export const focusedSuites = {
   },
   "confirmed-balances": { runs: [runConfirmedBalances], recordErrors: true },
   corrections: { runs: [profiled(runCorrections)], trace: true },
+  "explorer-search": { runs: [runExplorerSearch], trace: true, recordErrors: true },
   finish: { runs: [profiled(runFinish)], trace: true },
   "first-run": { runs: [profiled(runFirstRun)], trace: true, recordErrors: true },
   "fix-in-words": { runs: [runFixInWords, runOwnerTools], recordErrors: true },

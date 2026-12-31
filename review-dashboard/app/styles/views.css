@@ -1218,6 +1218,56 @@ main.loading-state > div {
 .matching-total span {
   color: var(--text-secondary);
 }
+.matching-total strong {
+  color: var(--text);
+}
+
+/* Explorer's search through every month: its limits, and the button that draws more rows. */
+.search-filters > summary {
+  padding: 12px var(--space-4);
+  cursor: pointer;
+  font: var(--text-body-strong);
+  overflow-wrap: anywhere;
+}
+@media (min-width: 761px) {
+  .search-filters > summary {
+    display: none;
+  }
+}
+.search-limits {
+  display: grid;
+  grid-template-columns: minmax(0, 320px) repeat(2, minmax(0, 168px));
+  align-items: start;
+  gap: var(--space-3);
+  padding: 10px var(--space-4);
+}
+.search-limit-date {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.search-limits .field {
+  width: 100%;
+  min-width: 0;
+}
+.more-results {
+  width: 100%;
+  min-height: 44px;
+  border-top: 1px solid var(--separator);
+}
+.entry-notes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .search-limits {
+    padding-top: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .search-limits .account-picker {
+    grid-column: 1 / -1;
+  }
+}
 
 /* Phone entry lists: identity first, then date and aligned amounts. Keep the
    actual table cells and links so row menus and keyboard navigation still work. */
@@ -1991,6 +2041,10 @@ main.loading-state > div {
     grid-column: 1;
     grid-row: 1;
     align-self: center;
+  }
+  /* "21 Oct" over "2026". */
+  .entries-table td.with-year {
+    white-space: normal;
   }
   .entries-table .col-description {
     grid-column: 2;

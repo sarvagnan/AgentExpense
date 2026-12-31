@@ -12,6 +12,7 @@ import { hasExtension } from "./ledger-modules.mjs";
 export const DASHBOARD_WIRE_VERSION = 2;
 
 const EMPTY_SOURCES = Object.freeze([]);
+const EMPTY_TEXTS = Object.freeze([]);
 
 function sourceKindFromFirst(source) {
   if (!source) return "Derived";
@@ -191,6 +192,8 @@ function makeRecord(
   sourceReference,
   classification,
   originalAmount,
+  notes,
+  references,
   fuelLog,
   postings,
   extensions,
@@ -223,6 +226,8 @@ function makeRecord(
     sourceReference,
     classification,
     originalAmount,
+    notes,
+    references,
     fuelLog,
     postings,
     extensions,
@@ -261,6 +266,8 @@ function hydrateTransaction(packed, sequence, ctx, recurringOut) {
   const provenance = extras !== null && extras.pr !== undefined ? extras.pr : null;
   const sourceRef = extras?.r || "";
   const origAmt = extras?.o || "";
+  const notes = extras?.n || EMPTY_TEXTS;
+  const references = extras?.rf || EMPTY_TEXTS;
   const reimbGroup = extras?.rg || "";
   const reimbLabel = extras?.rl || "";
 
@@ -332,6 +339,8 @@ function hydrateTransaction(packed, sequence, ctx, recurringOut) {
         sourceRef,
         classification,
         origAmt,
+        notes,
+        references,
         fuelLog,
         postings,
         extensions,
@@ -405,6 +414,8 @@ function hydrateTransaction(packed, sequence, ctx, recurringOut) {
         sourceRef,
         classification,
         origAmt,
+        notes,
+        references,
         fuelLog,
         postings,
         extensions,
@@ -481,6 +492,8 @@ function hydrateTransaction(packed, sequence, ctx, recurringOut) {
         sourceRef,
         classification,
         origAmt,
+        notes,
+        references,
         fuelLog,
         postings,
         extensions,
@@ -669,6 +682,8 @@ function hydrateTransaction(packed, sequence, ctx, recurringOut) {
     sourceRef,
     classification,
     origAmt,
+    notes,
+    references,
     hasCustomExt ? computeFuelLog(ctx.hasFuel, extensions, postings, classification, source) : null,
     postings,
     extensions,

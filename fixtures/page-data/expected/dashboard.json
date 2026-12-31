@@ -4805,6 +4805,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -4870,6 +4872,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -4923,6 +4927,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -4970,6 +4976,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5017,6 +5025,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5066,6 +5076,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5115,6 +5127,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5165,6 +5179,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5214,6 +5230,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5261,6 +5279,8 @@
       "sourceReference": "4",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5308,6 +5328,8 @@
       "sourceReference": "L-1",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5355,6 +5377,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5402,6 +5426,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5457,6 +5483,8 @@
       "sourceReference": "",
       "classification": "user-confirmed fuel expense",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": {
         "litres": 8.5,
         "tripKm": 240,
@@ -5511,6 +5539,8 @@
       "sourceReference": "",
       "classification": "user-confirmed; match from fuel log",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": {
         "litres": 9,
         "tripKm": null,
@@ -5565,6 +5595,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5612,6 +5644,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5659,6 +5693,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5706,6 +5742,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5753,6 +5791,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5802,6 +5842,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5852,6 +5894,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5913,6 +5957,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "20.0 EUR",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -5970,6 +6016,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6019,6 +6067,15 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [
+        "Shared with Zoë.",
+        "Half is hers."
+      ],
+      "references": [
+        "ref 7",
+        "A1",
+        "A2"
+      ],
       "fuelLog": null,
       "postings": [
         {
@@ -6067,6 +6124,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6117,6 +6176,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6166,6 +6227,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6215,6 +6278,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6268,6 +6333,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6315,6 +6382,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6362,6 +6431,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6417,6 +6488,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6466,6 +6539,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6513,6 +6588,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6566,6 +6643,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6613,6 +6692,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6677,6 +6758,8 @@
       "sourceReference": "",
       "classification": "Pending receipt",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6724,6 +6807,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6771,6 +6856,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6818,6 +6905,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6865,6 +6954,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {
@@ -6923,6 +7014,10 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [
+        "Z9"
+      ],
       "fuelLog": null,
       "postings": [
         {
@@ -6970,6 +7065,8 @@
       "sourceReference": "",
       "classification": "",
       "originalAmount": "",
+      "notes": [],
+      "references": [],
       "fuelLog": null,
       "postings": [
         {

@@ -6,25 +6,30 @@ const sign = (type: "group" | "decimal", locale?: string) =>
   new Intl.NumberFormat(locale).formatToParts(12345678.5).find((part) => part.type === type)?.value;
 export const decimalSign = (locale?: string) => sign("decimal", locale) ?? ".";
 
-/** Reads an amount as typed in the ledger's locale, checked against the currency's minor units. */
-export function parseAmount(text: string, currency: string, locale = ledgerLocale()) {
-  const typed = text.trim().replace(/^−/, "-");
-  if (!typed) return { value: null as string | null, error: "" };
+/** A number as typed in the ledger's locale, in plain digits, or null for other text. */
+export function readNumber(text: string, locale = ledgerLocale()) {
   const decimal = decimalSign(locale),
     group = sign("group", locale);
-  const [whole, fraction, ...extra] = typed.split(decimal);
+  const [whole, fraction, ...extra] = text.trim().replace(/^−/, "-").split(decimal);
   // Spaces group digits in every locale. A comma or point does only where the locale says so.
   const groups = whole.split(/\s/).flatMap((part) => (group ? part.split(group) : [part]));
   const grouped = groups.join(",");
   const plain = groups.join("") + (fraction === undefined ? "" : "." + fraction);
-  if (
-    extra.length ||
+  return extra.length ||
     (groups.length > 1 && !/^-?(\d{1,3}(,\d{3})+|\d{1,2}(,\d{2})+,\d{3})$/.test(grouped)) ||
     !/^-?\d+(\.\d+)?$/.test(plain)
-  )
-    return { value: null, error: `Enter a number, such as 1840${decimal}25.` };
+    ? null
+    : plain;
+}
+
+/** Reads an amount as typed in the ledger's locale, checked against the currency's minor units. */
+export function parseAmount(text: string, currency: string, locale = ledgerLocale()) {
+  if (!text.trim()) return { value: null as string | null, error: "" };
+  const plain = readNumber(text, locale);
+  if (plain === null)
+    return { value: null, error: `Enter a number, such as 1840${decimalSign(locale)}25.` };
   const allowed = minorUnits(currency);
-  if ((fraction?.length ?? 0) > allowed)
+  if ((plain.split(".")[1]?.length ?? 0) > allowed)
     return {
       value: null,
       error: allowed

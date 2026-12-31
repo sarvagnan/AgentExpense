@@ -60,6 +60,9 @@ export type DashboardTransaction = {
   sourceReference: string;
   classification: string;
   originalAmount: string;
+  notes: string[];
+  /** The payment or bank reference and the order numbers printed on the evidence. */
+  references: string[];
   fuelLog: { litres: number; tripKm: number | null; confirmed: boolean } | null;
   postings: {
     account: string;

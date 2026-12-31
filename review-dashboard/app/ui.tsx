@@ -13,6 +13,7 @@ import {
   type KeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -360,15 +361,18 @@ export function SearchField({
   );
 }
 
-/** Previous / month pop-up / next. */
+/** Previous / month pop-up / next. With `everyMonth`, the pop-up also offers all months together. */
+export const ALL_MONTHS = "all";
 export function MonthStepper({
   months,
   value,
   onChange,
+  everyMonth = false,
 }: {
   months: string[];
   value: string;
   onChange: (value: string) => void;
+  everyMonth?: boolean;
 }) {
   const index = months.indexOf(value);
   return (
@@ -387,9 +391,9 @@ export function MonthStepper({
         <Icon name="calendar" />
         <span className="sr-only">Month</span>
         <select value={value} onChange={(event) => onChange(event.target.value)}>
-          {[...months].reverse().map((key) => (
+          {[...(everyMonth ? [ALL_MONTHS] : []), ...[...months].reverse()].map((key) => (
             <option key={key} value={key}>
-              {monthLong(key)}
+              {key === ALL_MONTHS ? "All months" : monthLong(key)}
             </option>
           ))}
         </select>
@@ -399,7 +403,7 @@ export function MonthStepper({
         className="icon-button"
         aria-label="Next month"
         title="Next month (])"
-        disabled={index >= months.length - 1}
+        disabled={index < 0 || index >= months.length - 1}
         onClick={() => onChange(months[index + 1])}
       >
         <Icon name="chevron-right" />
@@ -519,22 +523,33 @@ export function useRowNavigation<T>(
     },
     [rows, idOf, columns, textOf, moveTo],
   );
-  const rowProps = (row: T) => {
-    const id = idOf(row);
-    return {
-      "data-row-id": id,
-      tabIndex: id === tabStop ? 0 : -1,
-      ref: (element: HTMLElement | null) => {
-        if (element) elements.current.set(id, element);
-        else elements.current.delete(id);
-      },
-    };
-  };
+  const register = useCallback((id: string, element: HTMLElement | null) => {
+    if (element) elements.current.set(id, element);
+    else elements.current.delete(id);
+  }, []);
+  const rowProps = (row: T) => navigationRow(idOf(row), idOf(row) === tabStop, register);
   const focusRow = useCallback(
     (id: string, preventScroll = false) => elements.current.get(id)?.focus({ preventScroll }),
     [],
   );
-  return { onKeyDown, rowProps, focusRow, setCursor };
+  return { onKeyDown, rowProps, focusRow, setCursor, tabStop, register };
+}
+
+type RegisterRow = (id: string, element: HTMLElement | null) => void;
+/** What makes an element one row of `useRowNavigation`. A memoized row builds it from stable props. */
+export const navigationRow = (id: string, tabbable: boolean, register: RegisterRow) => ({
+  "data-row-id": id,
+  tabIndex: tabbable ? 0 : -1,
+  ref: (element: HTMLElement | null) => register(id, element),
+});
+
+/** The latest value, for handlers that must stay the same object between renders. */
+export function useLatest<T>(value: T): RefObject<T> {
+  const latest = useRef(value);
+  useLayoutEffect(() => {
+    latest.current = value;
+  });
+  return latest;
 }
 
 export function ErrorText({ children, ...props }: ComponentPropsWithRef<"p">) {
@@ -549,6 +564,27 @@ export function plainClick(
   event: Pick<MouseEvent, "button" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">,
 ) {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
+/** Props of a `details` that is always open on screens that match `wide`, and closed until opened elsewhere. */
+export function useWideOpen(wide: string) {
+  const [matches, setMatches] = useState(
+    () => typeof matchMedia === "undefined" || matchMedia(wide).matches,
+  );
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const media = matchMedia(wide);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [wide]);
+  return {
+    open: matches || expanded,
+    onToggle: (event: React.ToggleEvent<HTMLDetailsElement>) => {
+      if (!matches) setExpanded(event.currentTarget.open);
+    },
+  };
 }
 
 /** A selected cell fragment should finish its browser gesture without opening details. */
@@ -595,6 +631,9 @@ type MenuState = {
  * the row; it outlines the clicked row without changing the selection, and the arrow keys,
  * Return and Esc work as in a Mac menu.
  */
+/** Opens the menu from the keyboard (Shift-F10 or the Menu key) for the focused row. */
+const keyOpens = (event: KeyboardEvent<HTMLElement>) =>
+  event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
 export function useContextMenu() {
   const [menu, setMenu] = useState<MenuState | null>(null);
   const close = useCallback((restoreFocus = true) => {
@@ -645,9 +684,6 @@ export function useContextMenu() {
       restore: button,
     });
   }, []);
-  /** Opens the menu from the keyboard (Shift-F10 or the Menu key) for the focused row. */
-  const keyOpens = (event: KeyboardEvent<HTMLElement>) =>
-    event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
   const element = menu && <ContextMenu {...menu} onClose={close} />;
   return { open, openBelow, close, element, keyOpens };
 }
@@ -1114,12 +1150,18 @@ export const accountLabel = (path: string) => {
   return (parts.length > 1 ? parts.slice(1) : parts).join(" · ");
 };
 
-/** A permalink retains this view's filters, sort and account, replacing only the entry. */
-export function entryHref(id: string) {
+/** This view's address with its filters, sort and account, and no entry. */
+export function viewAddress() {
   const url = new URL(
     typeof window === "undefined" ? `${import.meta.env.BASE_URL}explorer/` : window.location.href,
     "http://localhost",
   );
+  url.searchParams.delete("entry");
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+/** A permalink retains this view's filters, sort and account, replacing only the entry. */
+export function entryHref(id: string, address = viewAddress()) {
+  const url = new URL(address, "http://localhost");
   url.searchParams.set("entry", id);
   return `${url.pathname}${url.search}${url.hash}`;
 }
@@ -1128,15 +1170,20 @@ export const entryUrl = (id: string) => new URL(entryHref(id), window.location.h
 /** Ordinary activation opens the panel; modified and middle clicks retain native link behavior. */
 export function EntryLink({
   entryId,
+  address,
   onOpen,
   onKeyDown,
   ...props
-}: Omit<ComponentPropsWithRef<"a">, "href" | "onClick"> & { entryId: string; onOpen: () => void }) {
+}: Omit<ComponentPropsWithRef<"a">, "href" | "onClick"> & {
+  entryId: string;
+  address?: string;
+  onOpen: () => void;
+}) {
   return (
     <a
       {...props}
       {...entryDragProps}
-      href={entryHref(entryId)}
+      href={entryHref(entryId, address)}
       onClick={(event) => {
         event.stopPropagation();
         if (!plainClick(event)) return;
@@ -1162,6 +1209,71 @@ export function EntryLink({
   );
 }
 
+type EntryRowActions = {
+  open: (id: string) => void;
+  menu: (
+    event: ReactMouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>,
+    id: string,
+    row: HTMLElement | null,
+  ) => void;
+};
+/** What a memoized entry row needs. Only `selected` and `tabbable` change when an entry opens or
+ * closes, so a long list draws just those rows again. */
+export type EntryRowProps = {
+  selected: boolean;
+  tabbable: boolean;
+  register: RegisterRow;
+  /** From `viewAddress`: a change of filters gives every row its new link. */
+  address: string;
+  actions: RefObject<EntryRowActions>;
+};
+
+export function EntryRow({
+  entryId,
+  selected,
+  actions,
+  ...props
+}: Omit<ComponentPropsWithRef<"tr">, "onClick" | "onContextMenu"> &
+  Pick<EntryRowProps, "selected" | "actions"> & { entryId: string }) {
+  return (
+    <tr
+      {...props}
+      className="interactive"
+      data-selected={selected}
+      onClick={(event) => {
+        if (!hasSelectedText(event)) actions.current.open(entryId);
+      }}
+      onContextMenu={(event) => actions.current.menu(event, entryId, event.currentTarget)}
+    />
+  );
+}
+
+export function EntryRowLink({
+  entryId,
+  selected,
+  tabbable,
+  register,
+  actions,
+  ...props
+}: EntryRowProps &
+  Omit<ComponentPropsWithRef<"a">, "href" | "onClick" | "onKeyDown"> & { entryId: string }) {
+  return (
+    <EntryLink
+      {...props}
+      {...navigationRow(entryId, tabbable, register)}
+      entryId={entryId}
+      className="row-open"
+      aria-current={selected ? "true" : undefined}
+      aria-controls="transaction-inspector"
+      onOpen={() => actions.current.open(entryId)}
+      onKeyDown={(event) => {
+        if (keyOpens(event))
+          actions.current.menu(event, entryId, event.currentTarget.closest("tr"));
+      }}
+    />
+  );
+}
+
 const scrollMemory = new Map<string, string>();
 export function sessionRead(key: string) {
   try {
@@ -1181,11 +1293,11 @@ export function sessionWrite(key: string, value: string) {
 
 /**
  * Keeps a view's scroll position across reloads and returns to it, and brings the selected row
- * into view when the page opens on one.
+ * into view when the page opens on one. Without a key it does nothing.
  */
 export function useScrollMemory(key: string, selectedSelector?: string) {
   useLayoutEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !key) return;
     const storageKey = `ledger-scroll:${key}`;
     const saved = Number(sessionRead(storageKey) || 0);
     const selected = selectedSelector

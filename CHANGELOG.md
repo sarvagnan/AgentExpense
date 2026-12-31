@@ -12,6 +12,11 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- **Explorer**'s search looks through every month, by description, note, account, category, reference or exact amount, with account and date filters. Pick a month to search only that month.
+- Entry details show notes and payment or order numbers.
+
 ### Changed
 
 - Choose accounts and categories from one searchable list. It suggests likely ones, lets you browse by group and can create a new category in place. Text that names no account stays in the field, and the form asks you to settle it before saving.
@@ -24,6 +29,8 @@ that fails and keep its output.
 - **Forecast** shows variable spending so far this month, the usual amount by this day and what is still expected.
 - In **Add**, the main button of a usual payment is in the save bar, so on a phone it is in view as soon as the payment is recognised. The bar names the payment or says what is still missing, and pressing that text goes to it.
 - **Add** guesses from all earlier entries that resemble your words, and from what you typed for them, instead of copying the last one. An order gets the shop's category rather than one item's. An amount is filled in only when it repeats. Repayments, card bills, rewards and top-ups name the account the money went to or came from.
+- A number in **Explorer**'s search finds that exact amount, not part of one.
+- **Find Its Entries in Explorer** lists the account's entries from every month.
 - In **Add**, typing the whole name of a rule opens its usual payment, also when other rules share the words.
 
 ### Fixed
@@ -46,6 +53,7 @@ that fails and keep its output.
 - **Just added** and **Fix in words** no longer show the agent's exit code, and questions about a rule show dates and amounts as the rest of the page does.
 - In **Add**, counts and names such as "2 tickets", "order 3" or "at 24 Oaks" are no longer read as the amount, and a person is no longer guessed as the one who paid.
 - A payment date chosen just as a usual payment appears in **Add** no longer returns to today.
+- Opening and closing an entry in a long account history no longer redraws every row.
 - `make service` installs the unit named in `local.json`, and refuses to take over `expense-dashboard.service` from another installation.
 
 ### Upgrade notes
