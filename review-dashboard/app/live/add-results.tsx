@@ -138,14 +138,13 @@ export function useAddResults(live: LiveDrafts) {
           if (item.type === "statement")
             return { ...item, value: live.statements.find((s) => s.id === item.id) || found };
           const listed = live.drafts.find((d) => d.id === item.id);
-          // The Queue list may still show the draft before its save was acknowledged.
-          return {
-            ...item,
-            value:
-              hasPaymentReceipt(found) && listed?.state !== "added" && !listed?.trashed_at
-                ? found
-                : listed || found,
-          };
+          // The Queue list may still show the draft before it was sent, or before its save was
+          // acknowledged.
+          const behind =
+            !listed?.trashed_at &&
+            (listed?.state === "editing" ||
+              (hasPaymentReceipt(found) && listed?.state !== "added"));
+          return { ...item, value: behind && found ? found : listed || found };
         })
         .filter(
           (item): item is VisitResult & { value: Draft | StatementQueueItem } => !!item.value,

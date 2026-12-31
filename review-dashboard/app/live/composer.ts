@@ -1036,6 +1036,7 @@ export function useComposer(active: boolean) {
       }
       if (usual) {
         finishUsual(sentId, submitted);
+        draftsChanged();
         return true;
       }
       if (current.current.id === sentId)

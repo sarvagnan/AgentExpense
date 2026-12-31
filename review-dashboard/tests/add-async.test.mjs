@@ -1012,6 +1012,37 @@ test("Add uses a live statement caption and fetches the filed result when it lea
   }
 });
 
+test("A payment just accepted is being saved, though the list still has it unsent", async () => {
+  const sent = { id, state: "queued", text: "Rent 900", usual_payment: { rule_id: "r" } };
+  const h = resultsHarness({
+    "./api": { isRemoved: () => false, isStopped: () => false, api: { get: async () => sent } },
+    "./add-visit": { readVisit: () => [{ id, type: "draft" }] },
+  });
+  const live = { drafts: [{ id, state: "editing", text: "Rent 900" }], statements: [] };
+  try {
+    h.render((m) => m.useAddResults(live));
+    await h.settle();
+    assert.deepEqual(h.current[0].value, sent);
+  } finally {
+    h.close();
+  }
+});
+
+test("Queue is read again as soon as a usual payment is accepted", async () => {
+  let reads = 0;
+  const server = sharedServer({ "./use-drafts": { draftsChanged: () => reads++ } }),
+    page = await openAdd(server);
+  try {
+    page.type("Rent 900");
+    await page.h.advance(350);
+    reads = 0;
+    assert.equal(await page.h.current.save({ rule_id: "r", date: "2026-11-02" }), true);
+    assert.ok(reads > 0);
+  } finally {
+    page.h.close();
+  }
+});
+
 test("Add retries only failed details once on unchanged polls, then on focus, and cancels stale reads", async () => {
   const held = deferred(),
     gets = [];
@@ -1062,7 +1093,7 @@ test("Add retries only failed details once on unchanged polls, then on focus, an
 });
 
 // The server's rules for one unfinished item in several open pages (test_add_intake.AddPages).
-function sharedServer() {
+function sharedServer(dependencies = {}) {
   const items = new Map();
   let clock = 0;
   const copy = (d) => structuredClone(d);
@@ -1126,7 +1157,11 @@ function sharedServer() {
     api,
     words: () => [...items.values()].map((d) => [d.text, d.state, d.files.length]),
     page: (stored = { value: null }) =>
-      composerFixture({ api, transport, dependencies: { "./persistence": persistence(stored) } }),
+      composerFixture({
+        api,
+        transport,
+        dependencies: { "./persistence": persistence(stored), ...dependencies },
+      }),
   };
 }
 /** Two pages that opened Add together and hold the same unfinished item. */
