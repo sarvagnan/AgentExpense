@@ -188,9 +188,11 @@ test("guesses stay quick on a long history", () => {
   }));
   const from = { ...data, history: long };
   guess("Fablemart order", false, from);
+  /* oxlint-disable clock/no-wall-clock-in-tests */
   const start = performance.now();
   for (let i = 0; i < 20; i++)
     guess("Fernville flat electricity bill from Alder 1200", false, from);
   // A budget with much room, for a busy machine: it takes about 5 ms.
   assert.ok((performance.now() - start) / 20 < 150);
+  /* oxlint-enable clock/no-wall-clock-in-tests */
 });

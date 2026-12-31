@@ -292,6 +292,12 @@ the FIFO worker, and seeding controls save one raw plan through the store's chec
 
 ### Suite and server timing
 
+`BROWSER_TIMING=1` prints, after each case, how long every press, click or key took to show
+something (Chromium's Event Timing entries, against 100 ms), and after each persona the p50 and
+p95 of every server request. Both only report; they never fail a suite. Measure on a quiet
+machine, once with `PERSONA=asha` and once with `BROWSER_LARGE=1 BROWSER_FOCUS=add` as well
+(suites that count the small fixture’s rows, such as `explorer-search`, fail on the large one).
+
 Use `BROWSER_PROFILE=1` to log elapsed time and ledger commits for profiled suites,
 including fixture setup and reset commits. `EXPENSES_ROUTE_TIMING=1` enables server
 route timing in each persona's `server.log`. Use `KEEP_ARTIFACTS=1` to retain the
@@ -687,32 +693,6 @@ A container without plotting space must omit its SVG and tooltip. Positive plots
 recover with finite nonnegative dimensions, working Home/End/Escape inspection
 and unchanged financial table values. The focused and full runs exercise this regression on populated fixtures.
 Both check console and page errors.
-
-## Flow stability
-
-Run `make browser-flows` for the main tasks at 390 × 844, 720 × 450 and 1440 × 900,
-in Light and Dark. The runner prints the path under `/tmp` containing
-`index.html`, `measurements.json` and `summary.md`. Each stability finding names
-the measured row and the screenshots that show the change. Flow failures and
-incomplete runs return a failing exit status. Responsiveness timings are reported
-in the summary.
-
-Use `PERSONA`, `ENGINES` and `THEMES` as for the browser suite. `FLOWS` accepts
-comma-separated task names: `first-run`, `time-limits`, `add-expense`,
-`add-as-usual`, `receipt-question`, `queue-question`, `finish-by-hand`,
-`statement`, `review-duplicate`, `edit-entry`, `delete-restore`, `explorer`,
-`new-rule` and `opening-balances`. Use `BROWSER_CASE=light-390` to debug one
-viewport. Chromium records five undelayed desktop samples per selected task and
-appearance. `FLOW_TIMING=0` skips those repeats during focused debugging and
-`FLOW_TIMING=only` runs the timing samples by themselves.
-`FLOW_ARTIFACT_DIR` sets the parent folder for retained evidence. For a secondary
-checkout with dependencies already installed elsewhere, `BROWSER_NODE_MODULES`
-and `BROWSER_VENV` point the shared runner at those read-only inputs.
-
-```sh
-ENGINES=chromium PERSONA=asha THEMES=light FLOWS=add-expense make browser-flows
-```
-
 
 ### Weekly review dashboard
 

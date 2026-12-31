@@ -60,6 +60,14 @@ The app reads that setting without a manifest rewrite.
 last enablement. Disabling the schedule removes that date and keeps the weekday.
 An older enabled manifest without an activation date is eligible for a catch-up.
 Both fields are additive in ledger format 2.
+
+`timeZone` is optional: the ledger's home time zone, an IANA name such as
+`Asia/Kolkata`. It decides "today" for rule status (due, overdue, on track) and the
+daily refresh. Without it they use the server's own zone, which is also what happens
+when the server does not know the name. Saves still record the device's time and zone.
+The first run stores the browser's zone; Settings › Ledger & display changes it. A
+release before this field refuses a ledger that holds it.
+
 The schema's `x-documents` names the definition that validates each typed store
 file. The reconciliation records under `data/statements/` use the reader's JSON.
 

@@ -434,16 +434,23 @@ export async function resumeWrite<T>(
   }
   if (
     recover &&
-    ["settings/name", "settings/default-currency", "accounts/currency"].includes(path)
+    [
+      "settings/name",
+      "settings/default-currency",
+      "settings/time-zone",
+      "accounts/currency",
+    ].includes(path)
   ) {
     const wanted = JSON.parse(String(options.body || "{}")) as {
       name?: string;
       currency?: string;
+      timeZone?: string | null;
       account?: string;
     };
     const current = await transport<{
       name: string;
       currency: string;
+      timeZone: string | null;
       account_currency?: string;
       commit_id: string;
     }>(
@@ -454,9 +461,11 @@ export async function resumeWrite<T>(
     const matches =
       path === "settings/name"
         ? current.name === wanted.name
-        : path === "accounts/currency"
-          ? current.account_currency === wanted.currency
-          : current.currency === wanted.currency;
+        : path === "settings/time-zone"
+          ? current.timeZone === wanted.timeZone
+          : path === "accounts/currency"
+            ? current.account_currency === wanted.currency
+            : current.currency === wanted.currency;
     if (matches) return { ...wanted, commit_id: current.commit_id, replayed: true } as T;
   }
   // Usual and bill endpoints already validate their frozen request hash/body

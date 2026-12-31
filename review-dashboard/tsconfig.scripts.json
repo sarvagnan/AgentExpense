@@ -1,0 +1,7 @@
+{
+  // The plain JavaScript shared by the page, the build and the tests, checked by `make lint`.
+  // Parameters without a JSDoc type stay `any`; everything the checker can infer is checked.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "checkJs": true, "noImplicitAny": false },
+  "include": ["scripts/*.mjs", "scripts/*.d.ts", "../scripts/*.mjs"]
+}

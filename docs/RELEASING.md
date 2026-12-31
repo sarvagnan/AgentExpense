@@ -223,9 +223,15 @@ does. `"pre": true` includes pre-releases, for an installation that tests them.
 ## Continuous integration
 
 `make lint` also runs as part of `make test`. After installing the locked development
-dependencies, the checks run offline and report new Ruff, ty and Oxlint diagnostics
-and source files that differ from the Ruff or Oxfmt default formatting (Markdown is
-not formatted). A diagnostic can move to a different line without changing its baseline entry. To shrink [the baseline](../tools/lint-baseline.json)
+dependencies, the checks run offline and report new Ruff, ty and Oxlint diagnostics,
+type errors in the plain JavaScript of `scripts/` and `review-dashboard/scripts/`
+(`review-dashboard/tsconfig.scripts.json`), files, exports and packages that nothing
+uses (`review-dashboard/knip.json`), and source files that differ from the Ruff or
+Oxfmt default formatting (Markdown is not formatted). ty reads the types of the Rust
+binding from `tools/typings/agentexpense_core.pyi`; change them with the binding, and
+`core/tests/test_typings.py` fails when its names or parameters differ. Two Oxlint rules
+of our own (`tools/oxlint-clock-rules.mjs`) refuse page tests that read or wait on the real
+clock. A diagnostic can move to a different line without changing its baseline entry. To shrink [the baseline](../tools/lint-baseline.json)
 after fixing findings, run `make lint` first, then
 `uv run --locked --offline --project review-dashboard/server python scripts/lint.py --write-baseline`
 and review the baseline diff. Dashboard TypeScript still has its own check in

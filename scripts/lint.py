@@ -7,6 +7,7 @@ from functools import cache
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -32,7 +33,7 @@ JS_DIRECTORIES = (
 ROOT_JS_SOURCES = "scripts/**/*.mjs"
 
 
-def output(*command):
+def output(*command, codes=(0, 1)):
     try:
         result = subprocess.run(
             command, cwd=ROOT, capture_output=True, encoding="utf-8", check=False
@@ -41,7 +42,7 @@ def output(*command):
         raise SystemExit(
             f"{error.filename} is missing. Install the locked development dependencies."
         ) from error
-    if result.returncode not in (0, 1):
+    if result.returncode not in codes:
         raise SystemExit(
             result.stderr.strip()
             or result.stdout.strip()
@@ -99,6 +100,44 @@ def oxlint_findings():
             row.get("code", "unused-disable-directive"),
             row["message"],
         )
+
+
+def tsc_findings():
+    """Types of the plain JavaScript; the page's TypeScript is checked by its build."""
+    report = output(
+        NODE_BIN / "tsc",
+        "--pretty",
+        "false",
+        "--project",
+        "review-dashboard/tsconfig.scripts.json",
+        codes=(0, 1, 2),
+    )
+    rows = re.findall(r"^(\S.*?)\((\d+),\d+\): error (TS\d+): (.*)", report, re.M)
+    if report and not rows:
+        raise SystemExit(report.strip())
+    for path, line, code, message in rows:
+        yield path, int(line), code, message
+
+
+def knip_findings():
+    """Unused files, exports and packages of review-dashboard."""
+    report = output(
+        NODE_BIN / "knip",
+        "--no-progress",
+        "--directory",
+        "review-dashboard",
+        "--reporter",
+        "json",
+    )
+    for row in json.loads(report)["issues"]:
+        for kind, issues in row.items():
+            for issue in issues if isinstance(issues, list) else ():
+                yield (
+                    f"review-dashboard/{row['file']}",
+                    issue.get("line", 0),
+                    kind,
+                    f"Unused or undeclared: {issue['name']}",
+                )
 
 
 def digest(value):
@@ -170,6 +209,8 @@ def main():
         ("ruff", diagnostics(ruff_findings())),
         ("ty", diagnostics(ty_findings())),
         ("oxlint", diagnostics(oxlint_findings())),
+        ("tsc", diagnostics(tsc_findings())),
+        ("knip", diagnostics(knip_findings())),
     )
     current, failures = {}, 0
     for tool, findings in checks:

@@ -249,7 +249,8 @@ is missing; reload it" and a stale one with "The rule changed; reload it", befor
 anything changes.
 
 Page operations may carry `client_time` and `client_zone`; their local calendar
-date supplies creation/removal dates. Browserless commands use the server date.
+date supplies creation/removal dates. Browserless commands use the date in the
+ledger's home time zone (`timeZone` in `ledger.json`, else the server's).
 
 ## CLI
 

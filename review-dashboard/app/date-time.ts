@@ -2,6 +2,7 @@ export {
   today,
   calendarMonths,
   clientTime,
+  deviceZone,
   localDate,
   formatTimestamp,
   formatCalendarDate,

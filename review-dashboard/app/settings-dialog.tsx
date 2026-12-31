@@ -3,10 +3,11 @@ import { useActionGuard } from "./live/interaction";
 import { retryWrite, writeSnapshot, type WriteOwner } from "./live/direct-writes";
 import { useRetainedState, clearRetained, retainedSnapshot } from "./live/retained-state";
 import { ActionFeedback, useWriteOwner } from "./live/pending-actions";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import currencies from "../../schema/currencies.json";
 import { isCurrency } from "../scripts/formatting.mjs";
 import { dashboard, dataStatus } from "./data";
+import { homeZones, zoneLabel } from "./home-zone";
 import {
   ErrorText,
   Dialog,
@@ -34,7 +35,9 @@ async function saveSetting(path: string, body: unknown, owner: WriteOwner) {
           ? ["settings-name"]
           : path === "settings/default-currency"
             ? ["settings-currency"]
-            : [],
+            : path === "settings/time-zone"
+              ? ["settings-zone"]
+              : [],
       ),
     },
     120000,
@@ -54,20 +57,26 @@ export function CurrencyOptions({ current }: { current: string }) {
 }
 // A saved setting may precede publication of the dashboard generation. Use its
 // acknowledged value while stale; untouched fields never become writes.
-function currentSetting(path: string, key: string, fallback: string) {
+function currentSetting<T extends string | null>(path: string, key: string, fallback: T): T {
   if (!dataStatus?.data_stale) return fallback;
   const item = writeSnapshot()
     .filter((item) => item.path === path && item.state === "saved")
     .at(-1);
   try {
     const value = item && JSON.parse(item.body)[key];
-    return typeof value === "string" ? value : fallback;
+    return value === undefined ? fallback : value;
   } catch {
     return fallback;
   }
 }
 export function clearSettingsDraft() {
-  clearRetained(["settings-name", "settings-currency", "settings-dirty", "settings-limits"]);
+  clearRetained([
+    "settings-name",
+    "settings-currency",
+    "settings-zone",
+    "settings-dirty",
+    "settings-limits",
+  ]);
 }
 export function BasicSettings({
   area,
@@ -90,11 +99,20 @@ export function BasicSettings({
         "currency",
         dashboard.meta.ledger.defaultCurrency,
       ),
-    );
+    ),
+    [zone, setZone] = useRetainedState<string | null>("settings-zone", () =>
+      currentSetting<string | null>(
+        "settings/time-zone",
+        "timeZone",
+        dashboard.meta.ledger.timeZone ?? null,
+      ),
+    ),
+    zones = useMemo(() => (area === "ledger" ? homeZones(zone) : []), [area, zone]);
   const guard = useActionGuard(),
     [dirty, setDirty] = useRetainedState("settings-dirty", {
       name: false,
       currency: false,
+      zone: false,
       limits: false,
     });
   const modules = dashboard.meta.ledger.modules;
@@ -209,6 +227,7 @@ export function BasicSettings({
         write.path === "settings/weekly-review" ||
         write.path === "settings/name" ||
         write.path === "settings/default-currency" ||
+        write.path === "settings/time-zone" ||
         write.path === `retention/operations/${limitRetry.current?.id}`,
     );
   const otherAccounts = Object.entries(dashboard.meta.accounts).filter(
@@ -223,12 +242,13 @@ export function BasicSettings({
       : keptCurrencies.length === 1
         ? `${keptNames.length > 1 ? keptNames.slice(0, -1).join(", ") + " and " : ""}${keptNames.at(-1)} kept ${keptCurrencies[0]}.`
         : `${otherAccounts.map(([path, meta]) => `${meta.label || path.split(":").at(-1)} (${meta.currency})`).join(", ")} keep their own currencies.`;
-  const latest = useRef({ name, currency, limits, schedule });
-  latest.current = { name, currency, limits, schedule };
+  const latest = useRef({ name, currency, zone, limits, schedule });
+  latest.current = { name, currency, zone, limits, schedule };
   useWriteCompletion(
     ({ path }) =>
       path === "settings/name" ||
       path === "settings/default-currency" ||
+      path === "settings/time-zone" ||
       path.startsWith("retention/operations/"),
     ({ path, body: text }) => {
       const body = JSON.parse(text || "{}");
@@ -236,6 +256,8 @@ export function BasicSettings({
         setDirty((value) => ({ ...value, name: false }));
       if (path === "settings/default-currency" && latest.current.currency === body.currency)
         setDirty((value) => ({ ...value, currency: false }));
+      if (path === "settings/time-zone" && latest.current.zone === body.timeZone)
+        setDirty((value) => ({ ...value, zone: false }));
       if (
         path.startsWith("retention/operations/") &&
         body.action === "settings" &&
@@ -254,7 +276,7 @@ export function BasicSettings({
     }
     setConfirmation(null);
     const ticket = guard.begin(),
-      submitted = JSON.stringify({ name, currency, limits, schedule });
+      submitted = JSON.stringify({ name, currency, zone, limits, schedule });
     setBusy(true);
     setError("");
     try {
@@ -263,6 +285,8 @@ export function BasicSettings({
         writes.push(saveSetting("settings/name", { name: name.trim() }, owner));
       if (area === "ledger" && dirty.currency)
         writes.push(saveSetting("settings/default-currency", { currency }, owner));
+      if (area === "ledger" && dirty.zone)
+        writes.push(saveSetting("settings/time-zone", { timeZone: zone }, owner));
       if (area === "retention" && (changed || dirty.limits)) {
         const signature = JSON.stringify([limits, confirmed]);
         if (limitRetry.current?.signature !== signature) {
@@ -390,6 +414,34 @@ export function BasicSettings({
                 {keptNote}
               </p>
             )}
+            <label>
+              <span className="field-label" id="settings-zone-label">
+                Home time zone
+              </span>
+              <select
+                id="settings-zone"
+                aria-labelledby="settings-zone-label"
+                className="field"
+                value={zone ?? ""}
+                onChange={(e) => {
+                  guard.touch();
+                  setDirty((value) => ({ ...value, zone: true }));
+                  setZone(e.target.value || null);
+                }}
+                aria-describedby="settings-zone-help"
+              >
+                <option value="">Same as the server</option>
+                {zones.map((option) => (
+                  <option key={option} value={option}>
+                    {zoneLabel(option)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="live-hint" id="settings-zone-help">
+              Decides when a new day starts for due and overdue rules. Each save still carries this
+              device’s time.
+            </p>
           </section>
         )}
         {area === "schedule" && (

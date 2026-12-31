@@ -13,8 +13,32 @@ export async function openPanel(page, area = "ledger") {
   if (area !== "ledger" || page.viewportSize().width <= 760) await settingsArea(page, area);
 }
 
-export async function runOwnerSettings({ page, persona, expect, go, snap, record }) {
+async function homeTimeZone({ page, base, expect, snap }) {
+  const zone = page.getByRole("combobox", { name: "Home time zone" });
+  let before = "";
+  for (const next of ["Asia/Tokyo", ""]) {
+    await openPanel(page);
+    await expect(zone).toHaveValue(before);
+    await zone.focus();
+    await page.keyboard.type(next || "Same");
+    await expect(zone).toHaveValue(next);
+    await zone.scrollIntoViewIfNeeded();
+    await snap("settings-time-zone-" + (next ? "set" : "server"));
+    const saved = page.waitForResponse((res) => res.url().endsWith("/api/settings/time-zone"));
+    await page.keyboard.press("Tab");
+    await page.getByRole("button", { name: "Save changes", exact: true }).press("Enter");
+    assert.equal((await saved).status(), 200, await (await saved).text());
+    await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 30000 });
+    const settings = await (await page.request.get(base + "api/settings")).json();
+    assert.equal(settings.timeZone, next || null);
+    before = next;
+  }
+}
+
+export async function runOwnerSettings({ page, base, persona, expect, go, snap, record }) {
   await go("explorer/");
+  await homeTimeZone({ page, base, expect, snap });
+  record("The home time zone saves, and goes back to the server’s");
   await openPanel(page);
   const form = page.locator(".owner-settings");
   const nav = page.locator("#settings-navigation");

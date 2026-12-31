@@ -187,6 +187,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
     },
     "./live/interaction": "actual",
     "../../schema/currencies.json": ["INR", "EUR"],
+    "./home-zone": { homeZones: () => ["Asia/Kolkata", "Asia/Tokyo"], zoneLabel: (zone) => zone },
     "./live/agent-status": { AgentNotice: "notice", agentIdentity: () => "" },
   });
   try {
@@ -204,6 +205,9 @@ test("Settings submits every edited field into the FIFO before a later action ca
     h.all()
       .find((n) => n.type === "select" && n.props["aria-labelledby"] === "settings-currency-label")
       .props.onChange({ target: { value: "EUR" } });
+    h.all()
+      .find((n) => n.type === "select" && n.props.id === "settings-zone")
+      .props.onChange({ target: { value: "Asia/Tokyo" } });
     await h.settle();
     const form = h.all().find((n) => n.type === "form");
     form.props.onChange();
@@ -211,8 +215,8 @@ test("Settings submits every edited field into the FIFO before a later action ca
     await h.settle();
     assert.deepEqual(
       sent,
-      ["settings/name", "settings/default-currency"],
-      "Both requests must enter the shared FIFO while the first reply is held",
+      ["settings/name", "settings/default-currency", "settings/time-zone"],
+      "Every request must enter the shared FIFO while the first reply is held",
     );
     h.document.dispatchEvent(new Event("pointerdown"));
     held.resolve({});

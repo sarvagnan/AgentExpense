@@ -188,6 +188,8 @@ test("5,000 indexed accounts return the first 50 matches within a frame", () => 
   const index = createAccountIndex(names, [], "2026-12-31");
   // Warm the search as a person types successive queries.
   for (const query of ["m", "ma", "mar"]) searchAccounts(index.accounts, query);
+  // A time budget on purpose: the median of seven runs, for a busy machine.
+  /* oxlint-disable clock/no-wall-clock-in-tests */
   const timings = Array.from({ length: 7 }, () => {
     const start = performance.now();
     const result = searchAccounts(index.accounts, "groceries MARKET food");
@@ -196,6 +198,7 @@ test("5,000 indexed accounts return the first 50 matches within a frame", () => 
     assert.equal(result.count, 5000);
     return elapsed;
   }).sort((a, b) => a - b);
+  /* oxlint-enable clock/no-wall-clock-in-tests */
   assert.ok(timings[3] < 16, `median search took ${timings[3]} ms`);
 });
 

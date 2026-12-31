@@ -650,6 +650,8 @@ the model request.
   summary runs after the final batch in its own idle turn. The active run then
   shows `stage: "summary"` and can return `retry_action: "retry-summary"`
   after a failure. Retry resumes summary work from the committed verdicts.
+- `POST /api/settings/time-zone` accepts `timeZone`, an IANA name or null for the
+  server's zone, and stores the current name for an older one.
 - `POST /api/settings/weekly-review` accepts `enabled`, `day` and a 32-hex
   `request_id`. The schedule uses server-local dates. Disabling it keeps the
   weekday, allows manual starts and leaves active work running.
@@ -1040,7 +1042,8 @@ come from `scripts/ledger/setup_ledger.py` (the same code as `make add-account` 
 statement.
 
 - `GET /api/setup` returns `fresh` and the declared balance-sheet accounts.
-- `POST /api/setup/about` saves `name` and the main `currency`.
+- `POST /api/setup/about` saves `name`, the main `currency` and the browser's
+  `timeZone` as the ledger's home zone, unless the ledger already has one.
 - `POST /api/setup/opening` takes `start` (the browser's date) and `accounts`
   (`kind`, `label`, `currency`, `balance` as typed: owed for cards and loans), declares
   them and records each opening balance as a balance assertion on `start`, which

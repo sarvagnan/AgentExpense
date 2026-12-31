@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { sourceApplication, temporaryDirectory } from "./test-isolation.mjs";
 import * as store from "./store-fixtures.mjs";
 
-const python = join(sourceApplication, "review-dashboard/server/.venv/bin/python");
+export const python = join(sourceApplication, "review-dashboard/server/.venv/bin/python");
 const names = {
   dashboard: "dashboard",
   patterns: "add-patterns",

@@ -59,7 +59,7 @@ test("local dates, browser context and rendered save times follow each viewer zo
   }
 });
 
-test("Add save JSON and statement multipart submissions carry current browser context", async () => {
+test("Add save JSON and statement multipart submissions carry current browser context", async (t) => {
   const server = await createTestServer({
     optimizeDeps: { noDiscovery: true, include: [] },
   });
@@ -68,6 +68,8 @@ test("Add save JSON and statement multipart submissions carry current browser co
     const { api } = await server.ssrLoadModule("/app/live/api.ts");
     const { statementsApi } = await server.ssrLoadModule("/app/live/statements-api.ts");
     const requests = [];
+    const now = Date.parse("2026-12-31T23:59:58Z");
+    t.mock.timers.enable({ apis: ["Date"], now });
     globalThis.fetch = async (url, init) => {
       requests.push({ url, init });
       return new Response("{}");
@@ -84,7 +86,7 @@ test("Add save JSON and statement multipart submissions carry current browser co
         init.body instanceof FormData ? Object.fromEntries(init.body) : JSON.parse(init.body);
       assert.match(body.client_time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
       assert.equal(body.client_zone, Intl.DateTimeFormat().resolvedOptions().timeZone);
-      assert.ok(Math.abs(Date.now() - Date.parse(body.client_time)) < 5000);
+      assert.equal(Date.parse(body.client_time), now);
     }
   } finally {
     globalThis.fetch = original;

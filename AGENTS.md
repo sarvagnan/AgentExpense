@@ -24,7 +24,7 @@ Keep experiments in ignored `tmp/`; maintained code belongs in `scripts/`, `revi
 
 Before committing run the personal-data scan: `make scan LIST=/path/to/private-identifiers.tsv`.
 
-`make lint` runs the offline Ruff, ty, Oxlint and formatter checks with the locked development dependencies. For baseline updates and CI, see [docs/RELEASING.md](docs/RELEASING.md#continuous-integration).
+`make lint` runs the offline Ruff, ty, Oxlint, script type, unused-code (knip) and formatter checks with the locked development dependencies. `make score-suggestions` reports how often the guesses are right on fictional texts; it is a report, not a test. For baseline updates and CI, see [docs/RELEASING.md](docs/RELEASING.md#continuous-integration).
 
 ## Queue, locking and agent isolation
 

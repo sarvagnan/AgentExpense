@@ -1,7 +1,7 @@
 """Recurring-rule services and checked saves under the ledger lock."""
 
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from proposal_consent import proposal_hash as digest
 import json
@@ -9,6 +9,8 @@ import re
 
 from transactions import BalanceRefusal, Transaction
 from currency_settings import SettingsRecords
+from dashboard_data import home_time
+from ledger_manifest import current_manifest
 from store import load, load_readonly, ledger_models, entries, validate, new_id
 from read_cache import TYPING_PATHS, typing_stamp
 from recurring import (
@@ -46,8 +48,10 @@ class AmountCheck(ValueError):
         self.check = check
 
 
-def today(clock=None):
-    return (clock() if clock else datetime.now().astimezone()).date().isoformat()
+def today(root, clock=None):
+    """The date where the ledger is at home (docs/STORE.md, `timeZone`)."""
+    at = clock() if clock else None
+    return home_time(current_manifest(root), at).date().isoformat()
 
 
 def policy(settings):
@@ -769,7 +773,9 @@ def snapshot_inputs(settings):
 def snapshot(settings, clock=None, *, inputs=None):
     documents, lines = snapshot_inputs(settings) if inputs is None else inputs
     with read_only_pass():
-        return _snapshot(settings.ledger, today(clock), documents, lines)
+        return _snapshot(
+            settings.ledger, today(settings.ledger, clock), documents, lines
+        )
 
 
 def combined_payments(lines):
@@ -1131,7 +1137,7 @@ def match(text, day=None, currency=None, *, inputs, index=None):
         rules,
         text,
         accounts,
-        day or today(),
+        day or home_time(manifest).date().isoformat(),
         currency or manifest["defaultCurrency"],
         manifest.get("locale"),
         index=index,
@@ -1166,7 +1172,7 @@ def from_entry(settings, identity, *, documents=None):
             "entry-ids": [identity],
             "came-back": False,
         },
-        created=today(),
+        created=today(settings.ledger),
         schedule={
             "every": "month",
             "from": entry["date"],
@@ -1326,7 +1332,7 @@ def preview_bulk(root, action):
         from rules_commands import effect, ledger_facts
 
         facts = ledger_facts(root, docs, actual, dismissed)
-        detection = effect({"detect": today()}, facts)
+        detection = effect({"detect": today(root)}, facts)
         pairs = ((None, new) for new in detection["result"]["rules"][len(rules) :])
     elif action == "catch-up":
         accounts = docs[root / "data/accounts.json"]["accounts"]
@@ -1398,7 +1404,9 @@ def operate(settings, op_id, body, *, clock=None):
         if "client_time" in body or "client_zone" in body
         else {}
     )
-    action_day = context["client_time"][:10] if context else today(clock)
+    action_day = (
+        context["client_time"][:10] if context else today(settings.ledger, clock)
+    )
     root = settings.ledger
     writer = LedgerWriter(root, post_commit=(after_commit(settings),))
     request_hash = digest(body)

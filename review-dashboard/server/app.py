@@ -60,8 +60,13 @@ from agent_gate import get_gate
 from drafts import Drafts
 from run_events import read_events
 from settings import Settings, UPLOAD_FILE_BYTES
-from dashboard_data import public_data
-from ledger_manifest import app_version, read_manifest, sqlite_identity
+from dashboard_data import home_time, public_data
+from ledger_manifest import (
+    app_version,
+    current_manifest,
+    read_manifest,
+    sqlite_identity,
+)
 from worker import Worker
 from transactions import BalanceRefusal
 from ledger_lock import (
@@ -229,6 +234,11 @@ class NameChange(BaseModel):
     name: str = Field(min_length=1, max_length=200)
 
 
+class TimeZoneChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    timeZone: str | None = Field(min_length=1, max_length=100)
+
+
 class WeeklyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
@@ -354,6 +364,7 @@ FORMAT3_ROUTES = {
     "/api/settings/name": "rename",
     "/api/settings/weekly-review": "weekly-schedule",
     "/api/settings/default-currency": "currency",
+    "/api/settings/time-zone": "time-zone",
     "/api/accounts/currency": "currency",
     "/api/accounts": "add-account",
     "/api/setup/about": "first-run",
@@ -856,7 +867,12 @@ def create_app(
     failed_warmups = {}
 
     def rules_clock():
-        return agent_clock() if agent_clock else datetime.now().astimezone()
+        """Now where the ledger is at home: its date decides which rules are due."""
+        at = agent_clock() if agent_clock else datetime.now().astimezone()
+        try:
+            return home_time(current_manifest(settings.ledger), at)
+        except (ValueError, OSError):
+            return at  # The read itself reports a ledger that cannot be opened.
 
     def rebuild_rules():
         if closing:
@@ -1862,6 +1878,7 @@ def create_app(
             result = dict(
                 name=manifest["name"],
                 currency=manifest["defaultCurrency"],
+                timeZone=manifest.get("timeZone"),
                 commit_id=revision,
             )
             if account:
@@ -1938,6 +1955,13 @@ def create_app(
         with value_error_response(409):
             return settings_write(update_currency, body.currency)
 
+    @app.post("/api/settings/time-zone")
+    def home_time_zone(body: TimeZoneChange):
+        from currency_settings import update_time_zone
+
+        with value_error_response(409):
+            return settings_write(update_time_zone, body.timeZone)
+
     @app.post("/api/accounts/currency")
     def account_currency_change(body: AccountCurrencyChange):
         from currency_settings import update_currency
@@ -1963,7 +1987,9 @@ def create_app(
         from first_run import save_about
 
         with value_error_response(409):
-            return settings_write(save_about, body.get("name"), body.get("currency"))
+            return settings_write(
+                save_about, body.get("name"), body.get("currency"), body.get("timeZone")
+            )
 
     @app.post("/api/setup/accounts", status_code=201)
     def first_run_account(body: dict = Body(...)):

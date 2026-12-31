@@ -327,7 +327,7 @@ def operate(
                 raise ValueError("Supply a current suggestion with its evidence")
             if not evidence or not any(entry["id"] == evidence[-1] for entry in actual):
                 raise ValueError("The suggestion evidence changed; reload rules")
-        detected = effect({"detect": today(clock)}, facts)
+        detected = effect({"detect": today(root, clock)}, facts)
         if action == "backfill":
             backfilled = detected["result"]["rules"]
             if selected:

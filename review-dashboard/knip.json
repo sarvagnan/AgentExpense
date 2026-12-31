@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "scripts/test-dashboard.mjs",
+    "server/adapters/pi-*.mjs",
+    "tests/*.test.mjs",
+    "tests/browser/run.mjs",
+    "tests/suggestion-scores.mjs"
+  ],
+  "project": ["app/**", "scripts/**", "server/adapters/*.mjs", "tests/**/*.mjs"],
+  "ignoreExportsUsedInFile": true,
+  "ignoreDependencies": ["oxfmt", "oxlint", "playwright", "@earendil-works/pi-ai"],
+  "ignoreBinaries": ["uv"]
+}

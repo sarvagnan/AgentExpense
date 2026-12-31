@@ -1,12 +1,18 @@
 """Shared dashboard output location, its day and private source-ledger provenance."""
 
-from datetime import date
+from datetime import date, datetime
+from functools import cache
 import json
+import logging
 import os
 import secrets
 import stat
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 from project_paths import APPLICATION_ROOT
+
+LOG = logging.getLogger(__name__)
 
 
 def dashboard_data_root(application=APPLICATION_ROOT):
@@ -19,9 +25,34 @@ def dashboard_data_root(application=APPLICATION_ROOT):
 
 
 def local_today():
-    """The day dashboard data is built for: DASHBOARD_TODAY in tests, else the local date."""
+    """The server's own date, or DASHBOARD_TODAY in tests."""
     pinned = os.environ.get("DASHBOARD_TODAY")
     return (date.fromisoformat(pinned) if pinned else date.today()).isoformat()
+
+
+@cache
+def home_zone(name):
+    try:
+        return ZoneInfo(name)
+    except (ValueError, OSError, ZoneInfoNotFoundError):
+        LOG.warning("Unknown home time zone %s; using the server's", name)
+
+
+def home_time(manifest, at=None):
+    """`at` (default now) on the ledger's home clock; the server's clock when none is set."""
+    at = at or datetime.now().astimezone()
+    name = manifest.get("timeZone")
+    zone = home_zone(name) if name else None
+    return at.astimezone(zone) if zone else at
+
+
+def ledger_today(root):
+    """The day dashboard data is built for: DASHBOARD_TODAY in tests, else the home date."""
+    from ledger_manifest import current_manifest
+
+    if os.environ.get("DASHBOARD_TODAY"):
+        return local_today()
+    return home_time(current_manifest(root)).date().isoformat()
 
 
 def public_data(output):

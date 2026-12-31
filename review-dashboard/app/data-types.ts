@@ -5,6 +5,8 @@ export type LedgerManifest = {
   name: string;
   defaultCurrency: string;
   locale?: string;
+  /** The home time zone; absent means the server's. */
+  timeZone?: string;
   startDate?: string;
   modules: Record<string, unknown>;
   extensions: Record<string, { ask: boolean }>;

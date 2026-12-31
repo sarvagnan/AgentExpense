@@ -6,7 +6,7 @@ export function sortRules(rules, key, direction, accounts) {
   const amounts = (rule) =>
     Object.entries(ruleAmounts(rule, accounts))
       .sort(([a], [b]) => compare(a, b))
-      .map(([currency, amount]) => [currency, Number(rule.bill?.amount ?? amount)]);
+      .map(([currency, amount]) => ({ currency, amount: Number(rule.bill?.amount ?? amount) }));
   const account = (rule) => {
     const p = payer(rule, accounts) || rule.postings.find((p) => Number(p.amount) < 0);
     return p ? accounts[p.account]?.label || p.account : "";
@@ -22,8 +22,11 @@ export function sortRules(rules, key, direction, accounts) {
       const left = amounts(a),
         right = amounts(b);
       // Compare all currency codes before any amount, including split rules.
-      order = compare(left.map(([code]) => code).join(","), right.map(([code]) => code).join(","));
-      for (let i = 0; !order && i < left.length; i++) order = left[i][1] - right[i][1];
+      order = compare(
+        left.map((one) => one.currency).join(","),
+        right.map((one) => one.currency).join(","),
+      );
+      for (let i = 0; !order && i < left.length; i++) order = left[i].amount - right[i].amount;
     } else if (key === "name") order = compare(a.description, b.description);
     else if (key === "account") order = compare(account(a), account(b));
     else if (key === "schedule") order = months(a) - months(b) || day(a) - day(b);

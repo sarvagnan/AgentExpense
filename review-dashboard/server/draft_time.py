@@ -47,6 +47,16 @@ def server_zone():
     )
 
 
+def client_zone_name(name):
+    """The current IANA name of a zone a browser reports; ValueError for any other text."""
+    try:
+        if not isinstance(name, str) or not name:
+            raise ValueError()
+        return _zone(name).key
+    except (ValueError, OSError, ZoneInfoNotFoundError):
+        raise ValueError("client_zone must be a known IANA zone name.") from None
+
+
 def client_context(client_time=None, client_zone=None, *, at=None):
     """Validate browser input or record the server-local fallback, without a lower age limit."""
     at = at or datetime.now(timezone.utc)
@@ -66,13 +76,7 @@ def client_context(client_time=None, client_zone=None, *, at=None):
         raise ValueError("client_time must contain a valid date and time.") from None
     if saved > at + timedelta(hours=48):
         raise ValueError("client_time is more than 48 hours in the future.")
-    try:
-        if not isinstance(client_zone, str) or not client_zone:
-            raise ValueError()
-        zone = _zone(client_zone)
-    except (ValueError, ZoneInfoNotFoundError):
-        raise ValueError("client_zone must be a known IANA zone name.") from None
-    return dict(client_time=client_time, client_zone=zone.key)
+    return dict(client_time=client_time, client_zone=client_zone_name(client_zone))
 
 
 def ensure_context(record):

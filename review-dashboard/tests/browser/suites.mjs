@@ -1,5 +1,6 @@
 import { chooseAccount } from "./account-picker.mjs";
 import { openPanel, runOwnerSettings } from "./settings.mjs";
+import { responseSummary, watchResponses } from "./visible-response.mjs";
 import { runWeeklyReview, runWeeklyReviewIssue } from "./weekly-review.mjs";
 import { runChartSizing } from "./chart-sizing.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
@@ -258,6 +259,7 @@ export async function runSuite({
       const { width, height } = size;
       if (process.env.BROWSER_CASE && process.env.BROWSER_CASE !== `${theme}-${width}`) continue;
       const context = await fixtureContext(browser, persona, theme, size);
+      const responses = process.env.BROWSER_TIMING === "1" ? await watchResponses(context) : null;
       // WebKit trace screenshots capture through macOS WindowServer, which holds the surfaces while
       // the display sleeps until it aborts and ends the login session (microsoft/playwright#43066).
       await context.tracing.start({
@@ -1633,6 +1635,7 @@ export async function runSuite({
               page.locator(".forecast-sections + .forecast-heading .page-header"),
             ).toBeVisible();
             await expect(page.locator(".viewing-empty > .icon")).toHaveCount(1);
+            await quiesce();
             await control("openings", { enabled: false });
           });
           record(
@@ -1698,6 +1701,8 @@ export async function runSuite({
         if (selection.checkErrors !== false)
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
         if (selection.recordErrors) record("console and page errors");
+        if (responses)
+          console.log(`TIMING ${persona} ${stage.activeCase}\n${responseSummary(responses())}`);
         const traceName = `${stage.activeCase}${focus === "chart-sizing" ? "-chart-sizing" : ""}.zip`;
         await context.tracing.stop(
           selection.trace ? { path: join(stage.root, traceName) } : undefined,

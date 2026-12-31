@@ -11,7 +11,7 @@ import json
 
 from settings import APPLICATION
 from store import entries
-from currency_settings import update_settings
+from currency_settings import known_zone, update_settings
 from transactions import reject_invisible
 import setup_ledger
 
@@ -60,8 +60,10 @@ def _name(value, label="Enter your name on one line."):
     return value
 
 
-def save_about(settings, name, currency):
+def save_about(settings, name, currency, time_zone=None):
+    """`time_zone` is the browser's; a ledger that already has a home zone keeps it."""
     name, currency = _name(name), _currency(currency)
+    zone = known_zone(time_zone) if time_zone is not None else None
     result = dict(name=name, currency=currency)
 
     def changes(session):
@@ -69,13 +71,21 @@ def save_about(settings, name, currency):
         require_fresh(settings.ledger, documents)
         path = settings.ledger / "ledger.json"
         manifest = documents[path]
-        if manifest["name"] == name and manifest["defaultCurrency"] == currency:
+        after = {**manifest, "name": name, "defaultCurrency": currency}
+        if zone:
+            after.setdefault("timeZone", zone)
+        if after == manifest:
             result["unchanged"] = True
             return {}
-        return {path: {**manifest, "name": name, "defaultCurrency": currency}}
+        return {path: after}
 
     return update_settings(
-        settings, changes, result, "Set name and main currency in first run"
+        settings,
+        changes,
+        result,
+        "Set name, main currency and home time zone in first run"
+        if zone
+        else "Set name and main currency in first run",
     )
 
 

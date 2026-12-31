@@ -180,6 +180,7 @@ async function staging(persona) {
     ...process.env,
     DASHBOARD_DATA_DIR: dash,
     npm_config_update_notifier: "false",
+    ...(process.env.BROWSER_TIMING === "1" ? { EXPENSES_ROUTE_TIMING: "1" } : {}),
     DASHBOARD_TODAY: process.env.DASHBOARD_TODAY || "2026-11-01",
     PYTHONDONTWRITEBYTECODE: "1",
     VIRTUAL_ENV: venv,
@@ -303,6 +304,17 @@ async function clearPrivateHomeACLs(path) {
     for (const name of await readdir(path)) await clearPrivateHomeACLs(join(path, name));
   execFileSync("chmod", ["-N", path]);
 }
+/** How long each server request took to complete. A report only, so it never fails the run. */
+async function reportRoutes(persona) {
+  const log = join(artifacts, persona, "server.log"),
+    script = join(source, "scripts/bench/summarize_routes.py");
+  try {
+    const routes = execFileSync(python, [script, log], { encoding: "utf8" });
+    console.log(`TIMING ${persona}: completed requests\n${routes}`);
+  } catch (error) {
+    console.log(`TIMING ${persona}: no request timings (${error.message})`);
+  }
+}
 async function cleanupArtifacts(passed) {
   if (process.env.KEEP_ARTIFACTS !== "1" && process.platform === "darwin")
     for (const persona of personas)
@@ -398,6 +410,7 @@ try {
     }
     await stop(activeServer);
     activeServer = null;
+    if (process.env.BROWSER_TIMING === "1") await reportRoutes(persona);
   }
 } catch (error) {
   console.error(error);

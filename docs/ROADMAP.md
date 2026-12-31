@@ -181,7 +181,8 @@ support and which require the operator. No implementation is scheduled.
 - **Currencies belong to accounts.** Totals are added up per currency and never
   converted. A conversion is asked only when an expense's currency differs from the
   paying account's.
-- **No time zone setting.** Each draft carries the browser's local time.
+- **One home time zone per ledger.** It decides "today" for rule status and the daily
+  refresh, and is set at first run. Each save still carries the device's local time.
 - **The agent proposes; the server writes.** Agents run without shell or file tools, in
   their own home, checked by allow-lists before use.
 - **Updates never break data.** Each ledger records its format; migrations are checked

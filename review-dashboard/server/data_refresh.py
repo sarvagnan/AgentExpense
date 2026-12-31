@@ -24,7 +24,7 @@ import agentexpense_core
 from build_dashboard_data import build_data
 from dashboard_data import (
     check_source,
-    local_today,
+    ledger_today,
     remove_retired_pending_data,
     write_source,
 )
@@ -84,7 +84,7 @@ class DataRefresh:
         self.warm_rules = lambda: None
         self.provenance = {}
         self.force_version = self.satisfied_force = 0
-        self.today = local_today
+        self.today = lambda: ledger_today(self.root)
         # The one desired request (revision, force version, day) and the request the queued
         # or running candidate serves. Every preparer and builder outcome is compared with `desired`.
         self.preparer = self.desired = self.scheduled = None

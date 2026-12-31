@@ -18,6 +18,8 @@ pub struct Manifest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub start_date: Option<Day>,
     pub modules: Modules,
     pub extensions: IndexMap<String, ExtensionSettings>,
@@ -83,6 +85,11 @@ impl Decode for Manifest {
             require(valid_locale(regex_end(locale)), "Expected a locale")
                 .map_err(|e| e.at("locale"))?;
         }
+        let time_zone = optional::<String>(&mut fields, "timeZone")?;
+        if let Some(zone) = &time_zone {
+            require(valid_zone(regex_end(zone)), "Expected a time zone name")
+                .map_err(|e| e.at("timeZone"))?;
+        }
         let start_date = optional(&mut fields, "startDate")?;
         let modules = optional(&mut fields, "modules")?.unwrap_or_default();
         let extensions: IndexMap<String, ExtensionSettings> = read(&mut fields, "extensions")?;
@@ -101,6 +108,7 @@ impl Decode for Manifest {
             name,
             default_currency,
             locale,
+            time_zone,
             start_date,
             modules,
             extensions,
@@ -114,6 +122,16 @@ impl Decode for Manifest {
 // Python's stdlib regular expressions allow a final newline before the $ anchor.
 fn regex_end(text: &str) -> &str {
     text.strip_suffix('\n').unwrap_or(text)
+}
+
+/// The form of an IANA name. The server checks that the zone exists when it saves one.
+fn valid_zone(value: &str) -> bool {
+    value.split('/').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b))
+    })
 }
 
 fn valid_locale(value: &str) -> bool {

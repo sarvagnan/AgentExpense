@@ -34,6 +34,7 @@ ACTIONS = frozenset(
         "time-limits",
         "first-run",
         "currency",
+        "time-zone",
         "add-account",
         "weekly-schedule",
         "payment-match",

@@ -10,8 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from dashboard_data import public_data
-from daily_refresh import DailyRefresh, local_today
+from dashboard_data import local_today, public_data
+from daily_refresh import DailyRefresh
 from ledger_lock import ledger_lock
 from support import Fixture
 

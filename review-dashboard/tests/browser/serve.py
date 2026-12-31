@@ -279,17 +279,6 @@ def set_agent_steps(steps):
     return previous
 
 
-def committed_originals():
-    """The fixture's starting documents, keyed by path."""
-    documents = stored()
-    names = ("accounts.json", "card-statements.json", "forecast.json", "ledger.json")
-    return {
-        path: value
-        for path, value in documents.items()
-        if path.name in names or path.parent.name == "expenses"
-    }
-
-
 def stored(path=None):
     """Committed documents by absolute path, or one of them."""
     names = None if path is None else [path.relative_to(settings.ledger).as_posix()]
@@ -298,7 +287,7 @@ def stored(path=None):
     return documents if path is None else documents[path]
 
 
-original = committed_originals()
+original_manifest = stored(settings.ledger / "ledger.json")
 with ledger_lock(settings.ledger):
     # Resets restore the store as it was before the server's first save.
     review_snapshot = publish_snapshot(
@@ -720,7 +709,7 @@ def add_result(body: dict):
 def openings(body: dict):
     assert os.environ["BROWSER_PERSONA"] == "empty"
     if body["enabled"]:
-        manifest = {**original[settings.ledger / "ledger.json"]}
+        manifest = stored(settings.ledger / "ledger.json")
         accounts = stored(settings.ledger / "data/accounts.json")["accounts"]
         rows = []
         for i, (label, amount) in enumerate(
@@ -755,7 +744,7 @@ def openings(body: dict):
             )
         changes = {settings.ledger / "data/expenses/2026.json": rows}
     else:
-        changes = original
+        return reset_review()
     return update_settings(
         settings,
         lambda: changes,
@@ -1731,7 +1720,7 @@ def varying_rules():
     manifest = stored(settings.ledger / "ledger.json")
     currency = manifest["defaultCurrency"]
 
-    declarations = deepcopy(original[settings.ledger / "data/accounts.json"])
+    declarations = stored(settings.ledger / "data/accounts.json")
     if os.environ["BROWSER_PERSONA"] == "sam":
         currency = next(
             m["currency"]
@@ -1755,7 +1744,7 @@ def varying_rules():
         amount="varies",
         notes=["Keep original rule notes."],
     )
-    rows = deepcopy(original[settings.ledger / "data/expenses/2026.json"])
+    rows = stored(settings.ledger / "data/expenses/2026.json")
     for i, (day, value) in enumerate(
         [
             ("2026-07-15", "90.00"),
@@ -2094,13 +2083,7 @@ def account_groups(body: dict):
     a bank with a statement-confirmed balance, a second bank (a transfer between them), a card
     with a filed statement, a prepaid wallet and a person. `restore` puts the baseline back."""
     if body.get("restore"):
-        return update_settings(
-            settings,
-            lambda: original,
-            dict(groups=False),
-            "Restore browser account groups baseline",
-            files={settings.ledger / name: None for name in ACCOUNT_GROUP_FILES},
-        )
+        return reset_review()
 
     currency = stored(settings.ledger / "ledger.json")["defaultCurrency"]
     everyday, reserve, card, wallet, person = (
@@ -2312,7 +2295,7 @@ def first_run_fixture(body: dict):
             first_run_saved = publish_snapshot(
                 root, settings.state_dir / f"first-run-{secrets.token_hex(4)}"
             )
-    manifest = original[root / "ledger.json"]
+    manifest = original_manifest
     if body.get("restore"):
         install_store(first_run_saved)
         first_run_saved = None
@@ -2973,13 +2956,6 @@ def weekly_review_issue(body: dict | None = None):
         )
     )
 
-
-if os.environ.get("BROWSER_TIMING") == "1":
-    import logging
-
-    publication_log = logging.getLogger("data_refresh")
-    publication_log.setLevel(logging.INFO)
-    publication_log.addHandler(logging.StreamHandler())
 
 uvicorn.run(
     app,

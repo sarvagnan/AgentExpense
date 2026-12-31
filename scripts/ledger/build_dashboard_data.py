@@ -17,7 +17,7 @@ import agentexpense_core
 from dashboard_data import (
     check_source,
     dashboard_data_root,
-    local_today,
+    ledger_today,
     remove_retired_pending_data,
     write_source,
 )
@@ -61,7 +61,7 @@ def main():
     # Claim the output first: no other ledger's build may add to a part of this one.
     write_source(output, root)
     with documents(root) as folder:
-        print(build_data(folder, output, local_today()))
+        print(build_data(folder, output, ledger_today(folder)))
 
 
 if __name__ == "__main__":

@@ -189,6 +189,7 @@ def ordered_manifest(value):
             "name",
             "defaultCurrency",
             "locale",
+            "timeZone",
             "startDate",
             "modules",
             "extensions",
@@ -385,20 +386,24 @@ def deprecated_old_ledger():
     return value
 
 
+def current_manifest(root):
+    """The settings of a live ledger, an export or a folder of files."""
+    if not activated(root):
+        return read_manifest(root)
+    from agentexpense_core import format3_committed_read
+
+    return format3_committed_read(
+        Path(root) / SQLITE_DATABASE, ["ledger.json"], False, False, False
+    )[1]["ledger.json"]
+
+
 def old_ledger_path(root, *, fallback=None, manifest_root=None):
     """Only advertise readable history, resolving ledger-relative and home paths."""
     import os
 
     if (Path(root) / "drafts/history-disabled").exists():
         return None
-    if manifest_root is None and activated(root):
-        from agentexpense_core import format3_committed_read
-
-        manifest = format3_committed_read(
-            Path(root) / SQLITE_DATABASE, ["ledger.json"], False, False, False
-        )[1]["ledger.json"]
-    else:
-        manifest = read_manifest(manifest_root or root)
+    manifest = read_manifest(manifest_root) if manifest_root else current_manifest(root)
     value = module_settings(manifest)["history"]["oldLedger"]
     value = value or fallback or deprecated_old_ledger()
     if not value:

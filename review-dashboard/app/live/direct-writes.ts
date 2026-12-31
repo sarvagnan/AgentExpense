@@ -122,7 +122,7 @@ export function writeDescription(
   }
   if (/^setup\/(about|opening|import)$/.test(path)) return { scope: "setup", label: "Setup" };
   if (
-    /^settings\/(name|default-currency|weekly-review)$/.test(path) ||
+    /^settings\/(name|default-currency|time-zone|weekly-review)$/.test(path) ||
     path === "accounts/currency"
   )
     return { scope: "settings", label: "Settings" };
@@ -323,6 +323,7 @@ export function enqueueWrite<T>(
       [
         "settings/name",
         "settings/default-currency",
+        "settings/time-zone",
         "settings/weekly-review",
         "setup/about",
       ].includes(path)

@@ -11,7 +11,9 @@ import { hasExtension } from "./ledger-modules.mjs";
 
 export const DASHBOARD_WIRE_VERSION = 2;
 
+/** @type {any} */
 const EMPTY_SOURCES = Object.freeze([]);
+/** @type {any} */
 const EMPTY_TEXTS = Object.freeze([]);
 
 function sourceKindFromFirst(source) {

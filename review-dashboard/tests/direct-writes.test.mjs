@@ -6,6 +6,7 @@ function fixture(stored = new Map()) {
     "../app/live/direct-writes.ts",
     {},
     {
+      Date,
       Error,
       location: { pathname: "/expenses/add/", search: "" },
       sessionStorage: storageOf(stored),
@@ -109,8 +110,10 @@ test("Reload preserves the request without sending; an explicit Retry uses the o
   hold.resolve({});
   await first.h.settle();
 });
-test("Reload drops a kept request whose body is damaged and keeps the others", () => {
-  const kept = { method: "POST", path: "settings/name", state: "failed", createdAt: Date.now() };
+test("Reload drops a kept request whose body is damaged and keeps the others", (t) => {
+  const now = Date.parse("2026-12-31T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const kept = { method: "POST", path: "settings/name", state: "failed", createdAt: now };
   const { api } = fixture(
     new Map([
       [
@@ -193,6 +196,7 @@ test("Every direct-action family uses the same pending pattern; structured refus
     "drafts/id/receipt-choice",
     "settings/name",
     "settings/default-currency",
+    "settings/time-zone",
     "accounts/currency",
   ])
     assert.ok(api.writeDescription(path, "POST", "{}"), path);

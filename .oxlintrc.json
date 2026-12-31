@@ -1,6 +1,7 @@
 {
   "$schema": "./review-dashboard/node_modules/oxlint/configuration_schema.json",
   "plugins": ["eslint", "oxc", "react", "unicorn", "typescript"],
+  "jsPlugins": ["./tools/oxlint-clock-rules.mjs"],
   "categories": {
     "correctness": "warn",
     "suspicious": "warn",
@@ -36,6 +37,13 @@
     {
       "files": ["review-dashboard/tests/**"],
       "rules": { "eslint/no-await-in-loop": "off" }
+    },
+    {
+      "files": ["review-dashboard/tests/*.test.mjs"],
+      "rules": {
+        "clock/no-wall-clock-in-tests": "error",
+        "clock/no-real-time-wait-in-tests": "error"
+      }
     }
   ],
   "ignorePatterns": ["/schema/", "/ledger/", "**/fixtures/"]

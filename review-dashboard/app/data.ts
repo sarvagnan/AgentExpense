@@ -6,7 +6,7 @@ import { setDateLocale } from "./date-time";
 import { waitForDataProgress } from "./live/api";
 // Ledger data is fetched at runtime from public/data/*.json.gz, outside the JS bundle.
 import type { DashboardData, FuelData } from "./data-types";
-export type { DashboardData, FuelData, Provenance } from "./data-types";
+export type { DashboardData, FuelData } from "./data-types";
 
 const emptyFuel = (): FuelData => ({ meta: {}, entries: [] });
 

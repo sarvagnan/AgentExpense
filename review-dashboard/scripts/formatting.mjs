@@ -1,6 +1,7 @@
 import currencyCodes from "../../schema/currencies.json" with { type: "json" };
 import currencyMinorUnits from "../../schema/currency-minor-units.json" with { type: "json" };
 import { isPointsCurrency } from "./account-metadata.mjs";
+/** @type {Record<string, number>} */
 let minorUnitTable = currencyMinorUnits;
 let locale;
 let defaultCurrency;

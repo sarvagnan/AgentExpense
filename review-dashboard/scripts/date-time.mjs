@@ -2,6 +2,7 @@
 /** @type {string | undefined} */
 let currentLocale;
 
+/** @type {Intl.DateTimeFormatOptions} */
 const DEFAULT_TIMESTAMP_OPTIONS = {
   day: "numeric",
   month: "short",
@@ -9,6 +10,7 @@ const DEFAULT_TIMESTAMP_OPTIONS = {
   hour: "numeric",
   minute: "2-digit",
 };
+/** @type {Intl.DateTimeFormatOptions} */
 const DEFAULT_CALENDAR_OPTIONS = {
   day: "numeric",
   month: "short",
@@ -34,7 +36,7 @@ function optionsKey(options) {
   let count = 0;
   for (const prop in options) {
     if (count++) key += "|";
-    key += `${prop}:${options[prop]}`;
+    key += `${prop}:${options[/** @type {keyof typeof options} */ (prop)]}`;
   }
   return key;
 }
@@ -55,12 +57,14 @@ const pad = (value) => String(value).padStart(2, "0");
 export const localDate = (now = new Date()) =>
   `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 
+export const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 export function clientTime(now = new Date()) {
   const minutes = -now.getTimezoneOffset();
   const offset = `${minutes < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(minutes) / 60))}:${pad(Math.abs(minutes) % 60)}`;
   return {
     client_time: `${localDate(now)}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}${offset}`,
-    client_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    client_zone: deviceZone(),
   };
 }
 

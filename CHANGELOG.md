@@ -19,6 +19,8 @@ that fails and keep its output.
 - Entry details show notes and payment or order numbers.
 - After **These are separate** in **Review**, **Change history** offers **Check these again**, which asks about the pair again.
 - **Settings › Ledger & display** can turn off the `[` and `]` month keys in this browser.
+- **Settings › Ledger & display** has a home time zone. It decides when a new day starts for due and overdue rules, and a new ledger takes it from the browser at first run. Without one, the server's zone is used as before.
+- Development: `make lint` also checks the types of the plain JavaScript and finds unused code. `make score-suggestions` reports how often the guesses are right.
 
 ### Changed
 
@@ -81,6 +83,7 @@ that fails and keep its output.
 ### Upgrade notes
 
 No application or ledger changes are required.
+0.4.8 and older cannot open a ledger that has a home time zone. Before going back, choose **Same as the server** in **Settings › Ledger & display**.
 If you run `make service` from a second installation, first name its unit in that installation's `local.json`.
 
 ## [0.4.8] - 2026-12-30

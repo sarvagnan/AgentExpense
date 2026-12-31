@@ -361,7 +361,7 @@ assignment runs only in the same mounted import with the same file version and
 account choice. A newer choice stays in place; after leaving, choose the created
 account for the file when returning.
 
-Rules cache the serialized list by local date and store revision, and the typing index
+Rules cache the serialized list by the ledger's home date and store revision, and the typing index
 by revision. Both read the small documents directly from SQLite. A contended or
 rebuilding index supplies the prior hint, if available, with `fresh: false` and Add as
 usual disabled. Words-only interpretation may use prior or empty typing context without

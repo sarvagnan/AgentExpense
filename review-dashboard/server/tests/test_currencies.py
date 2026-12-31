@@ -665,7 +665,10 @@ class CommittedSettingsTests(Fixture):
 
         with self.client(worker=False) as client:
             expected = dict(
-                name="Offline fixture", currency="INR", commit_id=self.head()
+                name="Offline fixture",
+                currency="INR",
+                timeZone=None,
+                commit_id=self.head(),
             )
             for query, paths, extra in (
                 ("", ["ledger.json"], {}),
