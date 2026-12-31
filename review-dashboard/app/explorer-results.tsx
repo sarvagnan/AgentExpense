@@ -66,7 +66,9 @@ export function SearchLimits({
 
 /** How many entries match, and what they cost in each currency. */
 export function MatchingTotal({ entries }: { entries: Transaction[] }) {
-  const spent = entries.filter((item) => item.kind !== "Points");
+  const money = entries.filter((item) => item.kind !== "Points");
+  const costs = money.filter((item) => item.kind !== "Transfer");
+  const spent = costs.length ? costs : money;
   const counts = sumCurrencies(spent, () => 1);
   const totals = sumCurrencies(spent, (item: Transaction) => item.signedExpense);
   const currencies = Object.keys(totals);

@@ -226,6 +226,10 @@ def resume_cancelled(worker, identity, run=None):
             if run:
                 run.update(outcome="interrupted", error="Receipt reading interrupted")
                 reading["run"] = run
+            if worker.drafts.stops.stopping(identity):  # The owner's Stop still holds.
+                reading["state"] = "reading"
+                worker.drafts.stopped(latest)
+                return
             worker.drafts.put(latest)
 
 

@@ -17,9 +17,16 @@ export type EntryFilters = {
 
 const plain = (text: string) => searchText(text).replaceAll("’", "'");
 
-/** Reads “₹1,299.50” as an amount, and every other word as text. A currency sign alone is no word. */
+const beforeAmount = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:rs\\.?|${Intl.supportedValuesOf("currency").join("|")})\\s*(?=\\d)`,
+  "giu",
+);
+
+/** Reads “₹1,299.50” and “Rs 1299.50” as an amount, and every other word as text. A currency sign
+ * alone is no word. */
 function readWords(query: string): Word[] {
   return query
+    .replace(beforeAmount, "")
     .trim()
     .split(/\s+/)
     .map((word) => word.replace(/\p{Sc}/gu, "").replace(/(?<=\d)[.,]$/, ""))

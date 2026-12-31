@@ -144,11 +144,18 @@ class AgentStopTests(Fixture):
             self.assertFalse(self.calls())
 
     def test_a_stopped_check_ends_at_once_and_blames_nobody(self):
+        self.end_check(lambda run, deleted: setattr(run, "stopping", True))
+
+    def test_deleting_the_entry_ends_its_check_and_blames_nobody(self):
+        self.end_check(lambda run, deleted: deleted.set())
+
+    def end_check(self, end):
         settings = json.loads(self.config.read_text())
         self.config.write_text(json.dumps(settings | dict(probe_mode="slow")))
         gate = get_gate(self.settings)
         before = gate.status()
-        run = AgentRun("now", threading.RLock())
+        deleted = threading.Event()
+        run = AgentRun("now", threading.RLock(), deleted)
         failures = []
 
         def check():
@@ -161,7 +168,7 @@ class AgentStopTests(Fixture):
         thread.start()
         probe = self.config.with_suffix(".probe")
         pids = until(lambda: probe.exists() and json.loads(probe.read_text() or "null"))
-        run.stopping = True
+        end(run, deleted)
         thread.join(2)
         self.assertFalse(thread.is_alive())
         self.assertEqual(len(failures), 1)
@@ -391,6 +398,12 @@ class AgentStopTests(Fixture):
             until(lambda: sessions.get(session["id"])["state"] == "found")
 
     def test_a_receipt_reading_stops_and_the_payment_stays(self):
+        self.stop_reading(delete=False)
+
+    def test_a_stopped_receipt_reading_stays_stopped_when_its_entry_is_deleted(self):
+        self.stop_reading(delete=True)
+
+    def stop_reading(self, *, delete):
         dump(
             self.ledger / "data/expenses/2026.json",
             [lunch("1" * 16) | dict(evidence=["Bills/2026-10-29/lunch.png"])],
@@ -419,6 +432,8 @@ class AgentStopTests(Fixture):
             with drafts.mutex:
                 drafts.stops.request(draft["id"], draft["receipt_reading"]["queued_at"])
             self.assertTrue(cancel and cancel.is_set())
+            if delete:
+                worker.receipt_cancellations["1" * 16].set()
             raise agent.stopped(agent.started_run(settings))
 
         with patch("agent.run", run):
@@ -427,6 +442,7 @@ class AgentStopTests(Fixture):
         self.assertEqual(current["state"], "added")
         self.assertEqual(current["receipt_reading"]["state"], "failed")
         self.assertTrue(current["receipt_reading"]["stopped"])
+        self.assertNotIn("stop_requested", current)
         self.assertFalse(current.get("audit_pending"))
         self.assertFalse(worker.pause.blocked())
         with self.client(worker=False) as client:

@@ -59,6 +59,8 @@ that fails and keep its output.
 - **Open entry** in **Just added** opens in a new tab with Cmd-click, Ctrl-click or a middle click.
 - **Just added** and **Fix in words** no longer show the agent's exit code, and questions about a rule show dates and amounts as the rest of the page does.
 - In **Add**, counts and names such as "2 tickets", "order 3" or "at 24 Oaks" are no longer read as the amount, and a person is no longer guessed as the one who paid.
+- **Finish it yourself** opens income, repayments and rewards as money that came in. Its form always took the money from the account.
+- **Add** knows a person by name when the account is called "Casey:Accounts Payable:Dinner". It took "Dinner" for the person, and then missed the word in "Dinner 450".
 - A payment date chosen just as a usual payment appears in **Add** no longer returns to today.
 - Opening and closing an entry in a long account history no longer redraws every row.
 - **Queue** items no longer leave empty space for messages, and buttons stay in place when you press them.

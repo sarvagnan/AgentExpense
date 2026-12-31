@@ -18,7 +18,8 @@ def prefill(settings, draft):
         proposal = to_form(proposal, settings.ledger)
         proposal.update(status="ready", question=None)
         return proposal
-    fields = (draft.get("pieces") or {}).get("fields", {})
+    pieces = draft.get("pieces") or {}
+    fields = pieces.get("fields", {})
     value = lambda key: fields.get(key, {}).get("value", "")
     currency = value("currency")
     if not currency:
@@ -28,6 +29,12 @@ def prefill(settings, draft):
         manifest = committed_inputs(root, ["ledger.json"])[1][root / "ledger.json"]
         currency = manifest["defaultCurrency"]
     amount = value("amount") or ""
+    # Money that came in: the paying account's piece names where it went. The minus stays
+    # without an amount, so the form asks for one the right way round.
+    came_in = pieces.get("pattern") in ("payback", "rewards") or value(
+        "category"
+    ).startswith("Income:")
+    minus = "-" + amount if amount or came_in else ""
 
     entry = {
         "date": value("date") or draft["client_time"][:10],
@@ -39,11 +46,14 @@ def prefill(settings, draft):
         "notes": [],
         "postings": [
             dict(
-                account=value("category"), amount=amount, commodity=currency, cost=None
+                account=value("category"),
+                amount=minus if came_in else amount,
+                commodity=currency,
+                cost=None,
             ),
             dict(
                 account=value("pay"),
-                amount="-" + amount if amount else "",
+                amount=amount if came_in else minus,
                 commodity=currency,
                 cost=None,
             ),

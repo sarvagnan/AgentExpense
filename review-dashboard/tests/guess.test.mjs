@@ -105,6 +105,11 @@ test("a small number that counts or names something is not the amount", () => {
     ["5 snacks", "5"],
     ["20 waiting charges for the cab", "20"],
     ["90 auto to the station", "90"],
+    ["50 rupees tea", "50"],
+    ["5 dollars lunch", "5"],
+    ["80 tolls", "80"],
+    ["24 eggs 180", "180"],
+    ["2 museum tickets", ""],
     ["cashback 2", "2"],
   ])
     assert.equal(guess(text).amount, amount, text);
@@ -121,13 +126,26 @@ test("money from a person, to a wallet or for the card bill reads the right way 
     assert.equal(guess(text).pattern, "payback", text);
     assert.equal(guess(text).pay, BANK, text);
   }
-  assert.equal(guess("350 from Robin").pattern, "payback");
+  for (const text of ["1299 from Fablemart", "900 from Heronfield shoes"])
+    assert.equal(guess(text).pattern, "new", text);
   assert.equal(guess("300 bus from the airport").pattern, "new");
   const topUp = guess("500 top up to Moss wallet");
   assert.deepEqual([topUp.pay, topUp.category], [BANK, WALLET]);
   const bill = guess("cedar card bill 9500");
   assert.deepEqual([bill.pattern, bill.pay, bill.category], ["cardbill", BANK, CARD]);
   assert.equal(guess("credit card bill 9500").pay, BANK);
+});
+
+test("an account named after a person is that person, not what the money was for", () => {
+  const flat = "Robin:Accounts Payable:Coffee";
+  const from = {
+    ...data,
+    people: ["Casey", "Robin"],
+    payments: { ...payments, [flat]: { kind: "person", currency: "INR", label: null } },
+  };
+  assert.equal(guess("coffee 300", false, from).pattern, "dining");
+  assert.equal(guess("350 from Robin for coffee", false, from).pattern, "payback");
+  assert.equal(guess("coffee 300 paid by Robin", false, from).pay, flat);
 });
 
 test("a cab to a restaurant is no guide to dinner there", () => {

@@ -71,7 +71,15 @@ test("accounts match by their path and the name shown", () => {
 });
 
 test("a number finds that exact amount, as typed with or without its sign and grouping", () => {
-  for (const text of ["1299.5", "1,299.50", "₹1,299.50", "₹ 1299.50", "1299.50 cafe"])
+  for (const text of [
+    "1299.5",
+    "1,299.50",
+    "₹1,299.50",
+    "₹ 1299.50",
+    "Rs 1299.50",
+    "inr1299.5",
+    "1299.50 cafe",
+  ])
     assert.deepEqual(find(text), ["cafe"], text);
   // 499 is a whole payment and one part of another, not 1499 or the middle of a reference.
   assert.deepEqual(find("499"), ["rail", "split"]);

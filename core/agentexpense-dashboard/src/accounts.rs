@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::json::{Json, Writer, key_order};
 
+const ROOTS: [&str; 5] = ["Assets", "Liabilities", "Income", "Expenses", "Equity"];
 const PAYMENT_KINDS: [&str; 6] = ["bank", "card", "cash", "wallet", "loan", "person"];
 
 struct Metadata<'a> {
@@ -129,12 +130,24 @@ impl<'a> Book<'a> {
         }
     }
 
+    /// Each person once. In "Casey:Accounts Payable:Flat" the account is named after the
+    /// person, and its last part says what for.
     pub fn people(&self) -> Vec<&str> {
-        self.accounts
-            .iter()
-            .filter(|account| account.document["kind"] == "person")
-            .map(|account| self.label(account.name))
-            .collect()
+        let mut people = Vec::new();
+        for account in &self.accounts {
+            if account.document["kind"] != "person" {
+                continue;
+            }
+            let root = account.name.split(':').next().unwrap_or(account.name);
+            let person = match account.label {
+                None if !ROOTS.contains(&root) => root,
+                _ => self.label(account.name),
+            };
+            if !people.contains(&person) {
+                people.push(person);
+            }
+        }
+        people
     }
 
     pub fn pays(&self, account: &str) -> bool {

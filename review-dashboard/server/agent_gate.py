@@ -271,8 +271,8 @@ class AgentGate:
                 self.set_state("paused", str(exc))
                 raise ValueError(str(exc)) from None
             except Exception as exc:
-                if getattr(cancel, "stopping", False):
-                    # The owner stopped one item, which says nothing about the agent.
+                if cancel is not None and cancel.is_set() and not self.stop.is_set():
+                    # One item was stopped or deleted, which says nothing about the agent.
                     self.set_state(**before)
                     generation = None
                     raise check.CheckCancelled() from None

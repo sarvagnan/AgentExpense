@@ -305,7 +305,10 @@ function rideService(text: string, rest: string, hit?: string) {
 const PURCHASES = new Set(
   "charges drinks fees fuels groceries meds medicines rewards snacks taxes".split(" "),
 );
-/** A small number can say how many, or be part of a name: "2 park tickets", "order 3", "at 24 Oaks". */
+const CURRENCY_WORDS =
+  /^(?:rupees|dollars|euros|pounds|bucks|francs|dirhams|riyals|ringgits|pesos)$/i;
+/** A small number can say how many, or be part of a name: "2 park tickets", "order 3", "at 24 Oaks".
+ * A larger one before a plural counts only beside another number: "24 eggs 180", but "80 tolls". */
 function countsThings(text: string, at: number, number: string) {
   if (!/^\d{1,2}$/.test(number)) return false;
   const before = text.slice(0, at);
@@ -314,7 +317,8 @@ function countsThings(text: string, at: number, number: string) {
     /(?:\b(?:order|part|number|no\.?|season|episode|volume|vol\.?|flat|room)|#)\s*$/i.test(before)
   )
     return true;
-  if (!after) return false;
+  if (!after || CURRENCY_WORDS.test(after[1])) return false;
+  const alone = !/\d/.test(text.slice(0, at) + text.slice(at + number.length));
   if (/\bat\s+$/i.test(before) && !/^(?:for|on|with|via|from|per)$/i.test(after[1])) return true;
   return after
     .slice(1)
@@ -323,7 +327,10 @@ function countsThings(text: string, at: number, number: string) {
         word &&
         (index === 0 || !/^(?:for|on|at|to|from|with|via|by|in|and|of)$/i.test(both[0])) &&
         (/^(?:years?|months?|weeks?|days?|kg|pack|pair|dozen)$/i.test(word) ||
-          (/[^s]s$/i.test(word) && word.length > 3 && !PURCHASES.has(word.toLowerCase()))),
+          (!(alone && Number(number) > 12) &&
+            /[^s]s$/i.test(word) &&
+            word.length > 3 &&
+            !PURCHASES.has(word.toLowerCase()))),
     );
 }
 const validDay = (s: string) =>
@@ -333,6 +340,13 @@ const validDay = (s: string) =>
 export const mentionsPoints = (text: string) =>
   /\bpoints?\b/i.test(text) ||
   (text.match(/\b[a-z]+pts\b/gi) || []).some((code) => isPointsCurrency(code.toUpperCase()));
+/** What the typed words call an account. "Casey:Accounts Payable:Flat" is Casey, not Flat. */
+const calledAs = (account: string, payments: ReturnType<typeof paymentAccounts>) =>
+  payments[account].kind === "person" &&
+  !payments[account].label &&
+  !/^(?:Assets|Liabilities|Income|Expenses|Equity):/.test(account)
+    ? account.split(":")[0]
+    : accountLabel(account, payments);
 export function buildSentence(
   text: string,
   data: PatternData,
@@ -361,7 +375,7 @@ export function buildSentence(
   // "Cedar card bill" pays the card, although "Cedar card" is also how a payment was made.
   let cardBill = "";
   for (const [account, meta] of Object.entries(payments))
-    for (const word of [account, accountLabel(account, payments), ...(meta.aliases || [])]) {
+    for (const word of [account, calledAs(account, payments), ...(meta.aliases || [])]) {
       if (["bank", "card", "cash", "wallet", "loan", "person"].includes(word.toLowerCase()))
         continue;
       if (
@@ -374,10 +388,9 @@ export function buildSentence(
         guessText = guessText.replace(words(word), " ");
     }
   const incoming = (row: PastEntry) => row.pattern === "payback" || row.pattern === "rewards";
-  // "350 from Casey for dinner" is money that came in.
-  const received = /^\s*(?:\p{Sc}\s*)?[\d.,]*\s*from\s+\p{L}/u.test(low);
-  const fromPerson = () =>
-    (data.people || []).some((person) => matchesWord(patternText, `from ${person}`));
+  const fromPerson = (data.people || []).some((person) => matchesWord(low, `from ${person}`));
+  // "350 from Casey for dinner" is money that came in; "1299 from Fablemart" is a purchase.
+  const received = fromPerson && /^\s*(?:\p{Sc}\s*)?[\d.,]*\s*from\s/u.test(low);
   const payback = priority.find((p) => p.id === "payback");
   const isFinancial = (id: string) => ["payback", "cardbill", "rewards"].includes(id);
   const typedKind = priority.find(
@@ -386,7 +399,7 @@ export function buildSentence(
   const keyed =
     received && !(typedKind && isFinancial(typedKind.id))
       ? payback
-      : typedKind || (fromPerson() ? payback : undefined);
+      : typedKind || (fromPerson ? payback : undefined);
   const financial = !!keyed && isFinancial(keyed.id);
   const kindred = (row: PastEntry) =>
     financial ? row.pattern === keyed.id : !incoming(row) && row.pattern !== "cardbill";
@@ -462,7 +475,7 @@ export function buildSentence(
   const personPays = (word: string) =>
     matchesWord(low, `paid by ${word}`) || matchesWord(low, `${word} paid`);
   const named = Object.entries(payments).flatMap(([account, meta]) =>
-    [account, accountLabel(account, payments), ...(meta.aliases || [])]
+    [account, calledAs(account, payments), ...(meta.aliases || [])]
       .filter(
         (word) =>
           !generic.has(word.toLowerCase()) &&
