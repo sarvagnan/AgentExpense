@@ -333,6 +333,15 @@ function countsThings(text: string, at: number, number: string) {
             !PURCHASES.has(word.toLowerCase()))),
     );
 }
+/** "Casey repaid 640" came in, and "repaid Casey 640" or "my share 640" went out. */
+function paysBack(text: string, people: string[]) {
+  if (/\b(?:me|from|by)\b/i.test(text)) return false;
+  const back = text.match(/\b(?:repaid|paid back|returned|repayment to|my share)\b/i);
+  if (!back) return false;
+  if (/my share/i.test(back[0])) return true;
+  const before = text.slice(0, back.index).replace(/^\s*(?:I|We|Loan|EMI|Rent)\b/i, "");
+  return !/^\s*\p{Lu}/u.test(before) && !people.some((person) => words(person).test(before));
+}
 const validDay = (s: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(s) &&
   !Number.isNaN(Date.parse(s)) &&
@@ -393,8 +402,11 @@ export function buildSentence(
   const received = fromPerson && /^\s*(?:\p{Sc}\s*)?[\d.,]*\s*from\s/u.test(low);
   const payback = priority.find((p) => p.id === "payback");
   const isFinancial = (id: string) => ["payback", "cardbill", "rewards"].includes(id);
+  const repays = paysBack(text, data.people || []);
   const typedKind = priority.find(
-    (p) => (cardBill && p.id === "cardbill") || p.keys?.some((k) => matchesWord(patternText, k)),
+    (p) =>
+      !(repays && p === payback) &&
+      ((cardBill && p.id === "cardbill") || p.keys?.some((k) => matchesWord(patternText, k))),
   );
   const keyed =
     received && !(typedKind && isFinancial(typedKind.id))

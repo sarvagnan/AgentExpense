@@ -692,7 +692,7 @@ test("earlier entries suggest before a rule does, and few entries suggest no acc
     ).fields.pay.value,
     bank,
   );
-  for (const phrase of ["payment from", "repayment", "paid me", "my share"])
+  for (const phrase of ["payment from", "repayment", "paid me"])
     assert.equal(
       buildSentence(`${phrase} Casey coffee 20`, built, {}, false, "2026-11-02").pattern,
       "payback",

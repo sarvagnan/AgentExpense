@@ -17,10 +17,8 @@ export type EntryFilters = {
 
 const plain = (text: string) => searchText(text).replaceAll("’", "'");
 
-const beforeAmount = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:rs\\.?|${Intl.supportedValuesOf("currency").join("|")})\\s*(?=\\d)`,
-  "giu",
-);
+// Other currency codes stay words, because "top 10" and "pen 20" are words too.
+const beforeAmount = /(?<![\p{L}\p{N}])(?:rs\.?|inr|usd|eur|gbp)\s*(?=\d)/giu;
 
 /** Reads “₹1,299.50” and “Rs 1299.50” as an amount, and every other word as text. A currency sign
  * alone is no word. */

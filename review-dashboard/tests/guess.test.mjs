@@ -136,6 +136,25 @@ test("money from a person, to a wallet or for the card bill reads the right way 
   assert.equal(guess("credit card bill 9500").pay, BANK);
 });
 
+test("money paid back to a person is not money that came in", () => {
+  for (const text of [
+    "repaid Casey 640",
+    "I paid back Casey 640",
+    "returned 640 to Casey",
+    "repayment to Casey 640",
+    "sent Casey my share 640",
+  ])
+    assert.notEqual(guess(text).pattern, "payback", text);
+  for (const text of [
+    "Casey paid back 640",
+    "casey repaid 640",
+    "Robin returned 640",
+    "640 paid back by Casey",
+    "Casey paid me back 640",
+  ])
+    assert.equal(guess(text).pattern, "payback", text);
+});
+
 test("an account named after a person is that person, not what the money was for", () => {
   const flat = "Robin:Accounts Payable:Coffee";
   const from = {
