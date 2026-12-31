@@ -135,6 +135,8 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
   await expect(form.getByText(/Entries needing an empty fuel group/)).toBeVisible();
   await settingsArea(page, "ledger");
   await expect(page.locator("#settings-name")).toBeVisible();
+  // The new page takes the focus one frame after it appears, and would take Enter with it.
+  await expect(page.locator("#setting-heading")).toBeFocused();
   if (await nav.isHidden()) await page.locator(".settings-menu").click();
   await search.fill("starting balances");
   await search.press("Enter");
