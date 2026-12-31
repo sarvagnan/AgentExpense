@@ -1,4 +1,5 @@
 import { ForecastMatches } from "./payment-match";
+import { ForecastSkip, ForecastSkipped, ForecastSkips } from "./skip-due-date";
 import "./styles/live.css";
 import {
   lazy,
@@ -107,8 +108,10 @@ const Forecast = memo(function Forecast({
   return (
     <>
       {sections}
-      {online && section === "overview" && <ForecastMatches />}
-      {loading ? loading(section === "rules" ? "Rules" : "Forecast") : content}
+      <ForecastSkips online={online === true && section === "overview"}>
+        {online && section === "overview" && <ForecastMatches />}
+        {loading ? loading(section === "rules" ? "Rules" : "Forecast") : content}
+      </ForecastSkips>
     </>
   );
 });
@@ -1541,6 +1544,7 @@ const CurrencyForecast = memo(function CurrencyForecast({
             )}
           </dl>
           <ol className="ranked-list forecast-items">
+            {isCurrent && <ForecastSkipped forecast={forecast} />}
             {focusRows.map((item, index) => {
               const contribution = item.setAside > 0 && item.kind !== "Income";
               const detail = contribution
@@ -1560,6 +1564,7 @@ const CurrencyForecast = memo(function CurrencyForecast({
                       )}
                     </span>
                     <span className="row-sub">{detail} </span>
+                    <ForecastSkip item={item} forecast={forecast} />
                   </span>
                   <span className="num">
                     {item.varying && !item.varying.bill ? "≈ " : ""}

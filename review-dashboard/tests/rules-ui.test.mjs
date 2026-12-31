@@ -545,6 +545,7 @@ test("Rules rows render lifecycle controls, native facts, review proposals and o
           operate: async () => true,
         }),
       );
+    const monthEnd = { every: "month", interval: 1, from: "2020-01-31", "anchor-day": 31 };
     const active = render(
       rule({
         date: "2999-01-01",
@@ -571,6 +572,26 @@ test("Rules rows render lifecycle controls, native facts, review proposals and o
     assert.match(proposal, /Made automatically/);
     assert.match(proposal, /Already covered/);
     assert.match(proposal, />Keep</);
+    // A due date that has passed is offered first, a later one last, and never when it has
+    // a payment, a bill or a rule that is not active.
+    const skip = "Skip this due date",
+      labels = (html) => [...html.matchAll(/<button[^>]*>([^<]*)</g)].map((match) => match[1]);
+    const overdue = render(rule({ date: "2020-01-31", schedule: monthEnd }));
+    assert.equal(labels(overdue)[0], skip);
+    assert.match(overdue, /Not paid on 31 January\? Skip it and wait for 29 February\./);
+    assert.equal(labels(active).at(-1), skip);
+    assert.match(active, /Not paying on 1 January\? Skip it and wait for 1 February\./);
+    const yearly = render(rule({ date: "2020-02-29", schedule: { ...monthEnd, every: "year" } }));
+    assert.match(yearly, /Not paid on 29 February 2020\? Skip it and wait for 28 February 2021\./);
+    for (const other of [
+      { lifecycle: "paused" },
+      { rule_status: "stale" },
+      { bill: { amount: "20.00", occurrence: rule().date, evidence: [] } },
+    ])
+      assert.ok(!labels(render(rule(other))).includes(skip));
+    const skipped = render(rule({ date: "2999-02-01", skipped: "2999-01-01" }));
+    assert.match(skipped, /Skipped 1 January\. Next due 1 February\./);
+    assert.ok(labels(skipped).includes("Undo"));
     const offline = render(rule(), true);
     const buttons = [...offline.matchAll(/<button([^>]*)>/g)];
     assert.ok(buttons.length > 0);

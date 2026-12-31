@@ -685,7 +685,9 @@
         "bill-removed",
         "bill-paid",
         "match-dismissed",
-        "match-undone"
+        "match-undone",
+        "skipped",
+        "unskipped"
       ]
     },
     "payment_facts": {"$ref": "#/properties/request_hash"},

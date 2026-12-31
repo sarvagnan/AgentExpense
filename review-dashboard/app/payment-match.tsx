@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { MatchSkip } from "./skip-due-date";
 import { request } from "./live/api";
 import { requestId } from "./review/api";
 import { reviewPost } from "./review/weekly-api";
@@ -631,6 +632,7 @@ export function ForecastMatches({ payment }: { payment?: string }) {
                     Not this payment
                   </button>
                 </div>
+                <MatchSkip target={target} due={r.date} />
               </div>
             ))}
         </Fragment>

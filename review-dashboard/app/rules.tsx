@@ -20,6 +20,7 @@ import {
   statusLabel,
 } from "../scripts/recurring-ui.mjs";
 import { RuleEditor } from "./rule-editor";
+import { canSkip, SkipOffer, SkipUndo } from "./skip-due-date";
 import { accountFieldLabel } from "./account-labels";
 import type { Rule, RulePosting } from "./live/rules-api";
 import { useRules, useRuleOperation } from "./live/rules-api";
@@ -87,7 +88,15 @@ export default function Rules({ online }: { online: boolean | null }) {
     guard = useActionGuard();
   const [sort, setSort] = useQueryState("sort", "due"),
     [direction, setDirection] = useQueryState("direction", "asc");
-  const ordered = sortRules(data.rules, sort, direction, dashboard.meta.accounts) as Rule[];
+  // A skipped rule keeps its place in the list while this page is open, so its result stays in view.
+  const [places, setPlaces] = useState<Record<string, string>>({});
+  const byId = new Map(data.rules.map((rule) => [rule.id, rule]));
+  const placed = data.rules.map((rule) =>
+    places[rule.id] ? { ...rule, next_due: places[rule.id] } : rule,
+  );
+  const ordered = (sortRules(placed, sort, direction, dashboard.meta.accounts) as Rule[]).map(
+    (rule) => byId.get(rule.id)!,
+  );
   const paymentHref = useLastPaymentLinks(data.rules);
   const op = useRuleOperation(refresh),
     readonly = online !== true || !ready,
@@ -104,6 +113,8 @@ export default function Rules({ online }: { online: boolean | null }) {
   // The server checks the row's version; a refusal shows its message on the row and reloads.
   const settle = async (rule: Rule, action: string, proposal?: string) => {
     setSettling((ids) => [...ids, rule.id]);
+    if (action === "skipped")
+      setPlaces((old) => ({ [rule.id]: rule.next_due || rule.date, ...old }));
     const body = { action, rule_id: rule.id, version: rule.version, review_proposal_id: proposal };
     try {
       if (!(await operate(body, ruleHref(rule.id)))) void refresh();
@@ -311,7 +322,17 @@ export function RuleRow({
     status =
       life === "active" && !rule.bill && rule.rule_status === "stale"
         ? "stale"
-        : ruleStatus(rule, localDate());
+        : ruleStatus(rule, localDate()),
+    skippable = canSkip(rule),
+    due = rule.date <= localDate();
+  const skip = (
+    <SkipOffer
+      rule={rule}
+      quiet={!due}
+      disabled={readonly || busy}
+      act={(action) => settle(action)}
+    />
+  );
   return (
     <article
       className="panel rule-row"
@@ -390,7 +411,11 @@ export function RuleRow({
           </div>
         </div>
       )}
+      {rule.skipped && (
+        <SkipUndo rule={rule} disabled={readonly || busy} act={(action) => settle(action)} />
+      )}
       <div className="rule-actions">
+        {skippable && due && skip}
         <button className="button" disabled={readonly || busy} onClick={() => onEdit(rule)}>
           Edit rule
         </button>
@@ -437,6 +462,7 @@ export function RuleRow({
             Move past last payment
           </button>
         )}
+        {skippable && !due && skip}
       </div>
       <ActionFeedback owner={owner} scope="rules" resource={rule.id} onRetry={retry} />
     </article>

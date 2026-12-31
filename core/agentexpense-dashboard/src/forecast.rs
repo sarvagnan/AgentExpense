@@ -18,6 +18,7 @@ use crate::transactions::Transaction;
 /// A payment a rule expects, with the rule's text and what it says about its amount.
 pub struct Expected<'a> {
     pub transaction: Transaction<'a>,
+    rule: &'a str,
     schedule: String,
     varying: Option<Varying>,
 }
@@ -51,6 +52,7 @@ pub fn expected<'a>(store: &Store<'a>, today: &str) -> Result<Vec<Expected<'a>>>
         for row in transaction.funded(&store.book)? {
             rows.push(Expected {
                 transaction: row.into_owned(),
+                rule: &rule.rule.id,
                 schedule: rule.schedule.clone(),
                 varying: varying.clone(),
             });
@@ -225,6 +227,7 @@ impl<'a> Forecast<'a> {
             writer.field("month", record.month());
             writer.field("description", &record.transaction.description);
             writer.field("rule", &expected.schedule);
+            writer.field("ruleId", expected.rule);
             writer.field("kind", record.kind);
             writer.field("category", record.category);
             writer.field("account", record.ledger_account);

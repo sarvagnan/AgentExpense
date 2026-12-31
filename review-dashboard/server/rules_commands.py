@@ -124,10 +124,12 @@ def addition(root, documents, actual, entry, draft, billing_period, update_rule)
     return apply_effect(outcome, facts["rules"], entry)
 
 
-def correction(root, documents, before, after, lines, chosen=(), due=None):
-    from rules_service import ignored_entries
+def correction(root, documents, before, after, lines, chosen, due, schedule):
+    from recurring import advance
+    from rules_service import ignored_entries, skipped_dates
 
     facts = ledger_facts(root, documents, entries(documents), before)
+    due_dates = {rule["id"]: rule["date"] for rule in facts["rules"]}
     outcome = effect(
         {
             "correction": dict(
@@ -143,10 +145,20 @@ def correction(root, documents, before, after, lines, chosen=(), due=None):
                 ignored=sorted(ignored_entries(lines)),
                 chosen=sorted(chosen),
                 due=due,
+                released_schedule=schedule,
             )
         },
         facts,
     )
+    # A due date the owner skipped stays skipped when a later payment changes.
+    skips = skipped_dates(lines)
+    for rule in outcome["rules"]:
+        skipped = {skip["from"]["date"] for skip in skips.get(rule["id"], ())}
+        if rule["date"] == due_dates[rule["id"]] or rule["date"] not in skipped:
+            continue
+        while rule["date"] in skipped:
+            rule.update(advance(rule, rule["date"]))
+        outcome["result"]["result"]["next_due"] = rule["date"]
     return apply_effect(outcome, facts["rules"], after)
 
 
@@ -177,6 +189,7 @@ def operate(
     action_day,
     client,
     review,
+    lines,
     *,
     clock,
     session,
@@ -191,8 +204,10 @@ def operate(
         digest,
         from_entry,
         prepare_bill,
+        skipped_dates,
         today,
     )
+    from recurring import advance
 
     root, settings, store = tx.root, tx.settings, tx.drafts
     check_sources(root, rule, body.get("rule"))
@@ -234,7 +249,15 @@ def operate(
     selected_ids = None
     changed_preview = "The proposed rules changed. Preview them again."
     if selected and action == "catch-up":
-        pairs = catch_up_candidates(actual, facts["rules"], facts["accounts"])
+        from payment_matches import dismissed_payments
+
+        accounts = facts["accounts"]
+        pairs = catch_up_candidates(
+            actual,
+            facts["rules"],
+            accounts,
+            dismissed_payments(actual, accounts, lines),
+        )
         selected_ids = [old["id"] for old, new in pairs if bulk_key(old, new) in wanted]
         if len(selected_ids) != len(wanted):
             raise ValueError(changed_preview)
@@ -322,6 +345,16 @@ def operate(
         if action == "bill-saved" and not isinstance(value, dict):
             bill = None
 
+    skip = None
+    if not stale and rule and action == "skipped":
+        moved = advance(rule, rule["date"])
+        skip = {
+            side: {k: value[k] for k in ("date", "schedule")}
+            for side, value in (("from", rule), ("to", moved))
+        }
+    elif action == "unskipped":
+        skip = next(reversed(skipped_dates(lines).get(rule_id, ())), None)
+
     def context():
         record = event("rule")
         local = (
@@ -388,6 +421,7 @@ def operate(
             context_fields=client,
             review=review,
             bill=bill,
+            skip=skip,
         )
 
     try:

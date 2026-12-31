@@ -57,6 +57,8 @@ pub struct Correction {
     pub chosen: BTreeSet<String>,
     /// Where the rule returns when a chosen payment stops counting for it.
     pub due: Option<String>,
+    /// The schedule from just before a payment that stops counting for the rule.
+    pub released_schedule: Option<Value>,
 }
 
 pub const PAYING_KINDS: &[&str] = &["bank", "card", "cash", "wallet"];
@@ -487,6 +489,11 @@ impl Schedule {
 fn set_date(rule: &mut Value, date: Value) {
     rule["date"] = date.clone();
     rule["schedule"]["from"] = date;
+}
+
+pub(in crate::commands) fn restore_schedule(rule: &mut Value, schedule: Value) {
+    rule["date"] = schedule["from"].clone();
+    rule["schedule"] = schedule;
 }
 
 impl Ledger {
@@ -1039,6 +1046,10 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
     let unmoved = kept && (before["date"] == after["date"] || chosen(&before));
     if let (false, Some(due)) = (kept, input.due) {
         set_date(&mut rule, json!(due));
+    } else if !kept && actual.iter().any(|entry| entry["rule"] == *link) {
+        // Another payment still covers this due date.
+    } else if let (false, Some(schedule)) = (kept, input.released_schedule) {
+        restore_schedule(&mut rule, schedule);
     } else if !unmoved
         && first_max_by_key(std::iter::once(&before).chain(actual.iter().copied()), key)
             == Some(&before)
@@ -1046,7 +1057,13 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
         if kept {
             actual.push(&after);
         }
-        if let Some(latest) = first_max_by_key(actual, key) {
+        if !kept && !actual.is_empty() {
+            // Its own due date becomes due again, as after Delete.
+            let due = json!(string(&rule["date"]).min(string(&link["occurrence"])));
+            set_date(&mut rule, due);
+            let due = Schedule::from_rule(&rule)?.occurrence(0)?;
+            set_date(&mut rule, due.value());
+        } else if let Some(latest) = first_max_by_key(actual, key) {
             set_date(&mut rule, latest["rule"]["occurrence"].clone());
             Schedule::from_rule(&rule)?
                 .advance(&mut rule, Day::parse(&json!(paid_through(latest)))?)?;
@@ -1233,12 +1250,63 @@ mod tests {
                     ignored: BTreeSet::new(),
                     chosen: BTreeSet::new(),
                     due: None,
+                    released_schedule: None,
                 },
             )
             .unwrap();
             assert_eq!(corrected["result"]["status"], "kept");
             assert_eq!(corrected["result"]["next_due"], expected);
             assert_eq!(ledger.rules[0]["schedule"], schedule);
+        }
+    }
+
+    #[test]
+    fn dropped_payment_without_a_recorded_schedule_reopens_its_own_due_date() {
+        let postings = |amount: &str| {
+            json!([
+                {"account": "Expenses:Club", "amount": amount, "commodity": "EUR"},
+                {"account": "Assets:Cash", "amount": format!("-{amount}"), "commodity": "EUR"},
+            ])
+        };
+        let payment = |id: &str, day: &str, occurrence: &str| {
+            json!({
+                "id": id, "date": day, "description": "Willow club",
+                "postings": postings("100.00"), "rule": {"id": "rule", "occurrence": occurrence},
+            })
+        };
+        let before = payment("later", "2027-05-20", "2027-06-15");
+        for (other, expected) in [("2026-06-15", "2027-06-20"), ("2027-06-15", "2028-05-20")] {
+            let mut ledger = Ledger {
+                rules: vec![json!({
+                    "id": "rule", "date": "2028-05-20", "description": "Willow club",
+                    "lifecycle": "active", "postings": postings("100.00"),
+                    "schedule": {"every": "year", "interval": 1, "from": "2028-05-20", "anchor-day": 20},
+                })],
+                actual: vec![payment("earlier", "2026-06-15", other), before.clone()],
+                accounts: serde_json::from_value(json!({
+                    "Assets:Cash": {"kind": "cash"},
+                    "Expenses:Club": {},
+                }))
+                .unwrap(),
+                ..Ledger::default()
+            };
+            let mut after = before.clone();
+            after["postings"] = postings("90.00");
+            let corrected = correction(
+                &mut ledger,
+                Correction {
+                    before: before.clone(),
+                    after,
+                    bill_payments: BTreeSet::new(),
+                    ignored: BTreeSet::new(),
+                    chosen: BTreeSet::new(),
+                    due: None,
+                    released_schedule: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(corrected["result"]["status"], "dropped");
+            assert_eq!(corrected["result"]["next_due"], expected);
         }
     }
 }

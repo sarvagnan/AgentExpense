@@ -36,6 +36,7 @@ from rules_service import (
     ignored_entries,
     policy,
     released_due,
+    released_schedule,
 )
 from retention import AdditionTimes, limits
 from store import load_readonly, entries
@@ -730,7 +731,12 @@ class Retention:
                 None,
             )
             if rule:
-                facts["due"] = released_due(entry, rule, chosen_links(lines))
+                chosen = chosen_links(lines)
+                facts["due"] = released_due(entry, rule, chosen)
+                if chosen.get(entry["id"], (None,))[0] != entry["rule"]:
+                    facts["released_schedule"] = released_schedule(
+                        entry, rule, lines, candidate
+                    )
             facts["estimate"] = self.estimate_facts(docs, lines, entry, candidate)
         return facts
 

@@ -111,6 +111,9 @@ async function checkPaymentMatches({
 
   await go("forecast/?section=rules");
   const rule = page.getByRole("article", { name: "Fern rent", exact: true });
+  // The payment no longer counts for the rule, so its due date can be skipped.
+  await expect(rule).toContainText("Not paid on");
+  await expect(rule.getByRole("button", { name: "Skip this due date" })).toBeEnabled();
   await rule.getByRole("button", { name: "Match saved payment" }).click();
   const dialog = page.getByRole("dialog", { name: "Match a saved payment" });
   const dismissed = dialog.getByRole("radio", {

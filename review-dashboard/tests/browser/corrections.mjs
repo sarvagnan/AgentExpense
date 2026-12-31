@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { fixtureFile, apiGet, networkIdle } from "./idle.mjs";
+import { fixtureFile, apiGet, freshRules, networkIdle } from "./idle.mjs";
+import { formatCalendarDate } from "../../scripts/date-time.mjs";
 
 export async function runCorrections({
   page,
@@ -235,6 +236,44 @@ export async function runCorrections({
     await details.getByRole("button", { name: "Close details" }).click();
   }
   record("6d correction from Drafts, Explorer and Journal with saved identity and Back targets");
+  await go("add/");
+  const laterWords = "Birch rent 110 " + seed.currency;
+  await words.fill(laterWords);
+  await guess.getByLabel("Payment date").fill("2026-12-10");
+  await guess.getByLabel("Update the rule too", { exact: true }).check();
+  await guess.getByRole("button", { name: "Add as usual", exact: true }).click();
+  let later;
+  await expect
+    .poll(
+      async () => {
+        later = (await get("drafts?include_added=true")).find((d) => d.text === laterWords);
+        return later?.state;
+      },
+      { timeout: 30000 },
+    )
+    .toBe("added");
+  assert.equal(later.result.next_due, "2027-01-10");
+  assert.equal(added.result.next_due, "2026-12-02");
+  await go("queue/?correct=" + later.result.entry_id);
+  await amount.fill(String(Number(originalAmount) * 2));
+  await other.fill(String(Number(otherAmount) * 2));
+  await save.click();
+  const dateLabel = formatCalendarDate(
+    added.result.next_due,
+    undefined,
+    await page.evaluate(() => navigator.language),
+  );
+  await expect(
+    form.getByRole("alert").filter({ hasText: "This will unlink the payment" }),
+  ).toContainText("Next due " + dateLabel);
+  await form.getByRole("button", { name: "Save anyway" }).click();
+  await expect(page.getByText("Correction saved", { exact: true })).toBeVisible({ timeout: 30000 });
+  const rules = await freshRules(expect, get);
+  assert.equal(
+    rules.rules.find((rule) => rule.id === seed.rules[0].id).date,
+    added.result.next_due,
+  );
+  record("correction shows and saves the due date from before the payment moved it");
   await quiesce();
   const locked = await control("correction-statement", {});
   await go("explorer/?month=2026-11&entry=" + locked.entry_id);

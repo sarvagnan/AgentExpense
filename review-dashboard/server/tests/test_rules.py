@@ -503,6 +503,42 @@ class RuleTests(Fixture):
             (target, identity), match_decisions(records(self.view, check=True))
         )
 
+    def test_dismissed_payment_no_longer_counts_as_the_rules_own(self):
+        from rules_service import preview_bulk
+
+        rule = self.match_ledger("2026-11-15", ("1", "2026-11-15"))
+        path = "/api/payment-matches"
+
+        def shown():
+            row = snapshot(self.settings)["rules"][0]
+            return row["rule_status"], (row["last_payment"] or {}).get("id")
+
+        self.assertEqual(shown(), ("stale", "1" * 16))
+        self.assertEqual(len(preview_bulk(self.view, "catch-up")), 1)
+        with self.client(worker=False) as client:
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            body = dict(
+                operation=secrets.token_hex(16),
+                target=rule["id"],
+                issue="",
+                version=offer["version"],
+                selection=dict(payment="1" * 16, action="dismiss"),
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            status, last = shown()
+            self.assertNotEqual(status, "stale")
+            self.assertIsNone(last)
+            self.assertEqual(preview_bulk(self.view, "catch-up"), [])
+            undo = dict(
+                body,
+                operation=secrets.token_hex(16),
+                version=saved.json()["version"],
+                selection=dict(payment="1" * 16, action="undo"),
+            )
+            self.assertEqual(client.post(path, json=undo).status_code, 200)
+        self.assertEqual(shown(), ("stale", "1" * 16))
+
     def test_payment_amount_change_brings_back_dismissed_offer(self):
         target = self.match_ledger("2026-11-15", ("1", "2026-11-15"))["id"]
         path = "/api/payment-matches"
@@ -1436,9 +1472,7 @@ class RuleTests(Fixture):
                     ),
                 )
                 reopened = self.stored("data/forecast.json")[0]
-                self.assertEqual(
-                    reopened["date"], "2026-11-15" if bill else "2026-11-25"
-                )
+                self.assertEqual(reopened["date"], "2026-11-15")
                 self.assertEqual(reopened["bill"], rule["bill"])
                 service.operate(
                     secrets.token_hex(16),

@@ -11,6 +11,7 @@ use super::{
 };
 
 use super::add_edit::expense_path;
+use super::rules::payments::restore_schedule;
 use super::rules::truth;
 use crate::ledger::{FORECAST, TRASH};
 
@@ -105,6 +106,8 @@ pub struct DeleteFacts {
     paid_bill: Option<Value>,
     /// Where the rule returns when the owner chose this payment's due date.
     due: Option<String>,
+    /// The rule's schedule from just before this payment.
+    released_schedule: Option<Value>,
     estimate: Option<Estimate>,
     receipt_readings: Vec<Reading>,
 }
@@ -564,6 +567,7 @@ fn delete(
     let link = &entry["rule"];
     let mut rule_changes = vec![];
     let mut rule_date = "none".to_owned();
+    let mut released_schedule = facts.released_schedule;
     for (link, bill, estimate) in std::iter::once((link, facts.paid_bill, facts.estimate))
         .chain(facts.paired_rule.as_ref().map(|other| (other, None, None)))
     {
@@ -573,15 +577,19 @@ fn delete(
         };
         let before = rule.clone();
         if !other_payment {
-            let next = match &facts.due {
-                Some(due) if link == &entry["rule"] => due.clone(),
-                _ => text(&rule["date"])?
-                    .min(text(&link["occurrence"])?)
-                    .to_owned(),
-            };
-            set_rule_date(rule, &next);
-            let next = occurrence(rule, 0)?;
-            set_rule_date(rule, &next);
+            if let Some(schedule) = released_schedule.take_if(|_| link == &entry["rule"]) {
+                restore_schedule(rule, schedule);
+            } else {
+                let next = match &facts.due {
+                    Some(due) if link == &entry["rule"] => due.clone(),
+                    _ => text(&rule["date"])?
+                        .min(text(&link["occurrence"])?)
+                        .to_owned(),
+                };
+                set_rule_date(rule, &next);
+                let next = occurrence(rule, 0)?;
+                set_rule_date(rule, &next);
+            }
             if let Some(bill) = bill {
                 if !rule["bill"].is_null() && rule["bill"] != bill {
                     return Err(Refusal::new(

@@ -1,4 +1,5 @@
 import { runInvestmentRules } from "./investment-rules.mjs";
+import { checkSkips } from "./skip-due-date.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -290,6 +291,8 @@ async function checkRules({
   await snap("rules-statuses");
   await clickOp(row("Iris cover").getByRole("button", { name: "Keep", exact: true }));
   await expect(row("Iris cover")).not.toContainText("Weekly review proposes removal");
+  const locale = { asha: "en-IN", empty: "en-US", jordan: "en-US", sam: "en-GB" }[persona];
+  await checkSkips({ page, expect, go, get, reload, snap, record, stage, overflow, locale });
   await clickOp(row("Hawthorn dues").getByRole("button", { name: "Pause", exact: true }));
   await expect(row("Hawthorn dues").locator(".rule-status")).toHaveText("Paused");
   await snap("rules-paused");
@@ -309,7 +312,6 @@ async function checkRules({
     name: "Match saved payment",
     exact: true,
   });
-  const locale = { asha: "en-IN", empty: "en-US", jordan: "en-US", sam: "en-GB" }[persona];
   const shown = (year, month) =>
     new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" }).format(
       new Date(year, month - 1, 1, 12),

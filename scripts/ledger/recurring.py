@@ -1029,7 +1029,10 @@ def detect(actual, rules, accounts, settings, today):
     return made, suggestions
 
 
-def stale_rules(actual, rules, accounts):
+def stale_rules(actual, rules, accounts, dismissed=None):
+    """Rules whose payment is already recorded. `dismissed` holds, for each rule, the payments
+    the owner said are not its own."""
+    dismissed = dismissed or {}
     active_rules = [rule for rule in rules if active(rule)]
     if not active_rules:
         return []
@@ -1051,7 +1054,10 @@ def stale_rules(actual, rules, accounts):
         rule_date = rule["date"]
         best = None
         best_date = None
+        not_this = dismissed.get(rule_id, ())
         for entry in pool:
+            if entry["id"] in not_this:
+                continue
             link = entry["rule"]
             # A linked payment counts for the due date it names, however late it was paid.
             pd = link["occurrence"] if link and link["id"] == rule_id else entry["date"]

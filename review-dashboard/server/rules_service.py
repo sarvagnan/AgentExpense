@@ -772,6 +772,41 @@ def combined_payments(lines):
     return pairs
 
 
+def skipped_dates(lines):
+    """Each rule's skips that were not undone, oldest first: where the rule stood and
+    where it moved."""
+    skips = {}
+    for row in lines:
+        if row["kind"] != "rule":
+            continue
+        if row["rule_action"] == "skipped":
+            change = row["rule_changes"][0]
+            skips.setdefault(row["rule_id"], []).append(
+                {
+                    side: {k: change[key][k] for k in ("date", "schedule")}
+                    for side, key in (("from", "before"), ("to", "after"))
+                }
+            )
+        elif row["rule_action"] == "unskipped":
+            skips[row["rule_id"]].pop()
+    return skips
+
+
+def undoable_skip(rule, skips, payments):
+    """The last skip, while the rule still stands where it left it and nothing paid that date."""
+    last = skips[-1] if skips else None
+    if (
+        last
+        and last["to"] == {k: rule[k] for k in ("date", "schedule")}
+        and not any(
+            e["rule"] == dict(id=rule["id"], occurrence=last["from"]["date"])
+            for e in payments
+        )
+    ):
+        return last["from"]["date"]
+    return None
+
+
 # A change set's audit note. Its payments' links only follow their new dates.
 CHANGE_SET = "Several changes via dashboard"
 
@@ -819,12 +854,46 @@ def released_due(entry, rule, chosen):
     return start if rule["date"] == after else None
 
 
+def released_schedule(entry, rule, lines, others):
+    """The schedule the rule had just before this payment, once it stops counting.
+
+    None means the ordinary rule: the payment's own due date becomes due again.
+    """
+    linked, moves = False, []
+    for row in lines:
+        if row.get("entry_id") != entry["id"] or "rule_changes" not in row:
+            continue
+        if row["kind"] == "draft" and row.get("outcome") == "added":
+            linked, moves = True, []
+        elif row["kind"] != "correction":
+            continue
+        for change in row["rule_changes"]:
+            if change["id"] == rule["id"]:
+                old, new = (
+                    (change[side] or {}).get("schedule") for side in ("before", "after")
+                )
+                if old != new:
+                    moves.append((old, new))
+    if not moves:
+        # It covered a due date the rule had already passed.
+        return rule["schedule"] if linked else None
+    before, after = moves[0][0], moves[-1][1]
+    if not before or after != rule["schedule"]:
+        return None
+    # A missed due date may have been paid since.
+    due = dict(id=rule["id"], occurrence=before["from"])
+    return None if any(e["rule"] == due for e in others) else before
+
+
 def _snapshot(root, day, documents, lines):
+    from payment_matches import dismissed_payments
+
     accounts = documents[root / "data/accounts.json"]["accounts"]
     ignored = ignored_entries(lines)
     actual = [e for e in entries(documents) if e["id"] not in ignored]
     rules = documents[root / "data/forecast.json"]
-    stale = {r["id"] for r, e in stale_rules(actual, rules, accounts)}
+    not_these = dismissed_payments(actual, accounts, lines)
+    stale = {r["id"] for r, e in stale_rules(actual, rules, accounts, not_these)}
     proposals, review_states = review_proposals(lines)
     _, suggestions = detect(
         actual,
@@ -834,6 +903,7 @@ def _snapshot(root, day, documents, lines):
         day,
     )
     combined = combined_payments(lines)
+    skips = skipped_dates(lines)
     payments = PaymentHistory(actual, accounts)
     for entry in actual:
         extra = combined.get(entry["id"])
@@ -850,6 +920,7 @@ def _snapshot(root, day, documents, lines):
             if rule["amount"] == "varies"
             else payments.history(rule, accounts)
         )
+        paid = [e for e in paid if e["id"] not in not_these.get(rule_id, ())]
         last = max(paid, key=lambda e: e["date"]) if paid else None
         life = rule["lifecycle"]
         status = (
@@ -865,9 +936,17 @@ def _snapshot(root, day, documents, lines):
             if rule["date"] == day
             else "on-track"
         )
+        skipped = (
+            undoable_skip(
+                rule, skips.get(rule_id), payments.by_rule.get(rule_id, {}).values()
+            )
+            if life == "active" and not rule["bill"]
+            else None
+        )
         public.append(
             dict(
                 rule,
+                **({"skipped": skipped} if skipped else {}),
                 version=digest(rule),
                 last_payment=last,
                 next_due=(rule["bill"] or {}).get("pay-by") or rule["date"],
@@ -1129,8 +1208,8 @@ def prepare_bill(
     return bill, bill_draft, copies, check
 
 
-def catch_up_candidates(actual, rules, accounts):
-    for old, last in stale_rules(actual, rules, accounts):
+def catch_up_candidates(actual, rules, accounts, dismissed=None):
+    for old, last in stale_rules(actual, rules, accounts, dismissed):
         occurrence = (
             last["rule"]["occurrence"]
             if (last["rule"] or {}).get("id") == old["id"]
@@ -1144,8 +1223,11 @@ def bulk_key(old, new):
 
 
 def preview_bulk(root, action):
+    from payment_matches import dismissed_payments
+
     docs = load(root)
-    ignored = ignored_entries(records(root))
+    lines = records(root)
+    ignored = ignored_entries(lines)
     actual = [e for e in entries(docs) if e["id"] not in ignored]
     rules = docs[root / "data/forecast.json"]
     if action == "backfill":
@@ -1155,8 +1237,9 @@ def preview_bulk(root, action):
         detection = effect({"detect": today()}, facts)
         pairs = ((None, new) for new in detection["result"]["rules"][len(rules) :])
     elif action == "catch-up":
+        accounts = docs[root / "data/accounts.json"]["accounts"]
         pairs = catch_up_candidates(
-            actual, rules, docs[root / "data/accounts.json"]["accounts"]
+            actual, rules, accounts, dismissed_payments(actual, accounts, lines)
         )
     else:
         raise ValueError("Select a rule operation.")
@@ -1334,6 +1417,7 @@ def operate(settings, op_id, body, *, clock=None):
             action_day,
             context,
             link,
+            lines,
             clock=clock,
             session=session,
             key=key,

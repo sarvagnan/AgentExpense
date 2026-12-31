@@ -258,6 +258,17 @@ def dismissed(decision, facts):
     )
 
 
+def dismissed_payments(actual, accounts, lines):
+    """For each rule, the payments the owner said are not its own."""
+    by_id = {e["id"]: e for e in actual}
+    result = {}
+    for (rule_id, identity), decision in match_decisions(lines).items():
+        entry = by_id.get(identity)
+        if entry and dismissed(decision, payment_facts(entry, accounts)):
+            result.setdefault(rule_id, set()).add(identity)
+    return result
+
+
 def decision_version(rule, entry, decision):
     """Binds a dismissal to the offer shown. Undo needs only the dismissal's own id, so
     a later due date or an edited note doesn't take Undo away."""

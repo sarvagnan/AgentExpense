@@ -106,6 +106,29 @@ date keeps a due date you chose. Delete, or an edit that removes the link, retur
 the rule to where it was before the match; if later payments have moved the rule
 on, Delete makes the payment's own due date due again, as for any payment.
 
+The same holds for a payment linked when it was added: the rule returns to the due
+date and day it had just before the payment. `released_schedule`
+(`server/rules_service.py`) reads them from the audit. If the schedule has changed
+since, or the audit does not have them, the payment's own due date becomes due again.
+
+### Skip a due date that was not paid
+
+**Skip this due date** says a payment never happened: a missed month, a waived
+charge. It is offered on an active rule without a saved bill, and under a payment
+in the Forecast list once that payment is due. A rule with a payment for its due
+date offers **Move past last payment** instead.
+
+- The rule moves to the next date of its schedule, one at a time. A rule two
+  dates behind then shows the next overdue date with the same button.
+- Nothing is recorded as paid. Last paid, the estimate, the amount range and
+  `origin` stay the same, and the amount leaves the forecast for that date.
+- **Undo** makes the skipped date due again. It is offered, also after a reload,
+  while the rule still has the date and schedule the skip left and no payment is
+  linked to the skipped date. Several skips undo newest first.
+- A late payment can still be matched to the skipped date with **Match saved
+  payment**. The next due date stays.
+- Correcting or deleting a later payment does not make a skipped date due again.
+
 If two eligible fixed rules have the same due date and the amounts add up
 exactly, choose whether the charge covered both or just the selected rule.
 **Link both rules** advances both schedules in one save. This is offered only for
@@ -187,6 +210,10 @@ Operation bodies:
   `version`. Paused resumes; ended/removed restores. Removing retains all actuals
   and records every covered payment as suppression evidence. Keep records the
   owner's separate answer and settles the latest review proposal.
+- `skipped` and `unskipped`: `rule_id` and `version`. `skipped` moves an active rule
+  without a bill one due date on. `unskipped` undoes the last skip that stands; the
+  snapshot's `skipped` names its date while that is possible. Both are refused for a
+  rule with a saved bill or one that is not active.
 - `{"action":"catch-up","rule_id":"…","version":"…"}` moves one stale rule past its latest
   payment. Omit `rule_id` (and `version`) to catch up all rules in one commit.
 - `{"action":"backfill"}` makes all qualifying historical rules in one commit
@@ -237,7 +264,8 @@ in `questions`. This captures the addition and rule changes in
 one line and one commit. Standalone `kind: rule` events require `rule_action`,
 `request_id`, `request_hash`, `rule_changes`; they may include `rule_id`, `undoes`,
 `reversal_id` and local save context. Actions are made, edited, paused, resumed,
-ended, restored, removed, kept, catch-up, backfill.
+ended, restored, removed, kept, catch-up, backfill, skipped, unskipped. A skip's
+`rule_changes` keep the skipped date; Undo is derived from them, not stored on the rule.
 
 `kind: rule-review` events require `rule_id`, `rule_verdict` (confirm or
 propose-removal), `reason` and `reviewer`. They never authorize an edit. The owner's
@@ -394,7 +422,7 @@ not a confirmed balance on its closing date; see [statement readers](READERS.md)
 
 Payment removal uses the shared retention service (`make retention`), with the
 ordinary FIFO, ledger lock and strict checks.
-A deleted linked payment makes that occurrence due again. A paid saved bill
+A deleted linked payment returns the rule to the due date it had before the payment. A paid saved bill
 returns with its evidence. Restore pays the same occurrence and clears that bill.
 Both call `recurring.recompute_estimate` on the final actual entries, excluding
 entries in Trash. Historical reversal audit records remain valid and continue to

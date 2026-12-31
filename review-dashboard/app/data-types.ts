@@ -130,6 +130,7 @@ export type DashboardData = {
       month: string;
       description: string;
       rule: string;
+      ruleId: string;
       kind: string;
       category: string;
       account: string;

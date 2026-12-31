@@ -310,6 +310,9 @@ export function occurrenceDate(from, months, anchorDay) {
   return target.toISOString().slice(0, 10);
 }
 const scheduleStep = (schedule) => (schedule.interval || 1) * (schedule.every === "year" ? 12 : 1);
+/** The due date after the rule's current one. */
+export const nextOccurrence = (rule) =>
+  occurrenceDate(rule.date, scheduleStep(rule.schedule), rule.schedule["anchor-day"]);
 export function periodFor(rule, day) {
   const { from, "anchor-day": anchor } = rule.schedule;
   const [year, month] = day.split("-").map(Number),

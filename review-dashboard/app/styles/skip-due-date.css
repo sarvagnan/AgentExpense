@@ -1,0 +1,18 @@
+/* A rule's due date that was not paid: the offer to skip it, and the last skip with Undo. */
+.skip-due {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--text-secondary);
+  font: var(--text-callout);
+}
+.rule-row .skip-due {
+  flex: 1 0 100%;
+}
+.rule-row > .skip-due {
+  margin-top: 14px;
+}
+.skip-due .text-button {
+  padding-inline: 0;
+}

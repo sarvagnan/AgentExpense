@@ -4,7 +4,7 @@ from bisect import bisect_right
 from copy import deepcopy
 from pathlib import Path
 
-from transactions import ProposalError
+from transactions import ProposalError, reserve_evidence_path
 from store import entries, is_expense_year, validate
 from strict_check import StrictCheckError, check as strict_check
 
@@ -200,16 +200,11 @@ def move_evidence(documents, root, before, after, used=None):
         if any(cited(v, source) for v in others):
             continue
         folder = root / "Bills" / after["date"]
-        target = folder / old.name
-        number = 2
         if folder.is_symlink() or not folder.resolve().is_relative_to(
             (root / "Bills").resolve()
         ):
             raise ValueError("Evidence folder escapes the ledger")
-        while target.exists() or target.is_symlink() or target in used:
-            target = folder / f"{old.stem}-{number}{old.suffix}"
-            number += 1
-        used.add(target)
+        target = reserve_evidence_path(folder, old.stem, old.suffix, used)
         moves.append((old, target))
         after["evidence"][after["evidence"].index(source)] = str(
             target.relative_to(root)
@@ -224,7 +219,7 @@ def correction_rules(documents, root, before, after):
     rules = documents[root / "data/forecast.json"]
     rule = next(r for r in rules if r["id"] == link["id"])
     from rules_commands import correction
-    from rules_service import released_due
+    from rules_service import released_due, released_schedule
 
     lines, links = audited_links(root)
     chosen = {
@@ -233,4 +228,10 @@ def correction_rules(documents, root, before, after):
         if e["rule"] and links.get(e["id"], (None,))[0] == e["rule"]
     }
     due = released_due(before, rule, links)
-    return correction(root, documents, before, after, lines, chosen, due)
+    others = [e for e in entries(documents) if e["id"] != before["id"]]
+    schedule = (
+        None
+        if before["id"] in chosen
+        else released_schedule(before, rule, lines, others)
+    )
+    return correction(root, documents, before, after, lines, chosen, due, schedule)
