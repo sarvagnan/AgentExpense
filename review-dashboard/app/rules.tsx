@@ -80,11 +80,7 @@ function RulePurpose({ rule }: { rule: Rule }) {
 function RulePayer({ rule }: { rule: Rule }) {
   const pay = payer(rule, dashboard.meta.accounts);
   return (
-    <span>
-      {pay
-        ? dashboard.meta.accounts[pay.account]?.label || pay.account
-        : "Choose a paying account when adding"}
-    </span>
+    <span>{pay ? accountFieldLabel(pay.account) : "Choose a paying account when adding"}</span>
   );
 }
 const scheduleLabel = (rule: Rule) =>

@@ -49,6 +49,19 @@ test("rule sorting keeps currencies separate, uses bills and estimates, and neve
     ["g", "h"],
   );
   assert.deepEqual(
+    sortRules(
+      [
+        rule("i", "First", "EUR", "2", undefined, "Assets:Bank:Willow"),
+        rule("j", "Second", "EUR", "2", undefined, "Liabilities:Card:Birch"),
+      ],
+      "account",
+      "asc",
+      {},
+    ).map((r) => r.id),
+    ["j", "i"],
+    "An account without a label sorts by the name on screen",
+  );
+  assert.deepEqual(
     rules.map((r) => r.id),
     ["a", "b", "c", "d"],
   );

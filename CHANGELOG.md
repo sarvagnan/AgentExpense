@@ -54,6 +54,7 @@ that fails and keep its output.
 
 ### Fixed
 
+- A long bank description under **Suggested rules** no longer makes the page scroll sideways on a phone.
 - Words typed in **Add** in two tabs are no longer lost. If another tab changed or sent the item, the words here become a separate item.
 - **Continue** no longer says an item has "already been sent" when only the server's reply was lost.
 - After midnight, **Add** uses the new day as today. A date you chose stays.

@@ -1261,6 +1261,8 @@
 }
 .rule-row h2 {
   font-size: 18px;
+}
+.rule-row :is(h2, h3) {
   overflow-wrap: anywhere;
 }
 .rules-page {

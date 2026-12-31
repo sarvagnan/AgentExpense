@@ -1,3 +1,4 @@
+import { accountLabel } from "./account-metadata.mjs";
 import { ruleAmounts, payer } from "./recurring-ui.mjs";
 /** Sort only the saved rules; currency groups are ordered before native amounts. */
 export function sortRules(rules, key, direction, accounts) {
@@ -9,7 +10,7 @@ export function sortRules(rules, key, direction, accounts) {
       .map(([currency, amount]) => ({ currency, amount: Number(rule.bill?.amount ?? amount) }));
   const account = (rule) => {
     const p = payer(rule, accounts) || rule.postings.find((p) => Number(p.amount) < 0);
-    return p ? accounts[p.account]?.label || p.account : "";
+    return p ? accountLabel(p.account, accounts) : "";
   };
   const months = ({ schedule: { every, interval } }) =>
     (every === "year" ? 12 : 1) * (interval || 1);

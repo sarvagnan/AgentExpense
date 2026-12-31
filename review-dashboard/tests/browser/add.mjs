@@ -405,6 +405,7 @@ export async function runAdd({
   await expect(understood).toContainText("Receipt ·");
   await shots("ambiguous-receipt");
   await page.getByRole("button", { name: "Remove Unfamiliar.pdf" }).click();
+  await expect(page.getByRole("button", { name: "Remove Unfamiliar.pdf" })).toHaveCount(0);
   await words.fill("");
   const typing = await words.boundingBox();
   await control("gate", { state: "signed out" });
