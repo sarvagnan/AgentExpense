@@ -142,6 +142,42 @@ test("suggestions follow the telling word of a description, not the common ones"
   assert.equal(index.suggest(index.accounts, "Reading at Willow")[0].path, "Expenses:Books");
 });
 
+test("fees on a receipt don't crowd out the categories people choose", () => {
+  const order = (description, category, ...fees) => ({
+    date: "2026-12-30",
+    description,
+    postings: [
+      { account: category, amount: 300 },
+      ...fees.map((account, i) => ({ account, amount: 10 + i })),
+      { account: "Assets:Cash", amount: -300 - fees.length },
+    ],
+  });
+  const fees = ["Expenses:Food:Takeaway:Packing", "Expenses:Food:Takeaway:Rounding"];
+  const index = createAccountIndex(
+    {
+      "Expenses:Fuel": {},
+      "Expenses:Interest:Harbour": {},
+      "Assets:Bank:Harbour": { kind: "bank" },
+    },
+    [
+      order("Willow noodles", "Expenses:Food:Takeaway", ...fees),
+      order("Willow noodles", "Expenses:Food:Takeaway", ...fees),
+      order("Copper books", "Expenses:Books", fees[0]),
+    ],
+    "2026-12-31",
+  );
+  const categories = index.accounts.filter((a) => a.path.startsWith("Expenses:"));
+  const suggest = (hint) => index.suggest(categories, hint).map((a) => a.path);
+  assert.deepEqual(suggest(""), ["Expenses:Food:Takeaway", "Expenses:Books"]);
+  assert.equal(suggest("Fuel for the trip")[0], "Expenses:Fuel");
+  // The bank's name says what paid, so it only suggests the bank itself.
+  assert.equal(suggest("Willow lunch — Harbour")[0], "Expenses:Food:Takeaway");
+  assert.equal(index.suggest(index.accounts, "Harbour")[0].path, "Assets:Bank:Harbour");
+  // An account named by the words comes before the ones inside it.
+  const found = searchAccounts(categories, "take").matches.map((a) => a.path);
+  assert.deepEqual(found, ["Expenses:Food:Takeaway", ...fees]);
+});
+
 test("5,000 indexed accounts return the first 50 matches within a frame", () => {
   const names = Object.fromEntries(
     Array.from({ length: 5000 }, (_, i) => [

@@ -120,7 +120,14 @@ export async function runFinish({
   await expect(shortCategory).toHaveValue("Zinnia nowhere");
   await snap("account-picker-unsettled");
   await shortCategory.press("Escape");
-  await typeFullPath({ field: shortCategory, expect, path: "Expenses:Groceries" });
+  const current = await shortCategory.getAttribute("title");
+  await shortCategory.fill("Expenses");
+  const another = await shortCategory
+    .locator("..")
+    .locator(`[data-account]:not([data-account=${JSON.stringify(current)}])`)
+    .first()
+    .getAttribute("data-account");
+  await typeFullPath({ field: shortCategory, expect, path: another });
   record("Typed account text is kept or chosen on Tab and on Save, never dropped");
   const created = form.getByRole("region", { name: "These accounts will be created" });
   const shortAccount = `Expenses:Food:Copper Short ${engine} ${width}`;

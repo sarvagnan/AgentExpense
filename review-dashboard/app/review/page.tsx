@@ -1386,6 +1386,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                           <AccountField
                             label="Category"
                             only="category"
+                            hint={entry.description}
                             value={category.value}
                             onChange={(value, detail) =>
                               setCategory({ ...category, value, created: detail?.created })
@@ -1571,6 +1572,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
                 <AccountField
                   label="Category"
                   only="category"
+                  hint={selected.description}
                   value={draft.account}
                   onChange={(account) => edit({ account })}
                 />

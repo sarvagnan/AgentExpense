@@ -192,12 +192,11 @@ export async function runCorrections({
     await expect(details).toBeVisible();
     await details.getByRole("button", { name: "Edit" }).click();
     await expect(form.getByLabel("Description", { exact: true })).toHaveValue(savedName);
-    await form.getByText("Payment and order numbers", { exact: true }).click();
+    await form.getByText("More details", { exact: true }).click();
     await expect(form.getByLabel("Payment reference", { exact: true })).toHaveValue("PAY-42");
     await expect(form.getByLabel("Order or invoice numbers (one per line)")).toHaveValue(
       "ORDER-12\nINVOICE-42",
     );
-    await form.getByText("Payment and order numbers", { exact: true }).click();
     // Edit entry keeps the view it came from selected, never Queue.
     const label = view === "explorer" ? "Explorer" : "Journal",
       wide = (page.viewportSize()?.width || 0) > 760;
@@ -410,7 +409,7 @@ export async function runCorrections({
   await expect(question).toContainText("Entry kept. Receipt notes saved.", { timeout: 180000 });
   record("6d usual saves first, reads filed receipt afterwards and records the owner choice");
   await go("queue/?correct=" + added.result.entry_id);
-  await form.getByText("Payment and order numbers", { exact: true }).click();
+  await form.getByText("More details", { exact: true }).click();
   const payment = form.getByLabel("Payment reference", { exact: true });
   await expect(payment).toHaveValue("willow-receipt-reference");
   await form.getByRole("button", { name: "Move to order or invoice numbers" }).click();

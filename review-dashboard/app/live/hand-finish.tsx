@@ -858,15 +858,19 @@ export default function HandFinish({
   const simple = !fullPostings && entry?.postings.length === 2 ? shortForm?.postings : undefined;
   const moneyIn = !!simple && entry!.postings[simple.category].amount.startsWith("-");
   const offeredAccounts = [...new Set([...newAccounts, ...createdAccounts])];
+  // Every saved entry has sources and most have a number: the heading names those instead.
   const detailsFilled = !!(
     reason.trim() ||
-    correction?.sources.length ||
-    entry?.references?.reference ||
-    entry?.references?.["order-id"]?.length ||
     Object.values(entry?.extensions || {}).some((values) =>
       Object.values(values || {}).some((value) => value !== null && value !== ""),
     )
   );
+  const orderNumbers = entry?.references?.["order-id"]?.length ?? 0;
+  const detailsInside = [
+    entry?.references?.reference && "payment reference",
+    orderNumbers && plural(orderNumbers, "order number", "order numbers"),
+    correction?.sources.length && plural(correction.sources.length, "source", "sources"),
+  ].filter(Boolean);
   const readyToFocus = !!entry && !!correction;
   useEffect(() => {
     if (!readyToFocus) return;
@@ -1110,6 +1114,7 @@ export default function HandFinish({
                             side === "category" ? "Category" : moneyIn ? "Paid into" : "Paid from"
                           }
                           only={side === "category" ? "category" : "payment"}
+                          hint={entry.description}
                           attributes={fieldAttrs(path)}
                           value={entry.postings[index].account}
                           readOnly={
@@ -1161,6 +1166,7 @@ export default function HandFinish({
                         </p>
                         <AccountField
                           attributes={fieldAttrs(path + ".account")}
+                          hint={entry.description}
                           value={p.account}
                           readOnly={
                             (!!correction?.locked && !!dashboard.meta.accounts[p.account]?.kind) ||
@@ -1420,7 +1426,10 @@ export default function HandFinish({
                   open={moreOpen ?? detailsFilled}
                   onToggle={(event) => setMoreOpen(event.currentTarget.open)}
                 >
-                  <summary>More details</summary>
+                  <summary>
+                    <span>More details</span>
+                    {detailsInside.length > 0 && <small> · {detailsInside.join(", ")}</small>}
+                  </summary>
                   <div className="hand-attachments">
                     {entry.extensions && (
                       <ExtensionFields

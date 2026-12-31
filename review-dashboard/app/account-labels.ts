@@ -81,7 +81,7 @@ const descriptionWords = (text: string) =>
 type AccountEntry = {
   date: string;
   description: string;
-  postings: { account: string }[];
+  postings: { account: string; amount?: number }[];
 };
 type Group = { key: string; label: string; order: number };
 export type IndexedAccount = {
@@ -89,6 +89,8 @@ export type IndexedAccount = {
   label: string;
   group: Group;
   starts: string[];
+  /** The account's own last name and other names, without the groups it is in. */
+  own: string[];
   search: string;
   uses: number;
   /** Position by name, so lists sort without comparing text again. */
@@ -106,6 +108,17 @@ function accountGroup(path: string, kind: string | undefined): Group {
   return { key: "other", label: "Other", order: 4 };
 }
 
+/** What an entry was for and what paid it: its largest account on each side. Fees and taxes
+ * itemised on a receipt would otherwise outnumber the categories people choose. */
+function leadingAccounts(postings: AccountEntry["postings"]) {
+  const totals = new Map<string, number>();
+  for (const { account, amount = 0 } of postings)
+    totals.set(account, (totals.get(account) ?? 0) + amount);
+  const most = Math.max(...totals.values()),
+    least = Math.min(...totals.values());
+  return [...totals].filter(([, total]) => total === most || total === least).map(([path]) => path);
+}
+
 const names = new Intl.Collator();
 export function createAccountIndex(metadata: Accounts, entries: AccountEntry[], today: string) {
   const paths = new Set(Object.keys(metadata));
@@ -113,9 +126,9 @@ export function createAccountIndex(metadata: Accounts, entries: AccountEntry[], 
   const mentions = new Map<string, { entries: number; accounts: Map<string, number> }>();
   const recent = new Date(Date.parse(today) - 89 * 86_400_000).toISOString().slice(0, 10);
   for (const entry of entries) {
-    const accounts = new Set(entry.postings.map((p) => p.account));
+    for (const { account } of entry.postings) paths.add(account);
+    const accounts = leadingAccounts(entry.postings);
     for (const path of accounts) {
-      paths.add(path);
       if (entry.date >= recent && entry.date <= today) uses.set(path, (uses.get(path) ?? 0) + 1);
     }
     for (const word of descriptionWords(entry.description)) {
@@ -127,6 +140,12 @@ export function createAccountIndex(metadata: Accounts, entries: AccountEntry[], 
     }
   }
   const labels = accountFieldLabels(metadata, paths);
+  // “— SBI UPI” says what paid, not what it was for.
+  const payers = new Set(
+    Object.keys(metadata)
+      .filter((path) => metadata[path].kind)
+      .flatMap((path) => searchWords([path.split(":").at(-1), labels.get(path)].join(" "))),
+  );
   const accounts: IndexedAccount[] = Array.from(labels, ([path, label]) => {
     const meta = metadata[path];
     const starts = [...path.split(":"), ...label.split(separator), ...(meta?.aliases ?? [])].map(
@@ -136,6 +155,9 @@ export function createAccountIndex(metadata: Accounts, entries: AccountEntry[], 
       path,
       label,
       starts,
+      own: [path.split(":").at(-1)!, label.split(separator).at(-1)!, ...(meta?.aliases ?? [])].map(
+        searchText,
+      ),
       search: starts.join("\n"),
       group: accountGroup(path, meta?.kind),
       uses: uses.get(path) ?? 0,
@@ -158,6 +180,9 @@ export function createAccountIndex(metadata: Accounts, entries: AccountEntry[], 
         // A word in many entries, such as “at”, says little about any one account.
         for (const [path, count] of mention?.accounts ?? [])
           scores.set(path, (scores.get(path) ?? 0) + count / mention!.entries);
+        for (const { own, path } of choices)
+          if (own.includes(word) && (metadata[path]?.kind || !payers.has(word)))
+            scores.set(path, (scores.get(path) ?? 0) + 1);
       }
       const similar = choices
         .filter((a) => scores.has(a.path))
@@ -172,17 +197,20 @@ export function createAccountIndex(metadata: Accounts, entries: AccountEntry[], 
   };
 }
 
-/** Keep the precomputed use/name order within each rank and count even undisplayed results. */
+/** Matches that start a word's own name come first, and an account named by the words comes
+ * before the accounts inside it. Each rank keeps the use/name order, and undisplayed results
+ * are counted too. */
 export function searchAccounts(accounts: IndexedAccount[], query: string) {
   const words = searchWords(query);
-  const ranks = Array.from({ length: words.length + 1 }, (): IndexedAccount[] => []);
+  const ranks = Array.from({ length: 2 * words.length + 2 }, (): IndexedAccount[] => []);
   let count = 0;
   for (const account of accounts) {
     if (!words.every((word) => account.search.includes(word))) continue;
     count++;
     let leading = 0;
     for (const word of words) if (account.starts.some((part) => part.startsWith(word))) leading++;
-    const rank = ranks[leading];
+    const own = words.some((word) => account.own.some((part) => part.startsWith(word)));
+    const rank = ranks[2 * leading + Number(own)];
     if (rank.length < 50) rank.push(account);
   }
   return { count, matches: ranks.reverse().flat().slice(0, 50) };
