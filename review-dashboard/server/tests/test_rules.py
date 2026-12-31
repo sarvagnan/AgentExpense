@@ -620,6 +620,41 @@ class RuleTests(Fixture):
         self.assertEqual(saved["date"], "2026-11-15")
         self.assertEqual(saved["postings"][0]["amount"], "105.00")
 
+    def test_turning_a_payment_down_corrects_the_saved_estimate_at_once(self):
+        postings = [
+            posting("Expenses:Food", "500.00"),
+            posting("Assets:Cash", "-500.00"),
+        ]
+        rule = dict(payment_rule("2026-10-15"), amount="varies", postings=postings)
+        paid = [as_entry(payment_rule(), id="1" * 16, date="2026-09-15")]
+        paid[0]["rule"] = dict(id=rule["id"], occurrence="2026-09-15")
+        paid.append(as_entry(payment_rule(), id="2" * 16, date="2026-10-14"))
+        for row, value in zip(paid[1]["postings"], ("900.00", "-900.00"), strict=True):
+            row["amount"] = value
+        self.seed(rule, paid)
+
+        def amounts():
+            saved = self.stored("data/forecast.json")[0]
+            forecast = self.published_rule()[1]
+            return saved["postings"][0]["amount"], float(forecast["amount"])
+
+        with self.client(worker=False) as client:
+            self.assertEqual(amounts(), ("500.00", 500.0))
+            version = self.decide_match(client, "2")
+            self.assertEqual(amounts(), ("100.00", 100.0))
+            version = self.decide_match(client, "2", "undo", version)
+            self.assertEqual(amounts(), ("500.00", 500.0))
+            self.decide_match(client, "2", version=version)
+            self.assertEqual(amounts(), ("100.00", 100.0))
+        changes = [
+            [(c["id"], c["after"]["postings"][0]["amount"]) for c in r["rule_changes"]]
+            for r in records(self.view, check=True)
+            if r["kind"] == "rule"
+        ]
+        self.assertEqual(
+            changes, [[(rule["id"], value)] for value in ("100.00", "500.00", "100.00")]
+        )
+
     def test_the_real_payment_is_added_after_the_wrong_one_was_dismissed(self):
         self.match_ledger("2026-10-15", ("1", "2026-10-14"))
         with self.client(worker=False) as client:

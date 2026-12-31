@@ -607,6 +607,8 @@ test("chosen payment date owns the cadence and older payments keep the current n
   assert.equal(paymentInPeriod(r, ""), undefined);
   assert.equal(nextDueForPayment(r, "2026-11-02"), "2026-12-15");
   assert.equal(nextDueForPayment(r, "2026-12-16"), "2027-01-15");
+  const skips = ["2026-12-15", "2027-01-15"];
+  assert.equal(nextDueForPayment({ ...r, skips }, "2026-11-02"), "2027-02-15");
   assert.equal(
     nextDueForPayment(
       {

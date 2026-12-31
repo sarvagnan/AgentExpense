@@ -209,6 +209,7 @@ def operate(
         not_counted,
         prepare_bill,
         skipped_dates,
+        skipped_facts,
         today,
     )
     from recurring import advance
@@ -231,6 +232,7 @@ def operate(
         )
     dismissed = not_counted(root, documents, actual, lines)
     facts = ledger_facts(root, documents, actual, dismissed, form)
+    facts["skipped"] = skipped_facts(lines, entries(documents))
     used = (
         {
             row["id"]
@@ -255,7 +257,7 @@ def operate(
     changed_preview = "The proposed rules changed. Preview them again."
     if selected and action == "catch-up":
         pairs = catch_up_candidates(
-            actual, facts["rules"], facts["accounts"], dismissed
+            actual, facts["rules"], facts["accounts"], dismissed, facts["skipped"]
         )
         selected_ids = [old["id"] for old, new in pairs if bulk_key(old, new) in wanted]
         if len(selected_ids) != len(wanted):

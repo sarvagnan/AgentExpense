@@ -35,7 +35,9 @@ from rules_service import (
     ignored_entries,
     policy,
     released_due,
+    skipped_facts,
     snapshot_inputs,
+    step_past_skips,
 )
 from setup_ledger import minor_units
 from review_checks import automatic_matches, checks_for, possible_duplicates, settled
@@ -282,6 +284,7 @@ def due_choices(rule, actual, accounts, lines, common):
         if r["kind"] == "rule" and r["rule_action"] == "bill-paid"
     }
     hidden = dismissed_payments(actual, accounts, lines).get(rule["id"], ())
+    standing = skipped_facts(lines, actual).get(rule["id"], ())
     # A matching payment without a link already counts for its nearest due date.
     unlinked = {
         e["id"]: period_for(rule, e["date"])
@@ -340,12 +343,12 @@ def due_choices(rule, actual, accounts, lines, common):
             after, skipped = base, []
             if due >= base["date"]:
                 while after["date"] < due:
-                    if unpaid(after["date"]):
+                    if unpaid(after["date"]) and after["date"] not in standing:
                         skipped.append(after["date"])
                     after = advance(after, after["date"])
                 after = advance(after, due)
             if due >= base["date"] or previous:
-                while not unpaid(after["date"]):
+                while not unpaid(after["date"]) or after["date"] in standing:
                     after = advance(after, after["date"])
             due_dates.append(dict(date=due, next_due=after["date"], skipped=skipped))
         if not due_dates:
@@ -650,7 +653,8 @@ def prepare(root, docs, lines, body):
         ):
             raise ValueError(STALE)
         other = next(r for r in rules if r["id"] == second)
-        other.update(advance(other, other["date"]))
+        standing = skipped_facts(lines, actual).get(second, ())
+        other.update(step_past_skips(advance(other, other["date"]), standing))
     by_id[identity]["rule"] = dict(id=target, occurrence=due["date"])
     if due["next_due"] != rule["date"]:
         schedule = rule["schedule"]
@@ -681,7 +685,8 @@ def save_decision(session, root, docs, lines, body, key):
     target, identity = body["target"], selection["payment"]
     undo = selection["action"] == "undo"
     accounts = docs[root / "data/accounts.json"]["accounts"]
-    rules = docs[root / "data/forecast.json"]
+    saved = docs[root / "data/forecast.json"]
+    rules = deepcopy(saved)
     actual, _ = matching_entries(root, docs, lines)
     rule = next((r for r in rules if r["id"] == target), None)
     entry = next((e for e in actual if e["id"] == identity), None)
@@ -704,6 +709,17 @@ def save_decision(session, root, docs, lines, body, key):
         raise ValueError(CHANGED)
     operation = body["operation"]
     action = "match-undone" if undo else "match-dismissed"
+    # The rule's estimate leaves the payment out, or takes it back, in the same save.
+    before = deepcopy(rule)
+    ignored = ignored_entries(lines)
+    actual = [e for e in entries(docs) if e["id"] not in ignored]
+    not_these = dismissed_payments(actual, accounts, lines)
+    (set.discard if undo else set.add)(not_these.setdefault(target, set()), identity)
+    recompute_estimate(rule, actual, accounts, not_these)
+    changes = [dict(id=target, before=before, after=rule)] if rule != before else []
+    documents = {"data/forecast.json": rules} if changes else {}
+    if changes:
+        session.validate_documents({**docs, root / "data/forecast.json": rules})
     message = (
         f"“{entry['description']}” can be suggested for “{rule['description']}” again."
         if undo
@@ -717,7 +733,7 @@ def save_decision(session, root, docs, lines, body, key):
         payment_facts=facts,
         request_id=operation,
         request_hash=key,
-        rule_changes=[],
+        rule_changes=changes,
         actor="user",
         note=message,
     )
@@ -732,18 +748,22 @@ def save_decision(session, root, docs, lines, body, key):
             request_hash=key,
             note=message,
             version=decision_version(rule, entry, row) if undo else row["id"],
+            documents=documents,
         ),
-        lambda: dict(versions=session.versions("ledger"), documents={}),
+        lambda: dict(
+            versions=session.versions("ledger"),
+            documents={"data/forecast.json": saved} if changes else {},
+        ),
         lambda: dict(
             actor="user", operation_id=operation, audit_id=row["id"], time=row["time"]
         ),
         key=key,
-        checks=(lambda plan: check_decision_plan(plan, row),),
+        checks=(lambda plan: check_decision_plan(plan, row, documents),),
     )()
 
 
-def check_decision_plan(plan, row):
-    if plan["audit"] != [row] or plan["documents"]:
+def check_decision_plan(plan, row, documents):
+    if plan["audit"] != [row] or plan["documents"] != documents:
         raise ValueError(STALE)
 
 

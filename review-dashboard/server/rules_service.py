@@ -861,6 +861,14 @@ def skipped_facts(lines, payments):
     }
 
 
+def step_past_skips(rule, skipped):
+    """The rule at its first date from here on that was not skipped (`step_past_skips` in
+    the core)."""
+    while rule["date"] in skipped:
+        rule = advance(rule, rule["date"])
+    return rule
+
+
 def undoable_skip(rule, skips):
     """The last skip that stands, while the rule is still where it left it."""
     last = skips[-1] if skips else None
@@ -1001,10 +1009,12 @@ def _snapshot(root, day, documents, lines):
             if life == "active" and not rule["bill"]
             else None
         )
+        standing = [skip["from"]["date"] for skip in skips.get(rule_id, ())]
         public.append(
             dict(
                 rule,
                 **({"skipped": skipped} if skipped else {}),
+                **({"skips": standing} if standing else {}),
                 version=digest(rule),
                 last_payment=last,
                 next_due=(rule["bill"] or {}).get("pay-by") or rule["date"],
@@ -1270,14 +1280,15 @@ def prepare_bill(
     return bill, bill_draft, copies, check
 
 
-def catch_up_candidates(actual, rules, accounts, dismissed):
+def catch_up_candidates(actual, rules, accounts, dismissed, skipped):
     for old, last in stale_rules(actual, rules, accounts, dismissed):
         occurrence = (
             last["rule"]["occurrence"]
             if (last["rule"] or {}).get("id") == old["id"]
             else last["date"]
         )
-        yield old, advance(old, occurrence)
+        new = advance(old, occurrence)
+        yield old, step_past_skips(new, skipped.get(old["id"], ()))
 
 
 def bulk_key(old, new):
@@ -1299,7 +1310,8 @@ def preview_bulk(root, action):
         pairs = ((None, new) for new in detection["result"]["rules"][len(rules) :])
     elif action == "catch-up":
         accounts = docs[root / "data/accounts.json"]["accounts"]
-        pairs = catch_up_candidates(actual, rules, accounts, dismissed)
+        skipped = skipped_facts(lines, entries(docs))
+        pairs = catch_up_candidates(actual, rules, accounts, dismissed, skipped)
     else:
         raise ValueError("Select a rule operation.")
     return [

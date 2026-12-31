@@ -761,6 +761,7 @@ impl Ledger {
             }
             if found {
                 Schedule::from_rule(rule)?.advance(rule, latest)?;
+                self.step_past_skips(rule)?;
             }
         }
         Ok(())

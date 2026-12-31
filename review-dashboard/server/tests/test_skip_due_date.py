@@ -11,6 +11,7 @@ from drafts import Drafts
 from replacements import correction_rules, entry_hash
 from retention_service import Retention
 from rules_service import (
+    preview_bulk,
     queue_usual,
     skipped_dates,
     skipped_facts,
@@ -271,6 +272,51 @@ class SkipDueDateTests(Fixture):
                 october = self.pay("2026-10-15")
                 self.assertEqual(october["rule"]["occurrence"], "2026-10-15")
                 self.assertEqual(remove(october), "2026-12-15")
+
+    def test_matching_and_catching_up_step_past_the_dates_still_skipped(self):
+        def match():
+            with self.client(worker=False) as client:
+                path = "/api/payment-matches"
+                choice = client.get(path, params=dict(target=RULE)).json()
+                offer = next(
+                    d
+                    for c in choice["candidates"]
+                    for d in c["due_dates"]
+                    if d["date"] == "2026-09-15"
+                )
+                self.assertEqual(offer["next_due"], "2026-12-15")
+                self.assertEqual(offer["skipped"], [])
+                body = dict(
+                    operation=secrets.token_hex(16),
+                    target=RULE,
+                    issue="",
+                    version=choice["version"],
+                    selection=dict(payment=payment["id"], due_date="2026-09-15"),
+                )
+                saved = client.post(path, json=body)
+                self.assertEqual(saved.status_code, 200, saved.text)
+
+        def one():
+            self.op("catch-up")
+
+        def every():
+            proposed = preview_bulk(self.view, "catch-up")
+            self.assertEqual([row["after"] for row in proposed], ["2026-12-15"])
+            body = dict(action="catch-up", selected=[row["key"] for row in proposed])
+            operate(self.settings, secrets.token_hex(16), body)
+
+        for act in (match, one, every):
+            with self.subTest(act=act.__name__):
+                self.fresh_ledger()
+                self.seed(payment_rule("2026-09-15"), [self.paid("2026-08-15")])
+                payment = self.pay("2026-09-15")
+                self.op("skipped")
+                self.op("skipped")
+                self.assertEqual(self.drop(payment), "2026-09-15")
+                rule = snapshot(self.settings)["rules"][0]
+                self.assertEqual(rule["skips"], ["2026-10-15", "2026-11-15"])
+                act()
+                self.assertEqual(self.shown(), ("2026-12-15", "2026-11-15"))
 
     def test_a_dropped_only_payment_reopens_its_date(self):
         for remove in (self.delete, self.drop):

@@ -133,8 +133,9 @@ date offers **Move past last payment** instead.
   Several skips undo newest first.
 - A late payment can still be matched to the skipped date with **Match saved
   payment**. The next due date stays.
-- Correcting, deleting or adding another payment does not make a date due again while
-  its skip stands. A payment linked to the date ends the skip, so removing that
+- Correcting, deleting, adding or matching another payment, and **Move past last
+  payment**, do not make a date due again while its skip stands. Restore from Trash
+  can, when deleted payments come back in another order. A payment linked to the date ends the skip, so removing that
   payment does not bring Undo back.
 
 If two eligible fixed rules have the same due date and the amounts add up

@@ -557,10 +557,11 @@ export function nextDueForPayment(rule, day, reanchor = false) {
   const { from, "anchor-day": anchor } = rule.schedule;
   const step = scheduleStep(rule.schedule),
     selected = reanchor ? Number(day.slice(8)) : (anchor ?? Number(from.slice(8)));
-  const next =
+  let next =
     through < rule.date || day < latest
       ? occurrenceDate(rule.date, 0, selected)
       : occurrenceDate(bucket, step, selected);
+  while (rule.skips?.includes(next)) next = occurrenceDate(next, step, selected);
   return reanchor && next <= day ? occurrenceDate(next, step, selected) : next;
 }
 
