@@ -639,7 +639,7 @@ export function ForecastMatches({ payment }: { payment?: string }) {
                   <div className="forecast-match-actions">
                     <MatchButton
                       target={target}
-                      label="Check payment"
+                      label="Match saved payment"
                       payment={r.candidate.id}
                       disabled={pending[target]}
                     />

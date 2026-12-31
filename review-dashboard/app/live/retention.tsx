@@ -218,6 +218,8 @@ export default function Trash() {
   const [completed, setCompleted] = useState<Record<string, string>>({}),
     completedRef = useRef(completed);
   completedRef.current = completed;
+  // The operation of each restore, whose save status shows in that item's own row.
+  const [restores, setRestores] = useState<Record<string, string>>({});
   const [pendingItems, setPendingItems] = useState<string[]>([]),
     pendingSet = useRef(new Set<string>()),
     retryOps = useRef(new Map<string, { id: string; body: object }>());
@@ -309,6 +311,8 @@ export default function Trash() {
     };
     retryOps.current.set(signature, operation);
     op.current = operation;
+    if (payload.item_id)
+      setRestores((current) => ({ ...current, [payload.item_id!]: operation.id }));
     let applied = false;
     try {
       const result = retry
@@ -318,6 +322,7 @@ export default function Trash() {
         return;
       if (result.refused) {
         setRefused((xs) => ({ ...xs, [result.item_id!]: result.reason! }));
+        setRestores(({ [result.item_id!]: _, ...rest }) => rest);
         retryOps.current.delete(signature);
         op.current = null;
       } else {
@@ -342,7 +347,7 @@ export default function Trash() {
       }
       release();
     } catch (e) {
-      setError((e as Error).message);
+      if (!payload.item_id) setError((e as Error).message);
     } finally {
       ids.forEach((id) => pendingSet.current.delete(id));
       setPendingItems([...pendingSet.current]);
@@ -368,21 +373,19 @@ export default function Trash() {
           Empty Trash
         </button>
       </PageHeader>
-      <div className="trash-error-slot">
-        {error && (
-          <div role="alert" className="live-notice failure trash-error">
-            <Icon name="alert" />
-            <div>
-              <strong>
-                {error.startsWith("The change was saved")
-                  ? "Saved. The views didn’t refresh."
-                  : "Trash couldn’t be updated."}
-              </strong>
-              <p>{error}</p>
-            </div>
+      {error && (
+        <div role="alert" className="live-notice failure trash-error">
+          <Icon name="alert" />
+          <div>
+            <strong>
+              {error.startsWith("The change was saved")
+                ? "Saved. The views didn’t refresh."
+                : "Trash couldn’t be updated."}
+            </strong>
+            <p>{error}</p>
           </div>
-        )}
-      </div>
+        </div>
+      )}
       {!loaded && !error && <p role="status">Loading Trash…</p>}
       {loaded && !visible.length && (
         <div className="panel empty">
@@ -391,11 +394,6 @@ export default function Trash() {
           <p>Removed entries and Queue items appear here until their time limit ends.</p>
         </div>
       )}
-      <ActionFeedback
-        scope="retention"
-        path={op.current ? `retention/operations/${op.current.id}` : null}
-        onRetry={(item) => void act(JSON.parse(item.body), item)}
-      />
       <div className="panel trash-list">
         {visible.map((item) => (
           <article
@@ -416,17 +414,21 @@ export default function Trash() {
                   <li key={file}>{file}</li>
                 ))}
               </ul>
-              <p className="trash-outcome" role={completed[item.id] ? "status" : undefined}>
+              <div className="trash-outcome">
                 {completed[item.id] ? (
-                  completed[item.id] === "remove" ? (
-                    "Removed for good."
-                  ) : (
-                    completed[item.id]
-                  )
+                  <p role="status">
+                    {completed[item.id] === "remove" ? "Removed for good." : completed[item.id]}
+                  </p>
+                ) : restores[item.id] ? (
+                  <ActionFeedback
+                    scope="retention"
+                    path={`retention/operations/${restores[item.id]}`}
+                    onRetry={(write) => void act(JSON.parse(write.body), write)}
+                  />
                 ) : (
-                  <>Removed for good {formatTimestamp(item.expires_at)}</>
+                  <p>Removed for good {formatTimestamp(item.expires_at)}</p>
                 )}
-              </p>
+              </div>
               {refused[item.id] && (
                 <div className="live-notice failure trash-refusal" role="alert">
                   <Icon name="alert" />

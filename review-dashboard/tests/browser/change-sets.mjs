@@ -89,6 +89,16 @@ export async function runChangeSets({
     await expect(dialog.getByText("Recurring rule, future payments")).toBeVisible();
     await expect(dialog.getByText("Amounts stay the same.")).toBeVisible();
     assert.equal(saves.length, 0, "A preview saves nothing");
+    const inset = await dialog
+      .locator(".weekly-suggestion")
+      .first()
+      .evaluate((card) => {
+        const [title, edge] = [card.querySelector("h4"), card].map((n) =>
+          n.getBoundingClientRect(),
+        );
+        return title.left - edge.left;
+      });
+    assert.ok(inset >= 12, `A previewed change keeps clear of its card's edge: ${inset}`);
     await snap("change-set-preview");
     // Escape during a save, even twice, keeps the dialog for the save's refusal.
     let refuse;

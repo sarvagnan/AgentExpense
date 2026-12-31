@@ -9,6 +9,7 @@ import { dashboard, refreshSavedViews } from "./data";
 import { accountFieldLabel } from "./account-labels";
 import { AccountPicker } from "./account-picker";
 import { dayLabel, moneyTotal, plural } from "./ui";
+import { readableDates } from "./live/plain-text";
 import { useWordsRequest, WordsField } from "./words-request";
 import "./styles/payment-match.css";
 import "./styles/server-review.css";
@@ -59,7 +60,7 @@ export function useChangeSet(onSaved: (changed: number) => void) {
     } catch (e) {
       if (current !== turn.current) return;
       setPreview(undefined);
-      setError((e as Error).message);
+      setError(readableDates((e as Error).message));
     }
     if (current === turn.current) setState(undefined);
   }, []);
@@ -87,7 +88,7 @@ export function useChangeSet(onSaved: (changed: number) => void) {
       onSaved(result.changed);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) setPreview(undefined);
-      setError((e as Error).message);
+      setError(readableDates((e as Error).message));
     }
     setState(undefined);
   }

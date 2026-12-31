@@ -4,12 +4,12 @@ import {
   createAccount,
   typeFullPath,
 } from "./account-picker.mjs";
-import { expectInjectedHttp } from "./expected-errors.mjs";
+import { consumeInjected422, expectInjectedHttp } from "./expected-errors.mjs";
 import { benignConsole } from "./console-filter.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { forward, settleTasks } from "./held.mjs";
+import { forward, hold, settleTasks } from "./held.mjs";
 import { networkIdle } from "./idle.mjs";
 
 export async function runReview({
@@ -288,7 +288,8 @@ export async function runReview({
     const secondErrors = [];
     second.on("pageerror", (e) => secondErrors.push(e.message));
     second.on("console", (m) => {
-      if (m.type() === "error" && !benignConsole(m.text())) secondErrors.push(m.text());
+      if (m.type() === "error" && !benignConsole(m.text()) && !consumeInjected422(second, m))
+        secondErrors.push(m.text());
     });
     try {
       await second.goto(base + "review/");
@@ -302,6 +303,42 @@ export async function runReview({
       await snap("review-separate");
       await expect(second.locator(".review-count")).toContainText("23 waiting");
       record("5 one-click separation history and count synchronized across two devices");
+      // Check these again: after a reload, twice in a row, and refused in a tab that is behind.
+      const again = (tab) => tab.getByRole("button", { name: "Check these again", exact: true });
+      const history = (tab) => tab.getByRole("button", { name: "Change history" }).click();
+      await second.reload();
+      await history(second);
+      await expect(again(second)).toHaveCount(1);
+      let catchUp;
+      const behind = new Promise((resolve) => (catchUp = resolve));
+      await second.route("**/api/review**", async (route) => {
+        if (route.request().method() === "GET") await behind;
+        await route.fallback();
+      });
+      for (const round of [1, 2]) {
+        await page.reload();
+        await history(page);
+        await expect(again(page)).toHaveCount(1);
+        if (round === 1) await snap("review-check-again");
+        await act(again(page));
+        await expect.poll(async () => (await get()).count, { timeout: 180000 }).toBe(24);
+        await expect(again(page)).toHaveCount(0);
+        await page.getByRole("button", { name: "Entries for review" }).click();
+        await waitCount(24);
+        if (round === 1) {
+          expectInjectedHttp(second, base + "api/review/actions", 409);
+          await again(second).click();
+          await expect(second.locator(".action-state.failed")).toContainText(
+            "already back in Review",
+          );
+        }
+        await act(cards.first().getByRole("button", { name: "These are separate", exact: true }));
+        await waitCount(23);
+      }
+      catchUp();
+      await second.getByRole("button", { name: "Entries for review" }).click();
+      await expect(second.locator(".review-count")).toContainText("23 waiting");
+      record("Check these again returns a separated pair each time and refuses a stale tab");
       // Reads are refused while the host replaces the store, so the second device leaves too.
       await networkIdle(second);
       await second.goto("about:blank");
@@ -327,7 +364,12 @@ export async function runReview({
         removed = before.entries.find((e) => e.id !== before.kept_id);
       await cards.first().getByRole("button", { name: "Same expense", exact: true }).click();
       dialog = page.getByRole("dialog", { name: "Same expense?", exact: true });
+      const saving = await hold(page, base + "api/review/actions", { method: "POST" });
       await dialog.getByRole("button", { name: "Keep statement entry", exact: true }).click();
+      await saving.ready;
+      // The pressed button is off while it saves; focus waits on the dialog, not the page's top.
+      await expect(page.locator(".dialog:focus, .dialog :focus")).toHaveCount(1);
+      await saving.release();
       await waitCount(23);
       await expect(page.locator(".review-settled")).toContainText("Pantry restock");
       await snap("review-merged");

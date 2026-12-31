@@ -52,7 +52,7 @@ export function FallbackNotice({
           {next.model}
         </strong>
         <p>
-          {routes[0].model} reached its usage limit. We'll try it again after{" "}
+          {routes[0].model} reached its usage limit. We’ll try it again after{" "}
           {formatTimestamp(routes[0].until)}.
         </p>
       </div>

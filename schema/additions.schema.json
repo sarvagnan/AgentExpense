@@ -413,6 +413,7 @@
         "followup",
         "acknowledge",
         "separate",
+        "check-again",
         "undo-separate",
         "merge",
         "import",

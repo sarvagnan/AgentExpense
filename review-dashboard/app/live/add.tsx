@@ -1,7 +1,8 @@
 import "../styles/live.css";
 import { useActionGuard } from "./interaction";
 import { ActionFeedback } from "./pending-actions";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { dismissWrite, subscribeWrites, writeSnapshot } from "./direct-writes";
 import { ErrorText, Icon, PageHeader, PanelHeader, Dialog, copyAndAnnounce, money } from "../ui";
 import { api, type Attachment } from "./api";
 import { FilePreview } from "./file-preview";
@@ -76,6 +77,14 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
     files.some((f) => f.kind === "ambiguous" || f.locked || f.mismatch) || wordsOnlyStatement;
   const previewPending = c.previewText !== form.text;
   const refused = live.drafts.find((d) => d.state === "failed" && d.refusal);
+  const writes = useSyncExternalStore(subscribeWrites, writeSnapshot, writeSnapshot);
+  // The refused item's notice says why and what to do, so its failed save doesn't say it again.
+  useEffect(() => {
+    if (!refused) return;
+    for (const write of writes)
+      if (write.state === "failed" && write.path.startsWith(`drafts/${refused.id}/`))
+        dismissWrite(write.id);
+  }, [refused, writes]);
   const [refusalError, setRefusalError] = useState(""),
     [refusalBusy, setRefusalBusy] = useState<"" | "edit" | "keep" | "discard">("");
   // Discard is a verified Trash commit that can take seconds. Release the input first: the
@@ -353,22 +362,6 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
           </div>
         </aside>
       )}
-      {live.online === false && (
-        <aside className="live-notice add-blocking-notice" role="status">
-          <Icon name="alert" />
-          <div>
-            <strong>You’re offline</strong>
-            <p>Your words and files stay here. Reconnect to continue.</p>
-            <button className="button" onClick={() => void live.refresh()}>
-              Check connection
-            </button>
-          </div>
-        </aside>
-      )}
-      {live.online !== false && (
-        <AgentNotice status={live.agent} place="add" className="add-blocking-notice" />
-      )}
-      {live.online && <FallbackNotice status={live.agent} />}
       <div className="add-layout">
         <section className="panel composer-panel">
           <PanelHeader title="What happened?" />
@@ -549,6 +542,24 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
         </div>
         {usualFirst ? <span className="usual-action" ref={setUsualSlot} /> : continueButton}
       </section>
+      {/* Below the words and the bar: a notice that arrives late never moves what is being typed.
+          The bar says why Continue waits. */}
+      {live.online === false && (
+        <aside className="live-notice add-blocking-notice" role="status">
+          <Icon name="alert" />
+          <div>
+            <strong>You’re offline</strong>
+            <p>Your words and files stay here. Reconnect to continue.</p>
+            <button className="button" onClick={() => void live.refresh()}>
+              Check connection
+            </button>
+          </div>
+        </aside>
+      )}
+      {live.online !== false && (
+        <AgentNotice status={live.agent} place="add" className="add-blocking-notice" />
+      )}
+      {live.online && <FallbackNotice status={live.agent} />}
       {refused?.refusal && (
         <BalanceNotice refusal={refused.refusal}>
           <p>{refused.text}</p>

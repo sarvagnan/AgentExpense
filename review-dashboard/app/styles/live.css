@@ -1173,7 +1173,7 @@
 @media (min-width: 1001px) {
   .add-page .add-layout:has(.rule-guess-slot:not([hidden]) > .rule-guess) > .composer-panel {
     align-self: start;
-    min-height: 320px;
+    min-height: var(--add-panels-height);
   }
 }
 .rule-summary {
@@ -1394,8 +1394,11 @@
   }
 }
 .add-page .add-layout {
+  /* Room for one attached file, which then takes its height from the words box: attaching a
+     statement and starting to read it leave Continue where it is. */
+  --add-panels-height: 404px;
   align-items: stretch;
-  min-height: 320px;
+  min-height: var(--add-panels-height);
   gap: 16px;
 }
 .add-page .composer-panel {
@@ -2085,10 +2088,6 @@ html:has(.add-page) {
   min-inline-size: 16ch;
 }
 
-.trash-error-slot {
-  block-size: 5rem;
-  overflow: auto;
-}
 .dialog-footer .destructive-filled,
 .review-action-row .primary {
   min-inline-size: 16ch;
@@ -2097,12 +2096,19 @@ html:has(.add-page) {
 .settings-form > .action-feedback {
   padding-inline: var(--space-4);
 }
+.settings-form > .action-feedback:empty {
+  display: none;
+}
 
 .trash-actions .button {
   min-inline-size: 12ch;
 }
 .trash-outcome {
-  min-block-size: 2lh;
+  min-block-size: calc(2lh + var(--space-2));
+}
+.trash-outcome > .action-feedback {
+  min-block-size: 0;
+  padding-block: var(--space-2) 0;
 }
 
 /* Feedback uses its own row, so a longer refusal cannot wrap the actions. */

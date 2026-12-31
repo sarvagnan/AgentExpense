@@ -522,7 +522,7 @@ export const statusLabel = (status) =>
     "bill-received": "Bill received",
     due: "Due",
     overdue: "Overdue",
-    stale: "Stale",
+    stale: "Already paid",
     paused: "Paused",
     ended: "Ended",
     removed: "Removed",

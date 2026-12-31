@@ -41,6 +41,10 @@ export async function runConfirmedBalances({
   await expect(words).toHaveValue("Cedar tutoring 100 on 30 October");
   await expect(notice.getByRole("button", { name: "Change account or date" })).toBeVisible();
   await expect(notice.getByRole("button", { name: "Keep in Queue" })).toBeVisible();
+  await expect(
+    page.locator(".action-state.failed"),
+    "The notice gives the refusal; the save status does not repeat it",
+  ).toHaveCount(0);
   await overflow("confirmed Add refusal");
   await snap("confirmed-usual-refusal");
   let failed = (await get("drafts")).find((d) => d.refusal);

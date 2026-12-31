@@ -465,7 +465,7 @@ class CurrencyTests(Fixture):
                 posting(card, "-1.00", "INR"),
             ],
         )
-        with self.assertRaisesRegex(ValueError, "can't be split"):
+        with self.assertRaisesRegex(ValueError, "can’t be split"):
             conversion_allocation(
                 value,
                 dict(

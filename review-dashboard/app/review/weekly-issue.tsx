@@ -22,6 +22,7 @@ import {
   type Suggestion,
 } from "./weekly-api";
 import { findingParts } from "./finding-text";
+import { readableDates } from "../live/plain-text";
 import "../styles/server-review.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
@@ -33,7 +34,7 @@ const titles = {
   "missing-actor": "Who made this change?",
 };
 export const reviewItemTitle = (item: ReviewItem) => item.title || titles[item.kind];
-export const REVIEW_REPLY_FAILED = "The reviewer's reply couldn't be used.";
+export const REVIEW_REPLY_FAILED = "The reviewer’s reply couldn’t be used.";
 
 export const reviewItemKey = (item: ReviewItem) => item.target || item.id;
 export function reviewStep(item: ReviewItem) {
@@ -138,11 +139,13 @@ function ReviewerReply({ item, text, label }: { item: ReviewItem; text: string; 
 
 const headingText = (text: string) => text.trim().replace(/\s+/g, " ").replace(/\.$/, "");
 function findingHeading(item: ReviewItem, firstPoint: string) {
-  if (item.finding_title) return item.finding_title;
-  const text = headingText(
-    findingParts(firstPoint, item)
-      .map((part) => part.text)
-      .join(""),
+  if (item.finding_title) return readableDates(item.finding_title);
+  const text = readableDates(
+    headingText(
+      findingParts(firstPoint, item)
+        .map((part) => part.text)
+        .join(""),
+    ),
   );
   const letters = Array.from(text);
   if (letters.length <= 60) return text || "Finding";
@@ -724,7 +727,9 @@ function ReviewFinding({
     Array.from(sentences.segment(current.note), (part) => part.segment.trim()).filter(Boolean);
   const title = findingHeading(current, points[0] || "");
   const details =
-    !current.finding_title && headingText(points[0] || "") === title ? points.slice(1) : points;
+    !current.finding_title && readableDates(headingText(points[0] || "")) === title
+      ? points.slice(1)
+      : points;
   const related = current.related_sources || [];
   const headingId = "finding-title-" + id,
     explaining = form === "explain";

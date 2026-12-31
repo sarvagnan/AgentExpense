@@ -51,7 +51,12 @@ export async function runReaderWorkflows({
     });
     await expect(page.locator(".pending-upload")).toHaveCount(0);
     await expect(page.locator(".file-interpretation")).toContainText("Statement");
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    const next = page.getByRole("button", { name: "Continue", exact: true });
+    const ready = await next.boundingBox();
+    await next.click();
+    await expect(page.locator(".file-interpretation")).toHaveCount(0);
+    const { y } = await next.boundingBox();
+    assert.ok(Math.abs(y - ready.y) < 1, `Continue stays put as reading starts: ${ready.y} ${y}`);
     let session = await foundStatement(expect, get, name, 30000);
     assert.equal(session.statement.account, config.account);
     assert.equal(session.statement.readerName, config.reader);

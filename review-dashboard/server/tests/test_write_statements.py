@@ -497,7 +497,7 @@ class StatementApply(WriteCase):
                             self.assertEqual(session["state"], "couldnt_read")
                             self.assertTrue(
                                 session["error"].startswith(
-                                    "The printed totals don't add up, so nothing was saved. "
+                                    "The printed totals don’t add up, so nothing was saved. "
                                 ),
                                 session["error"],
                             )

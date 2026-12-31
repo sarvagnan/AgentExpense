@@ -42,7 +42,7 @@ export async function runLedgerCheck({
         return b;
       }),
     );
-  // WCAG 2.4.11 and the save bar: the fixed banner never covers what the person is using.
+  // WCAG 2.4.11 and the save bar: the banner never covers what the person is using.
   const clear = async (locator, label) => {
     const [a, b] = await Promise.all([locator.boundingBox(), banner.boundingBox()]);
     assert.ok(a && b, label + ": boxes measured");
@@ -176,6 +176,7 @@ export async function runLedgerCheck({
     await expect(page.getByRole("heading", { name: "Queue", exact: true })).toBeVisible();
     await row.click();
     await expect(item).toBeVisible();
+    await expect(banner, "The open item replaces its banner").toHaveCount(0);
     await expect(item).toContainText("A confirmed balance doesn’t hold");
     await expect(item).toContainText(config.account.split(":").at(-1));
     await expect(item.getByRole("button", { name: "Check again", exact: true })).toBeVisible();
@@ -333,13 +334,15 @@ export async function runLedgerCheck({
     await item.getByRole("link", { name: "Review the fix", exact: true }).click();
     await expect(form).toBeVisible();
     await form.getByLabel("Notes", { exact: true }).fill("Unsaved owner change to the proposal");
-    // The fixed banner covers a quarter of Cancel. Focus must not scroll it away mid-press.
+    // On a phone the navigation covers a quarter of Cancel. Focus must not scroll it away mid-press.
     const cancel = form.getByRole("button", { name: "Cancel", exact: true });
     await expect(cancel).toBeEnabled();
+    await cancel.scrollIntoViewIfNeeded();
     await cancel.evaluate((button) => {
-      const bar = document.querySelector(".ledger-check-banner").getBoundingClientRect(),
+      const bar = document.querySelector(".phone-live-nav").getBoundingClientRect(),
         box = button.getBoundingClientRect();
-      window.scrollBy({ top: box.top + box.height * 0.75 - bar.top, behavior: "instant" });
+      if (bar.height)
+        window.scrollBy({ top: box.top + box.height * 0.75 - bar.top, behavior: "instant" });
     });
     const covered = await cancel.boundingBox();
     await page.mouse.move(covered.x + covered.width / 2, covered.y + covered.height * 0.6);

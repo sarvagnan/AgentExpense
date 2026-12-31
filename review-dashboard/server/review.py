@@ -36,6 +36,8 @@ REASONS = {
 }
 DOUBT_WINDOW = timedelta(days=7)
 PENDING_ACTIONS = ("keep-pending", "confirm-pending")
+# "undo-separate" is only in audit lines from before the first release.
+PAIR_ACTIONS = ("separate", "check-again", "undo-separate", "merge")
 PLACEHOLDER_CATEGORIES = {
     "uncategorized",
     "uncategorised",
@@ -72,6 +74,33 @@ def unlink_pair(actual, one, two):
     actual[owner]["possible-duplicate-of"] = [
         link for link in actual[owner]["possible-duplicate-of"] if link["id"] != target
     ]
+
+
+def linked(actual, one, two):
+    owner, target = sorted((one, two))
+    return any(
+        link["id"] == target for link in actual[owner].get("possible-duplicate-of", [])
+    )
+
+
+def separations(lines):
+    """The latest decision about each pair, where it was "These are separate"."""
+    latest = {}
+    for line in lines:
+        if line["kind"] == "review-action" and line["action"] in PAIR_ACTIONS:
+            for change in line["changes"]:
+                pair = frozenset((change["entry_id"], change["other_id"]))
+                latest[pair] = line, change
+    return {
+        line["id"]: change
+        for line, change in latest.values()
+        if line["action"] == "separate"
+    }
+
+
+def still_separate(change, actual):
+    one, two = change["entry_id"], change["other_id"]
+    return one in actual and two in actual and not linked(actual, one, two)
 
 
 def decision_state(lines):
@@ -566,8 +595,13 @@ def snapshot(
     )
     show_person_offsets(items, actual, accounts, paired)
     items.sort(key=lambda item: not item["important"])
+    separated = separations(lines)
     history = [
-        {**line, "canUndo": False} for line in lines if line["kind"] == "review-action"
+        {**line, "check_again": True}
+        if line["id"] in separated and still_separate(separated[line["id"]], by_id)
+        else line
+        for line in lines
+        if line["kind"] == "review-action"
     ]
     weekly_history = []
     if base:
@@ -990,6 +1024,19 @@ def apply(settings, body, *, clock=None):
             target_ids = raw_selected if isinstance(raw_selected, list) else ()
         elif action in ("separate", "merge"):
             target_ids = (body.get("entry_id"), body.get("other_id"))
+        elif action == "check-again":
+            separated = next(
+                (
+                    line["changes"][0]
+                    for line in lines
+                    if line["id"] == body.get("undoes")
+                    and line.get("action") == "separate"
+                ),
+                None,
+            )
+            if not separated:
+                raise ValueError("This decision could not be found. Reload Review.")
+            target_ids = (separated["entry_id"], separated["other_id"])
         else:
             target_ids = (body.get("entry_id"),)
         state, touched = _target_state(
@@ -1378,6 +1425,35 @@ def apply(settings, body, *, clock=None):
                     decide(item["entry_id"], decision)
             if not changes:
                 raise ValueError("No valid decisions to apply")
+        elif action == "check-again":
+            # This decides nothing about either entry, so an edit since the page loaded
+            # is no reason to refuse.
+            one, two = separated["entry_id"], separated["other_id"]
+            if one not in actual or two not in actual:
+                raise ValueError(
+                    "One of these entries was deleted or merged, "
+                    "so there is nothing left to compare."
+                )
+            if linked(actual, one, two):
+                raise ValueError("These entries are already back in Review.")
+            if body["undoes"] not in separations(lines):
+                raise ValueError(
+                    "There is a newer decision about these entries. Reload Review."
+                )
+            mutable_entry(min(one, two))
+            link_pair(actual, one, two, separated["reason"])
+            changes.append(
+                dict(
+                    entry_id=one,
+                    other_id=two,
+                    before_version=digest(
+                        [state["entries"][i]["version"] for i in (one, two)]
+                    ),
+                    after_version="",
+                    reason=separated["reason"],
+                    undoes=body["undoes"],
+                )
+            )
         elif action in ("separate", "merge"):
             one, two = body.get("entry_id"), body.get("other_id")
             first, second = require(one), require(two)

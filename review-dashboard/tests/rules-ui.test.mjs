@@ -255,7 +255,7 @@ test("calendar quantities, anchored periods, paid choices and statuses stay per 
     [{ date: "2026-11-03" }, "On track"],
     [{ date: "2026-11-02" }, "Due"],
     [{ date: "2026-11-01" }, "Overdue"],
-    [{ last_payment: { date: "2026-11-15" } }, "Stale"],
+    [{ last_payment: { date: "2026-11-15" } }, "Already paid"],
     [{ lifecycle: "paused" }, "Paused"],
     [{ lifecycle: "ended" }, "Ended"],
     [{ lifecycle: "removed" }, "Removed"],

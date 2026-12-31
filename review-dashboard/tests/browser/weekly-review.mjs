@@ -542,7 +542,7 @@ export async function runWeeklyReviewIssue({
   } finally {
     await heldReply.release();
   }
-  const replyError = "The reviewer's reply couldn't be used";
+  const replyError = "The reviewer’s reply couldn’t be used";
   let replyId,
     failure = replyError;
   const failedReply = rewriteJson(page, (data) => {

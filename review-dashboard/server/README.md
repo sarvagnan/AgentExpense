@@ -532,7 +532,11 @@ offline tests and defaults to UTC now; amounts never affect importance.
 account's matching postings, confirms the entry, uses a nonblank label as its
 description and appends notes as lines. Followup changes only the audit log and
 leaves the entry waiting. Acknowledge settles a doubt without changing postings.
-Separate removes a canonical pair. Historical reversal records remain readable.
+Separate removes a canonical pair. Check-again takes `undoes` (the audit line of that
+decision) and no `versions`; it puts the link back with its first reason, so the pair waits
+in Review again. History offers it (`check_again`) while both entries exist and the pair is
+still separate; after a deletion, a merge or a newer decision it is refused in plain words.
+A merge cannot be undone. Reversal records from before the first release remain readable.
 Merge keeps statement membership first, then the earliest committed/audited
 addition (ID breaks a same-commit tie), unions sources and notes in retained-first
 order and retargets other unresolved links. Both-statement pairs are refused until

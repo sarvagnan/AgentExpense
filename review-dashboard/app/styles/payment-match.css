@@ -157,6 +157,7 @@
 }
 .change-set .weekly-suggestion {
   max-inline-size: none;
+  padding: 12px;
 }
 .change-set .weekly-suggestion h4 {
   margin: 0;

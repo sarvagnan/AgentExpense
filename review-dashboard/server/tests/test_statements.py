@@ -1585,7 +1585,7 @@ class StatementTests(Fixture):
             path = f"/api/statements/{s['id']}/unlock"
             wrong = client.post(path, json=dict(password="incorrect"))
             self.assertEqual(wrong.status_code, 422)
-            self.assertIn("didn't open", wrong.json()["detail"])
+            self.assertIn("didn’t open", wrong.json()["detail"])
             for target in (
                 "statements.write_unlocked_pdf",
                 "statements.Statements.put",

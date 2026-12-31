@@ -175,6 +175,7 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
     ).toHaveCount(1);
   }
   await page.locator(".settings-return").click();
+  await monthKeys(page, expect, go);
   await modelSelection(page, expect, snap);
   record("Owner settings and reversible preview");
 }
@@ -381,4 +382,26 @@ export async function modelSelection(page, expect, snap) {
     await page.unroute(path, route);
     await page.unroute(agentPath, status);
   }
+}
+
+/** The [ and ] keys change the month until the owner turns them off in this browser. */
+async function monthKeys(page, expect, go) {
+  const month = () => new URL(page.url()).searchParams.get("month");
+  const toggle = async (on) => {
+    await openPanel(page);
+    await page.getByRole("checkbox", { name: /Use the \[ and \] keys/ }).setChecked(on);
+    await page.locator(".settings-return").click();
+  };
+  await go("explorer/?month=2026-10");
+  await page.keyboard.press("[");
+  await expect.poll(month).toBe("2026-09");
+  await toggle(false);
+  await page.reload();
+  await expect(page.locator("h1").first()).toBeVisible();
+  await page.keyboard.press("[");
+  await page.waitForTimeout(300);
+  expect(month()).toBe("2026-09");
+  await toggle(true);
+  await page.keyboard.press("]");
+  await expect.poll(month).toBe("2026-10");
 }

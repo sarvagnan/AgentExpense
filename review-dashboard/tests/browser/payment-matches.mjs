@@ -37,7 +37,7 @@ async function checkPaymentMatches({
   const matches = page.locator(".forecast-matches");
   const offer = matches.locator(":scope > div").filter({ hasText: "Fern rent · due" });
   await expect(offer).toContainText("Could be Fern rent");
-  await expect(offer.getByRole("button", { name: "Check payment" })).toBeEnabled();
+  await expect(offer.getByRole("button", { name: "Match saved payment" })).toBeEnabled();
 
   // None of the offered payments is it: the due date was not paid, so skip it from the card.
   const cover = matches.locator(":scope > div").filter({ hasText: "Iris cover" });

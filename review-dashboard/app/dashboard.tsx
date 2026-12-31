@@ -31,7 +31,7 @@ import { useReview } from "./review/api";
 import { setFirstRunDone } from "./first-run-state";
 import { useAnswerGuard } from "./live/answers";
 import { useLiveFocus } from "./live/focus";
-import { LedgerCheckBanner } from "./live/ledger-check-banner";
+import { LedgerCheckBanner, type LedgerCheckStatus } from "./live/ledger-check-banner";
 import { RetentionNotice } from "./live/retention-notice";
 setPageNotice(RetentionNotice);
 import { useDrafts } from "./live/use-drafts";
@@ -113,6 +113,7 @@ import {
   trapModalTab,
   useScrollMemory,
   AppearanceButton,
+  monthKeysOn,
   useAppearance,
   evidenceHref,
   isFileReference,
@@ -327,7 +328,10 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ],
     ],
   ],
-  ["Explorer and Journal", [["[  ]", "Previous or next month"]]],
+  [
+    "Explorer and Journal",
+    [["[  ]", "Previous or next month (turn these off in Settings › Ledger & display)"]],
+  ],
   [
     "Entry links in Explorer, Journal and Accounts",
     [["⌘/Ctrl-click", "Open the entry in a new tab (middle-click also works)"]],
@@ -362,6 +366,14 @@ const SHORTCUTS: [string, [string, string][]][] = [
 ];
 const VIEW_GUIDE: [string, string][] = [
   [
+    "Add",
+    "Type what happened, or attach a receipt or statement, then choose Continue. When the words match a usual payment, you can add it straight away.",
+  ],
+  [
+    "Queue",
+    "Everything sent from Add until it is saved. Needs you lists questions, items that failed and weekly review findings.",
+  ],
+  [
     "Explorer",
     "One month: what was spent, by day and by category, and every ledger entry with its postings and evidence. Search looks through every month. On phones, More month figures expands the average, expense count and largest expense below Spent.",
   ],
@@ -383,7 +395,11 @@ const VIEW_GUIDE: [string, string][] = [
   ],
   [
     "Review",
-    "Check the evidence → choose an account → Resolve. Decisions are saved to the ledger. Unsent work is kept in this browser; Export decisions backs it up.",
+    "Entries that need a second look, with a button for each answer. Change history shows past decisions. If you marked two entries as separate, Check these again brings the question back.",
+  ],
+  [
+    "Trash",
+    "Deleted entries and Queue items. Restore puts one back. Each is removed for good when its time limit ends; Settings › Time limits sets how long that is.",
   ],
   [
     "Appearance",
@@ -627,8 +643,10 @@ const Sidebar = memo(function Sidebar({
   onHelp,
   onSettings,
   trashCount,
+  ledgerCheck,
 }: {
   trashCount: number;
+  ledgerCheck: LedgerCheckStatus | null;
   active: View;
   ready: boolean;
   month: string;
@@ -681,6 +699,7 @@ const Sidebar = memo(function Sidebar({
           </Fragment>
         ))}
       </nav>
+      <LedgerCheckBanner status={ledgerCheck} />
       <div className="sidebar-footer">
         <a
           href={`${import.meta.env.BASE_URL}trash/`}
@@ -3210,6 +3229,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
     const onStep = (event: KeyboardEvent) => {
       if (
         (event.key !== "[" && event.key !== "]") ||
+        !monthKeysOn() ||
         event.metaKey ||
         event.ctrlKey ||
         isTyping(event.target) ||
@@ -3257,9 +3277,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
   );
   return (
     <LiveDraftsContext.Provider value={live}>
-      <main
-        className={`app ${view === "add" || view === "queue" ? "live-view" : ""}${live.ledgerCheck?.item ? " has-ledger-banner" : ""}`}
-      >
+      <main className={`app ${view === "add" || view === "queue" ? "live-view" : ""}`}>
         <a
           className="skip-link"
           href="#main-content"
@@ -3282,6 +3300,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
           onHelp={openHelp}
           onSettings={openSettings}
           trashCount={live.trashCount}
+          ledgerCheck={live.ledgerCheck}
         />
         <p
           className="sr-only navigation-status"
@@ -3299,6 +3318,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
               </span>
               AgentExpense
             </span>
+            <LedgerCheckBanner status={live.ledgerCheck} />
             <Identity ready={ready} />
             <SettingsButton ready={ready} onSettings={openSettings} />
           </header>
@@ -3363,7 +3383,6 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
             </div>
           )}
         </div>
-        <LedgerCheckBanner status={live.ledgerCheck} />
         {ready && dataStatus?.data_stale && (
           <aside className="data-refresh-notice" role="status" aria-label="Dashboard data status">
             {savedViewsNote && `${savedViewsNote} `}

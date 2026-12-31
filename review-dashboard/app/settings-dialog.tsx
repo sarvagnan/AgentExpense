@@ -14,6 +14,7 @@ import {
   money,
   plural,
   AppearanceButton,
+  MonthKeysSetting,
   useDocumentScrollLock,
   useQueryState,
 } from "./ui";
@@ -467,6 +468,7 @@ export function BasicSettings({
             <p className="live-hint">
               Appearance changes immediately in this browser. Other settings are shared.
             </p>
+            <MonthKeysSetting />
           </section>
         )}
         <div className="action-error-slot">
@@ -800,9 +802,7 @@ export function AccountCurrency({ account, onClose }: { account: string; onClose
             )}
           </>
         )}
-        <div className="action-error-slot">
-          <ErrorText className="live-error">{error}</ErrorText>
-        </div>
+        <ErrorText className="live-error">{error}</ErrorText>
       </div>
       <ActionFeedback
         owner={owner}

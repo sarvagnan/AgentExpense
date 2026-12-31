@@ -495,16 +495,85 @@ class ReviewTests(Fixture):
             ["confirmed", "pending", "confirmed"],
         )
 
-    def test_separate_history_and_removed_reverse_action(self):
-        rows = self.seed(pair=True)
-        one, two = rows[0]["id"], rows[1]["id"]
-        result = apply(self.settings, self.body("separate", one, two))
+    def check_again(self, line_id):
+        return apply(
+            self.settings,
+            dict(
+                action="check-again",
+                request_id=__import__("secrets").token_hex(16),
+                undoes=line_id,
+            ),
+        )
+
+    def offered(self):
+        return [h["id"] for h in snapshot(self.view)["history"] if h.get("check_again")]
+
+    def separated(self, **seed):
+        rows = self.seed(pair=True, **seed)
+        ids = rows[0]["id"], rows[1]["id"]
+        return *ids, apply(self.settings, self.body("separate", *ids))["audit_id"]
+
+    def test_check_again_returns_the_pair_to_review_each_time(self):
+        one, two, first = self.separated()
+        before = entries(self.load())
         self.assertEqual(snapshot(self.view)["important"], 0)
-        with self.assertRaises(ValueError):
-            apply(
-                self.settings,
-                self.body("undo-separate", one, two, undoes=result["audit_id"]),
-            )
+        self.assertEqual(self.offered(), [first])
+        saved = self.check_again(first)
+        self.check_commit(None, "check-again")
+        change = saved["changes"][0]
+        self.assertEqual(
+            (change["undoes"], change["reason"]), (first, "amount-date-gap")
+        )
+        pair = next(i for i in snapshot(self.view)["items"] if i["kind"] == "duplicate")
+        self.assertEqual({e["id"] for e in pair["entries"]}, {one, two})
+        self.assertEqual(self.offered(), [])
+        # A second tab still shows the button, and says why nothing happens.
+        with self.assertRaisesRegex(ValueError, "already back in Review"):
+            self.check_again(first)
+        second = apply(self.settings, self.body("separate", one, two))["audit_id"]
+        self.assertEqual(entries(self.load()), before)
+        self.assertEqual(self.offered(), [second])
+        with self.assertRaisesRegex(ValueError, "newer decision"):
+            self.check_again(first)
+        self.check_again(second)
+        self.assertEqual(
+            [r["action"] for r in records(self.view) if r["kind"] == "review-action"],
+            ["separate", "check-again"] * 2,
+        )
+
+    def refuses_to_check_again(self, line):
+        self.assertEqual(self.offered(), [])
+        with self.assertRaisesRegex(ValueError, "deleted or merged"):
+            self.check_again(line)
+
+    def test_check_again_after_an_edit_and_never_after_a_deletion(self):
+        one, two, first = self.separated()
+        rows = entries(self.load())
+        rows[0]["description"] = "Willow Workshop, corrected"
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Edit one fictional entry")
+        self.assertEqual(self.offered(), [first])
+        self.check_again(first)
+        self.assertEqual(snapshot(self.view)["important"], 1)
+        second = apply(self.settings, self.body("separate", one, two))["audit_id"]
+        dump(
+            self.ledger / "data/expenses/2026.json",
+            [row for row in entries(self.load()) if row["id"] != two],
+        )
+        self.checkpoint("Delete the other fictional entry")
+        self.refuses_to_check_again(second)
+
+    def test_check_again_is_not_offered_once_an_entry_was_merged(self):
+        rows = self.seed(pair=True)
+        one, two, three = (row["id"] for row in rows)
+        link_pair({e["id"]: e for e in rows}, two, three, "dissimilar-name")
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        self.checkpoint("Two fictional possible duplicates")
+        line = apply(self.settings, self.body("separate", two, three))["audit_id"]
+        self.assertEqual(self.offered(), [line])
+        merged = apply(self.settings, self.body("merge", one, two))
+        self.assertEqual(merged["changes"][0]["removed_id"], two)
+        self.refuses_to_check_again(line)
 
     def test_merge_keeps_statement_postings_and_moves_receipts_notes(self):
         rows = self.seed(pair=True, statement=True)

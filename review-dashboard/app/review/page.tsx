@@ -229,6 +229,8 @@ export default function Review({
   );
 }
 function ReviewChanges({ data }: { data: Snapshot }) {
+  const [again, setAgain] = useState<Record<string, boolean>>({}),
+    markAgain = (id: string) => setAgain((old) => ({ ...old, [id]: true }));
   return (
     <>
       {data.observations?.map((item) => (
@@ -245,33 +247,97 @@ function ReviewChanges({ data }: { data: Snapshot }) {
       ) : (
         data.history.map((h) => (
           <div key={h.id}>
-            <strong>
-              {h.action === "undo-separate"
-                ? "Separation undone"
-                : h.action === "separate"
-                  ? "Marked as separate"
-                  : h.action === "merge"
-                    ? "Same expense settled"
-                    : h.action === "import"
-                      ? "Imported decisions"
-                      : h.action === "followup"
-                        ? "Asked the weekly reviewer"
-                        : h.action === "keep-pending"
-                          ? "Kept as is"
-                          : h.action === "confirm-pending"
-                            ? "Confirmed"
-                            : "Review saved"}
-            </strong>
+            <strong>{ACTION_NAMES[h.action] || "Review saved"}</strong>
             <span className="live-hint"> · {formatTimestamp(h.time)}</span>
             {h.changes.map((c, i) => (
               <p key={i}>
-                {data.entries[c.kept_id || c.entry_id]?.description || "Reviewed entry"}
+                {changedEntries(c, data)}
                 {c.decision?.notes ? ` · ${c.decision.notes}` : ""}
               </p>
             ))}
+            {(h.check_again || again[h.id]) && (
+              <CheckAgain line={h} done={!h.check_again} onSaved={() => markAgain(h.id)} />
+            )}
           </div>
         ))
       )}
+    </>
+  );
+}
+const ACTION_NAMES: Record<string, string> = {
+  separate: "Marked as separate",
+  "check-again": "Put back to check again",
+  merge: "Same expense settled",
+  import: "Imported decisions",
+  followup: "Asked the weekly reviewer",
+  "keep-pending": "Kept as is",
+  "confirm-pending": "Confirmed",
+};
+/** The entries a decision was about. A pair often shares one name, so each says its date. */
+function changedEntries(change: ReviewChange, { entries }: Snapshot) {
+  const entry = entries[change.kept_id || change.entry_id],
+    other = !change.kept_id && change.other_id ? entries[change.other_id] : undefined;
+  if (!entry || !other) return entry?.description || other?.description || "Reviewed entry";
+  return [entry, other].map((e) => `${e.description}, ${dayLabel(e.date)}`).join(" and ");
+}
+function CheckAgain({
+  line,
+  done,
+  onSaved,
+}: {
+  line: History;
+  done: boolean;
+  onSaved: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const request = useRef(requestId()),
+    result = useRef<HTMLParagraphElement>(null);
+  const { entry_id, other_id } = line.changes[0];
+  const save = async (retry?: DirectWrite) => {
+    setBusy(true);
+    try {
+      const body = {
+        request_id: request.current,
+        action: "check-again",
+        undoes: line.id,
+        entry_id,
+        other_id,
+      };
+      if (retry ? await retryWrite(retry.id) : await reviewPost("review/actions", body)) onSaved();
+    } catch {
+      // The save status below the button says why.
+    } finally {
+      setBusy(false);
+    }
+  };
+  // The button had focus and is gone.
+  useEffect(() => {
+    if (done && document.activeElement === document.body)
+      result.current?.focus({ preventScroll: true });
+  }, [done]);
+  if (done)
+    return (
+      <p role="status" tabIndex={-1} ref={result}>
+        Back in Review. You can decide again under Entries for review.
+      </p>
+    );
+  return (
+    <>
+      <div className="review-action-row">
+        <EffectAction
+          effect="Asks again whether these are the same expense. Neither entry changes."
+          className="button"
+          disabled={busy}
+          onClick={() => void save()}
+        >
+          <PendingLabel pending={busy}>Check these again</PendingLabel>
+        </EffectAction>
+      </div>
+      <ActionFeedback
+        scope="review"
+        match={(item) => JSON.parse(item.body).undoes === line.id}
+        onRetry={(item) => void save(item)}
+      />
     </>
   );
 }
@@ -323,6 +389,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   const opener = useRef<Element | null>(null);
   const focusAfterConfirm = useRef(false);
   const pendingFocus = useRef<(() => boolean) | null>(null);
+  const pressed = useRef<{ button?: HTMLElement; holder?: HTMLElement }>({});
   const [showAll, setShowAll] = useState(false),
     [merge, setMerge] = useState<Item | null>(null),
     [settled, setSettled] = useState<{
@@ -517,7 +584,11 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
   }, [selected]);
   useEffect(() => {
     const focus = pendingFocus.current;
-    if (busy || !focus) return;
+    if (busy) return;
+    const { button, holder } = pressed.current;
+    pressed.current = {};
+    if (holder && document.activeElement === holder) button?.focus({ preventScroll: true });
+    if (!focus) return;
     pendingFocus.current = null;
     if (focus() && document.activeElement === document.body)
       focusAnchor.current?.focus({ preventScroll: true });
@@ -552,6 +623,13 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         cards[
           cards.findIndex((item) => item.entries.some((entry) => entry.id === action.entry_id)) + 1
         ];
+    // Saving disables the pressed button, which would drop focus: its dialog or card holds it.
+    const button = document.activeElement as HTMLElement | null,
+      holder = button?.closest<HTMLElement>('[role="dialog"], [id^="review-entry-"]');
+    if (button && holder) {
+      pressed.current = { button, holder };
+      holder.focus({ preventScroll: true });
+    }
     const ticket = guard.begin(),
       submitted =
         action.entry_id &&
@@ -634,10 +712,11 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       }
 
       // The settled card is gone, so go on to the next one unless the person has moved on.
-      if (next && !["followup", "import"].includes(action.action))
+      // After the last one, the list itself takes the focus.
+      if (!["followup", "import"].includes(action.action))
         pendingFocus.current = () => {
           const unchanged = guard.unchanged(ticket);
-          if (unchanged && document.activeElement === document.body)
+          if (next && unchanged && document.activeElement === document.body)
             document.getElementById(`review-entry-${next.id}`)?.focus();
           return unchanged;
         };
@@ -850,14 +929,20 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
       <span className="live-hint" role="status">
         {selectedPending.length} selected
       </span>
-      <button
+      <EffectAction
+        effect="Leaves them pending and stops asking."
         className="button"
         disabled={busy || !selectedPending.length}
         onClick={() => savePending("keep-pending", selectedPending)}
       >
         <PendingLabel pending={isSaving("keep-pending")}>Keep selected as is</PendingLabel>
-      </button>
-      <button
+      </EffectAction>
+      <EffectAction
+        effect={
+          selectedPending.some((item) => !item.canConfirm)
+            ? "Choose a category for each selected entry first."
+            : "Marks them as checked."
+        }
         className="button"
         disabled={
           busy || !selectedPending.length || selectedPending.some((item) => !item.canConfirm)
@@ -865,7 +950,7 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
         onClick={() => savePending("confirm-pending", selectedPending)}
       >
         <PendingLabel pending={isSaving("confirm-pending")}>Confirm selected</PendingLabel>
-      </button>
+      </EffectAction>
     </div>
   );
   const fresh =
@@ -1711,6 +1796,10 @@ export function EntryReview({ live }: { live: ReturnType<typeof useReview> }) {
               <p key={i}>Note: “{n}”</p>
             ))}
             <p className="live-hint">The kept entry’s amount and accounts stay the same.</p>
+            <p>
+              <strong>The app can’t undo this.</strong> If you aren’t sure, choose These are
+              separate: you can check those again later.
+            </p>
             <ActionFeedback
               scope="review"
               match={(item) => {

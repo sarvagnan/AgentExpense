@@ -414,6 +414,11 @@ export function RuleRow({
       {rule.skipped && (
         <SkipUndo rule={rule} disabled={readonly || busy} act={(action) => settle(action)} />
       )}
+      {status === "stale" && (
+        <p className="live-hint">
+          The last payment covers this due date. Move past it to expect the next one.
+        </p>
+      )}
       <div className="rule-actions">
         {skippable && due && skip}
         <button className="button" disabled={readonly || busy} onClick={() => onEdit(rule)}>

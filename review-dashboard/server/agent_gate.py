@@ -16,7 +16,7 @@ from adapters.base import AdapterError, AdapterPolicyError
 from agent import command_for, lookup_names
 from agent_programs import PROGRAMS, ProgramUnavailable, identity, version_in
 
-SIGNED_OUT = "The agent isn't signed in. Run: make agent-login"
+SIGNED_OUT = "The agent isn’t signed in. Run: make agent-login"
 # Snapshot policy source once; Python upgrades must not change the key.
 POLICY_HASH = hashlib.sha256(Path(check.__file__).read_bytes()).hexdigest()
 ADAPTER_HASH = hashlib.sha256(

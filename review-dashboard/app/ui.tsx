@@ -864,6 +864,44 @@ export function AppearanceButton({
   );
 }
 
+const MONTH_KEYS_KEY = "ledger-month-keys";
+let memoryMonthKeys = true;
+/** Whether [ and ] change the month: on unless this browser turned them off. */
+export function monthKeysOn() {
+  try {
+    const stored = window.localStorage.getItem(MONTH_KEYS_KEY);
+    return stored ? stored !== "off" : memoryMonthKeys;
+  } catch {
+    return memoryMonthKeys;
+  }
+}
+export function MonthKeysSetting() {
+  const [on, setOn] = useState(monthKeysOn);
+  return (
+    <label className="settings-check">
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(event) => {
+          // It applies at once, so the form around it has nothing left to save.
+          event.stopPropagation();
+          const next = (memoryMonthKeys = event.target.checked);
+          setOn(next);
+          try {
+            window.localStorage.setItem(MONTH_KEYS_KEY, next ? "on" : "off");
+          } catch {
+            /* still applies to this page */
+          }
+        }}
+      />
+      <span>
+        Use the [ and ] keys to change the month
+        <small className="live-hint">Applies at once, in this browser.</small>
+      </span>
+    </label>
+  );
+}
+
 /** Adds `window-inactive` to the page while the browser window is in the background, so selection turns gray. */
 export function useWindowActivity() {
   useEffect(() => {
@@ -1103,6 +1141,7 @@ export function Dialog({
         ref={dialog}
         className={`dialog ${role === "alertdialog" ? "alert" : ""}`}
         role={role}
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby={labelId}
         onKeyDown={trap}

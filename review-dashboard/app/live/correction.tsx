@@ -6,6 +6,7 @@ import { reviewPost, type ReviewItem, type ReviewLink } from "../review/weekly-a
 import { fetchReviewDetails, requestId } from "../review/api";
 import HandFinish from "./hand-finish";
 import { draftsChanged } from "./use-drafts";
+import { readableDates } from "./plain-text";
 
 export default function Correction({
   entryId,
@@ -174,7 +175,7 @@ export default function Correction({
                   .filter((f) => !closed.includes(f.id))
                   .map((f) => (
                     <div className="settings-inset" key={f.id}>
-                      <strong>{f.finding_title || f.title || f.note}</strong>
+                      <strong>{readableDates(f.finding_title || f.title || f.note)}</strong>
                       <p>{f.decide}</p>
                       <button
                         className="button"

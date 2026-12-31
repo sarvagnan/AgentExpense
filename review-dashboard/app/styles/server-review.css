@@ -212,6 +212,18 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.review-history .review-action-row {
+  padding: 4px 0;
+}
+/* One button has the whole row, so its hint needs no narrow column. */
+.review-history .effect-action > small {
+  max-inline-size: none;
+}
+/* A decision takes its status row only while it saves or fails. */
+.review-history .action-feedback {
+  min-block-size: 0;
+  padding-block: 0;
+}
 .review-settled {
   margin-bottom: 20px;
 }

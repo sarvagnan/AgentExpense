@@ -416,8 +416,8 @@ function InvestmentFields({ data: d, area }: { data: LedgerSettings; area: strin
           </select>
         </label>
         <p>
-          Hiding investments preserves transactions and recorded prices. The operator controls
-          scheduled updates.
+          Hiding investments preserves transactions and recorded prices. Automatic price updates are
+          set up on the computer that runs AgentExpense.
         </p>
       </>
     );
@@ -526,7 +526,9 @@ function FuelSetup() {
       setInfo(await send({ action: "fuel-setup" }));
       setMessage("");
     } catch {
-      setMessage("Could not check the ledger. Ask the operator to verify it.");
+      setMessage(
+        "The ledger couldn’t be checked. Try again. If it keeps failing, run make verify-data in the AgentExpense folder.",
+      );
     }
   }
   return (
@@ -544,8 +546,8 @@ function FuelSetup() {
                 {info.log ? "present" : "missing"}.
               </p>
               <p>
-                Entries needing an empty fuel group · {info.affected}. The operator must apply and
-                verify the setup. This preview changes nothing.
+                Entries needing an empty fuel group · {info.affected}. To add it, follow
+                docs/EXTENSIONS.md in the AgentExpense folder. This preview changes nothing.
               </p>
             </>
           ))}
@@ -836,7 +838,7 @@ function AgentProfiles({
             ? "Checking new choices uses model quota and fictional data. If a check fails, your settings stay unchanged. Changes apply to the next request."
             : agent.profile_overrides?.length
               ? "Server overrides prevent model selection."
-              : "The server has no approved alternatives. Ask the operator to configure availableAgents."}
+              : "There are no other models to choose from. Add them under availableAgents in local.json."}
         </p>
       )}
     </>
@@ -895,8 +897,8 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
     case "instructions":
       return d.instructions === null ? (
         <p>
-          This older ledger can send the entire instructions file to Add. Ask the operator to split
-          out a Rules for entries section first.
+          This older ledger can send the entire instructions file to Add. To edit your rules here,
+          first add a “Rules for entries” heading to its AGENTS.md.
         </p>
       ) : (
         <>
@@ -962,10 +964,10 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
       return (
         <p>
           {d.history === "missing"
-            ? "No readable older journal is configured. The operator chooses this file."
+            ? "No older journal is set up, or it can’t be read."
             : d.history === "on"
               ? "Agents can search the older journal. Withdraw access for future runs."
-              : "Older history is disabled. Allowing access lets future runs send matching records from the operator’s journal to the configured provider."}
+              : "Older history is disabled. Allowing access lets future runs send matching records from your older journal to the configured provider."}
         </p>
       );
     case "account":
@@ -1010,13 +1012,13 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
             </>
           )}
           <p>
-            Existing values are kept. The operator installs custom definitions and updates existing
-            entries.
+            Existing values are kept. To add a field of your own, see docs/EXTENSIONS.md in the
+            AgentExpense folder.
           </p>
           <p>
             {d.fuelReady
               ? "Fuel tracking is ready."
-              : "Check what the operator needs to set up before recording fuel."}
+              : "Fuel tracking isn’t set up yet. Preview what it needs."}
           </p>
           <FuelSetup />
         </>
@@ -1054,7 +1056,7 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
                     ? " · matches the latest ledger revision"
                     : " · newer changes pending")
                 : "No local snapshot recorded."
-              : "Ask the operator to configure a snapshot folder."}
+              : "No snapshot folder is set up. Add one under snapshots in local.json."}
           </p>
           <p>A local snapshot cannot confirm that an external backup finished.</p>
         </>

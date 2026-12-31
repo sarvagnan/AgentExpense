@@ -694,7 +694,7 @@ class AddIntake(Fixture):
                 "files"
             ][0]
             self.assertEqual(
-                bad["error"], "That password didn't open the file. Try again."
+                bad["error"], "That password didn’t open the file. Try again."
             )
             good = self.interpretation(
                 client, identity, passwords={fid: "fictional-secret"}

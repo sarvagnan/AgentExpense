@@ -233,6 +233,7 @@ export async function runFirstRun({
     // The confirmation belongs to this first visit; Accounts holds the balances.
     await notice.getByRole("link", { name: "Accounts" }).click();
     await expect(page.locator(".content h1").first()).toBeVisible();
+    await expect(page).toHaveTitle("Accounts — Ledger");
     await expect(page.locator(".setup-content")).toHaveCount(0);
     assert.equal((await control("data-refresh", { mode: "status" })).held, true);
     await control("data-refresh", { mode: "release" });
@@ -291,7 +292,7 @@ export async function runFirstRun({
     await expect(row(badName).locator(".setup-tag")).toHaveText("Couldn’t be read");
     // One plain sentence; the checker's figures are behind Details.
     await expect(row(badName).locator(".file-detail")).toHaveText(
-      "The printed totals don't add up, so nothing was saved.",
+      "The printed totals don’t add up, so nothing was saved.",
     );
     await expect(row(badName).locator(".file-more summary")).toHaveText("Details");
     await row(cardName)

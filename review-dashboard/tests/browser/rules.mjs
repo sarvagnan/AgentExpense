@@ -343,7 +343,7 @@ async function checkRules({
   await expect(page.getByRole("article", { name: "Birch rent", exact: true })).toBeVisible();
   const row = (name) => page.getByRole("article", { name, exact: true });
   await expect(row("Birch rent").locator(".rule-status")).toHaveText("On track");
-  await expect(row("Fern rent").locator(".rule-status")).toHaveText("Stale");
+  await expect(row("Fern rent").locator(".rule-status")).toHaveText("Already paid");
   await expect(row("Hawthorn dues").locator(".rule-status")).toHaveText("Due");
   await expect(row("Iris cover").locator(".rule-status")).toHaveText("Overdue");
   await expect(row("Juniper ended").locator(".rule-status")).toHaveText("Ended");

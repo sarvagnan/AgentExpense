@@ -121,7 +121,7 @@ def unlock_receipts(drafts, draft, passwords):
                 )
             reader = PdfReader(unlocked.parent / file["name"])
             if not reader.decrypt(password):
-                raise ValueError("That password didn't open the file. Try again.")
+                raise ValueError("That password didn’t open the file. Try again.")
             unlocked.mkdir(mode=0o700, exist_ok=True)
             target = unlocked / file["name"]
             write_unlocked_pdf(reader, target)
@@ -205,7 +205,7 @@ def interpret(
                             raise ValueError("Enter the file password")
                         if not reader.decrypt(password):
                             result.update(
-                                error="That password didn't open the file. Try again.",
+                                error="That password didn’t open the file. Try again.",
                                 password_error=True,
                             )
                         else:

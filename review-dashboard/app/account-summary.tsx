@@ -747,6 +747,9 @@ function CurrencyGroups({
 }
 function OpeningAccounts() {
   const snapshot = useDashboard();
+  useEffect(() => {
+    document.title = "Accounts — Ledger";
+  }, []);
   const [detailsAccount, setDetailsAccount] = useState<string | null>(null);
   const { date, points, monetary, mixed } = useMemo(() => {
     let last = "";

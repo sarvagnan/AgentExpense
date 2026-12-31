@@ -717,12 +717,12 @@ class Statements:
             except Exception:
                 decrypted = False
             if not decrypted:
-                raise ValueError("That password didn't open the file. Try again.")
+                raise ValueError("That password didn’t open the file. Try again.")
             try:
                 self.open_pdf(session, reader)
             except PyPdfError:
                 raise ValueError(
-                    "The password is right, but the PDF's pages could not be read."
+                    "The password is right, but the PDF’s pages could not be read."
                     " The file may be damaged."
                 ) from None
             return session
@@ -1216,9 +1216,9 @@ class Statements:
         except ValueError as exc:
             if parsed:
                 problem = (
-                    "A row's date doesn't fit this statement, so nothing was saved. "
+                    "A row’s date doesn’t fit this statement, so nothing was saved. "
                     if isinstance(exc, RowDateError)
-                    else "The printed totals don't add up, so nothing was saved. "
+                    else "The printed totals don’t add up, so nothing was saved. "
                 )
                 session.update(
                     state="couldnt_read",

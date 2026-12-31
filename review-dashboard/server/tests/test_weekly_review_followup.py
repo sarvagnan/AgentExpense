@@ -999,7 +999,7 @@ class WeeklyReviewFollowupTests(Fixture):
                 self.assertEqual(self.review_card(client, issue)["followup"], "failed")
                 self.assertEqual(
                     self.review_card(client, issue)["reason"],
-                    "The reviewer's reply couldn't be used",
+                    "The reviewer’s reply couldn’t be used",
                 )
                 self.assertEqual(adapter.run.call_count, 2)
                 first, second = [

@@ -916,6 +916,9 @@ body.resizing-column {
   grid-template-columns: 96px minmax(0, 1fr);
   gap: var(--space-3);
 }
+.help :is(dd, p) {
+  max-inline-size: 50ch;
+}
 .help-views dt {
   font-weight: 600;
 }
@@ -1686,7 +1689,7 @@ select.field:disabled {
     border-radius: 8px;
     background: var(--selection-fill);
     color: var(--text);
-    font: 600 11px/16px var(--font-sans);
+    font: 600 12px/16px var(--font-sans);
     text-align: center;
   }
   .explorer .summary-toggle {
@@ -1861,34 +1864,37 @@ html {
   flex-wrap: wrap;
   margin-top: 8px;
 }
-/* The second ledger check's banner (live/ledger-check-banner.tsx): a fixed strip at the window's foot, above
-   the phone navigation, so its arrival never moves a heading, an input or a main action. The page
-   keeps room below its content for it while it shows. */
-.ledger-check-banner {
-  position: fixed;
-  z-index: 19;
-  left: calc(var(--sidebar-width) + 24px);
-  right: 24px;
-  bottom: 16px;
-  max-width: 1130px;
-  margin: 0;
-  align-items: center;
-  box-shadow: var(--shadow-popover);
+/* The second ledger check's warning (live/ledger-check-banner.tsx): in the sidebar's free space, or
+   in place of the phone heading's name. */
+.ledger-check-banner > a {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--text);
+  font: var(--text-callout);
 }
-.ledger-check-banner > p {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
-.ledger-check-banner > .button {
+.ledger-check-banner .icon {
   flex: none;
+  color: var(--warning);
 }
-.app.has-ledger-banner > .content {
-  padding-bottom: 112px;
+.app:has(.ledger-check-detail) .ledger-check-banner {
+  display: none;
 }
-/* Focus scrolling (Tab, a field brought into view) stops above the banner, not under it. */
-:root:has(.ledger-check-banner) {
-  scroll-padding-bottom: calc(var(--ledger-banner-height, 88px) + 16px);
+@media (min-width: 761px) and (max-width: 1000px) {
+  .ledger-check-banner > a {
+    justify-content: center;
+  }
+  .ledger-check-banner span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
 }
 .data-refresh-notice {
   position: fixed;
@@ -1956,6 +1962,18 @@ body:has(.dialog-layer) .data-refresh-notice {
   color: var(--text);
   border: 1px solid var(--control-border);
   border-radius: var(--radius-panel);
+}
+/* On a phone the pill lies over the page: it steps aside for a field in use, and comes back after. */
+@media (max-width: 760px) {
+  body:has(
+      .review-category-form,
+      textarea:focus,
+      select:focus,
+      input:not([type="checkbox"], [type="radio"]):focus
+    )
+    .pending-actions {
+    display: none;
+  }
 }
 .pending-actions summary {
   cursor: pointer;
@@ -2085,24 +2103,16 @@ body:has(.dialog-layer) .data-refresh-notice {
     bottom: auto;
   }
   /* Above the phone navigation and any fixed save bar (their heights come from live/focus.ts). */
-  .ledger-check-banner {
-    left: 12px;
-    right: 12px;
-    bottom: calc(
-      var(--live-nav-height, 64px) + var(--live-save-height, 0px) + var(--add-savebar-gap, 0px) +
-        8px
-    );
-    flex-wrap: wrap;
+  .phone-top:has(.ledger-check-banner) .wordmark {
+    display: none;
   }
-  .ledger-check-banner > .button {
+  .app:has(.ledger-check-detail) .phone-top .wordmark {
+    display: flex;
+  }
+  .phone-top .ledger-check-banner > a {
+    align-items: center;
     min-height: 44px;
-    margin-left: 32px;
-  }
-  .app.has-ledger-banner {
-    padding-bottom: calc(76px + 156px);
-  }
-  .app.has-ledger-banner > .content {
-    padding-bottom: 0;
+    padding: 4px 8px;
   }
 }
 @media (max-width: 600px) {
@@ -2144,6 +2154,14 @@ body:has(.dialog-layer) .data-refresh-notice {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
   gap: 12px;
+}
+.settings-check {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.settings-check small {
+  display: block;
 }
 .owner-settings .owner-check {
   display: flex;

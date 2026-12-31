@@ -892,6 +892,10 @@ export default function HandFinish({
     } else if (focus === "notes")
       editor.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')?.focus();
   }, [readyToFocus]);
+  // The save status below the form already gives a failed save's reason.
+  const saveFailure = writeSnapshot().some(
+    (write) => write.path === writePath && write.state === "failed" && error === write.reason,
+  );
   return (
     <article
       className="panel draft-detail hand-finish"
@@ -1004,11 +1008,6 @@ export default function HandFinish({
           />
         )}
 
-        {!correction && (
-          <div className="action-error-slot">
-            <ErrorText className="live-error">{error}</ErrorText>
-          </div>
-        )}
         {!form || !entry ? (
           <p role="status">{error ? "The form could not be opened." : "Opening the form…"}</p>
         ) : (
@@ -1663,6 +1662,7 @@ export default function HandFinish({
             <ErrorText className="live-error">{error}</ErrorText>
           </div>
         )}
+        {!correction && !saveFailure && <ErrorText className="live-error">{error}</ErrorText>}
         {refusal && (
           <BalanceNotice refusal={refusal}>
             <button

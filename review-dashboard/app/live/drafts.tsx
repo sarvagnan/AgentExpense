@@ -42,7 +42,7 @@ import { AgentNotice, agentBlocked, ReviewerRetry, FallbackNotice } from "./agen
 import { AgentProgress } from "./agent-progress";
 import { BalanceNotice } from "./balance-refusal";
 import { useAnswer } from "./answers";
-import { failureText, ruleQuestionText } from "./plain-text";
+import { failureText, readableDates, ruleQuestionText } from "./plain-text";
 import HandFinish, { LedgerFixNotice } from "./hand-finish";
 import ReceiptReading from "./receipt-reading";
 import Correction from "./correction";
@@ -1374,7 +1374,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
         <PageHeader title="Edit entry" />
         {context && !reviewLink && (
           <aside className="panel panel-body weekly-next" aria-label="Review context">
-            <h3>{context.finding_title || reviewItemTitle(context)}</h3>
+            <h3>{readableDates(context.finding_title || reviewItemTitle(context))}</h3>
             <p>
               <FindingText item={context} text={context.note} />
             </p>
@@ -1601,7 +1601,10 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                                   : findings.length > 1
                                     ? plural(findings.length, "finding")
                                     : item.kind === "review-issue"
-                                      ? [item.finding_title, reviewStep(current[0])]
+                                      ? [
+                                          readableDates(item.finding_title || ""),
+                                          reviewStep(current[0]),
+                                        ]
                                           .filter(Boolean)
                                           .join(" · ")
                                       : item.title

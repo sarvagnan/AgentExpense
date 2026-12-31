@@ -91,3 +91,17 @@ test("Add save JSON and statement multipart submissions carry current browser co
     await server.close();
   }
 });
+
+test("saved refusals and finding titles show their dates as the page writes them", async () => {
+  const server = await createTestServer();
+  try {
+    const { readableDates } = await server.ssrLoadModule("/app/live/plain-text.ts");
+    const { formatCalendarDate } = await server.ssrLoadModule("/app/date-time.ts");
+    assert.equal(
+      readableDates("Cedar Savings was confirmed on 2026-10-31. Reference 1234-56-78."),
+      `Cedar Savings was confirmed on ${formatCalendarDate("2026-10-31")}. Reference 1234-56-78.`,
+    );
+  } finally {
+    await server.close();
+  }
+});

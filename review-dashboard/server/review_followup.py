@@ -883,7 +883,7 @@ def turn(weekly, state, revision, rows, owner):
             logging.exception("Review follow-up failed")
             job["error"] = "The reviewer could not open the source."
         if job.get("invalid", 0) >= 2:
-            job["error"] = "The reviewer's reply couldn't be used"
+            job["error"] = "The reviewer’s reply couldn’t be used"
         state.setdefault("followups", {})[issue] = job
     weekly.write(state)
     return True
