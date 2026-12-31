@@ -12,6 +12,29 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- Choose accounts and categories from one searchable list. It suggests likely ones, lets you browse by group and can create a new category in place. Text that names no account stays in the field, and the form asks you to settle it before saving.
+- Accounts that share a name now show what tells them apart, such as "Mira › Dinner".
+- **Review** and **Queue** say what each button does. Weekly findings show up to three actions first.
+- Change a category inside a **Review** card, or edit everything; saving also closes the question, and focus moves to the next card.
+- **Edit entry** and **Finish it yourself** show one amount, a category and an account for simple entries. **Show all postings** opens the full form.
+- Possible payments name the payment they found. Choose **Not this payment** to stop that suggestion for the rule, with **Undo**. The payment then counts for that rule nowhere.
+- **Skip this due date** moves a rule past a payment that was not made, from **Rules** or **Forecast**, without recording an expense. **Undo** stays available until the rule's schedule changes or a payment is linked to the date.
+- **Forecast** shows variable spending so far this month, the usual amount by this day and what is still expected.
+
+### Fixed
+
+- Paying your own share of a cost no longer asks which purchase it repaid.
+- Possible payments, and automatic links to rules whose amount varies, no longer match on the name of the card or account that paid.
+- Deleting a payment, or correcting it so that it no longer belongs to its rule, returns the rule to the due date and day it had before that payment. It could restart in an old month or keep the wrong day.
+- Changing a payment's date while adding a receipt with the same file name as the existing one now saves both files.
+- Queue no longer shows the same question twice when an entry needs new accounts.
+
+### Upgrade notes
+
+No application or ledger changes are required.
+
 ## [0.4.8] - 2026-12-30
 
 ### Fixed
