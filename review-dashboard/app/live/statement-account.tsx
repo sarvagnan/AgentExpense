@@ -6,6 +6,7 @@ import { useRetainedState, clearRetained, retainedSnapshot } from "./retained-st
 // Assign a statement to an account, or create one, while its rows are settled in Queue.
 import { useEffect, useRef, useState } from "react";
 import { dashboard, reloadData } from "../data";
+import { accountFieldLabel } from "../account-labels";
 import { json, request } from "./api";
 import { statementsApi, type StatementSession } from "./statements-api";
 
@@ -108,10 +109,8 @@ export function StatementAccount({
       </strong>
       {session.suggested_account && (
         <p>
-          Assigned account:{" "}
-          {dashboard.meta.accounts[session.suggested_account]?.label ||
-            session.suggested_account.split(":").at(-1)}{" "}
-          ({dashboard.meta.accounts[session.suggested_account]?.currency})
+          Assigned account: {accountFieldLabel(session.suggested_account)} (
+          {dashboard.meta.accounts[session.suggested_account]?.currency})
         </p>
       )}
       <p className="live-error">
@@ -138,7 +137,7 @@ export function StatementAccount({
             <option value="">Choose an account</option>
             {accounts.map(([a, m]) => (
               <option key={a} value={a}>
-                {m.label || a.split(":").at(-1)} ({m.currency})
+                {accountFieldLabel(a)} ({m.currency})
               </option>
             ))}
           </select>

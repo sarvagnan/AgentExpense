@@ -18,7 +18,13 @@ from currency_settings import SettingsRecords
 from store import load, entries, points_codes
 from ledger_manifest import activated
 from read_cache import committed_inputs, revision_signature
-from review_checks import fact_version, observations, possible_duplicates
+from review_checks import (
+    REPAYMENT,
+    credits_person,
+    fact_version,
+    observations,
+    possible_duplicates,
+)
 from audit import records, event
 
 REASONS = {
@@ -441,12 +447,20 @@ def waiting_item(entry, entry_summary, accounts, doubts, paired, kept_pending):
     details = pending_details(entry, public, accounts) if pending else {}
     if identity in doubts:
         line = doubts[identity]
+        remaining = saved_doubts(line)
+        if REPAYMENT in remaining and not credits_person(entry, accounts):
+            remaining = [doubt for doubt in remaining if doubt != REPAYMENT]
+        if not remaining and not pending:
+            return None
+    else:
+        remaining = []
+    if remaining:
         return dict(
             id=identity,
             kind="doubt",
             important=True,
             reason="Added this week — the agent wasn’t sure",
-            doubts=saved_doubts(line),
+            doubts=remaining,
             added_at=line["time"],
             entries=[public],
             **details,
@@ -981,6 +995,24 @@ def apply(settings, body, *, clock=None):
         state, touched = _target_state(
             root, documents, actual, lines, target_ids, clock=clock
         )
+        if action == "acknowledge" and "correction_id" in body:
+            entry_id = body.get("entry_id")
+            for index, line in enumerate(lines):
+                if (
+                    line["id"] == body["correction_id"]
+                    and line["kind"] == "correction"
+                    and line["entry_id"] == entry_id
+                ):
+                    _, at_save = decision_state(lines[:index])
+                    if expected.get(entry_id) == version(line["before"], at_save):
+                        expected[entry_id] = version(line["after"], at_save)
+                    else:
+                        raise ValueError(
+                            "This question changed before the edit was saved"
+                        )
+                    break
+            else:
+                raise ValueError("The saved edit could not be found")
 
         match = None
         details = (

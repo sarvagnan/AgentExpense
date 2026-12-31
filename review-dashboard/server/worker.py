@@ -1,6 +1,7 @@
 """One durable FIFO worker per ledger, independent of HTTP request lifetimes."""
 
 from contextlib import suppress
+from copy import deepcopy
 from datetime import datetime, timedelta
 from decimal import Decimal
 import fcntl
@@ -203,6 +204,24 @@ class Wake(threading.Event):
     def set(self):
         super().set()
         self.lane.set()
+
+
+def without_repayment_check(draft, answer):
+    """The answer without its repayment doubt: an entry that credits no person repays nothing."""
+    from review import digest
+    from review_checks import REPAYMENT
+
+    checks = draft.pop("review_checks", None)
+    matched = checks and checks["proposal"] == digest(answer)
+    answer = deepcopy(answer)
+    for holder in (answer, *draft["runs"]):
+        if REPAYMENT in holder.get("doubts", ()):
+            holder["doubts"] = [d for d in holder["doubts"] if d != REPAYMENT]
+    if matched:
+        remaining = [c for c in checks["checks"] if c["kind"] != "repayment"]
+        if remaining:
+            draft["review_checks"] = dict(proposal=digest(answer), checks=remaining)
+    return answer
 
 
 class Worker:
@@ -1167,6 +1186,14 @@ class Worker:
                         consume=True,
                         documents=held.absolute_documents(),
                     )
+                    from review_checks import REPAYMENT, credits_person
+
+                    if REPAYMENT in answer.get("doubts", ()) and not credits_person(
+                        prepared["entry"], prepared["declarations"]["accounts"]
+                    ):
+                        answer = without_repayment_check(draft, answer)
+                        draft["proposal"] = answer
+                        prepared["proposal_hash"] = proposal_hash(answer)
                     required = prepared["accounts_requiring_consent"]
                     consent = draft.get("account_consent") or {}
                     if required and (

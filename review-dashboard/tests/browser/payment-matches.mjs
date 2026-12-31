@@ -1,4 +1,6 @@
+import assert from "node:assert/strict";
 import { expectInjectedHttp } from "./expected-errors.mjs";
+import { ruleOperation } from "./idle.mjs";
 
 export async function runPaymentMatches(tools) {
   if (tools.persona !== "asha") return;
@@ -21,6 +23,8 @@ async function checkPaymentMatches({
   go,
   overflow,
   record,
+  snap,
+  stage,
   quiesce,
   resetDrafts,
 }) {
@@ -28,12 +32,40 @@ async function checkPaymentMatches({
   await control("reset-review", {});
   await resetDrafts({ persona, empty: true });
   await control("gate", { state: "ready" });
-  await control("rules", {});
+  await control("rules", { nearPayment: true });
   await go("forecast/");
   const matches = page.locator(".forecast-matches");
   const offer = matches.locator(":scope > div").filter({ hasText: "Fern rent · due" });
   await expect(offer).toContainText("Could be Fern rent");
   await expect(offer.getByRole("button", { name: "Check payment" })).toBeEnabled();
+
+  // None of the offered payments is it: the due date was not paid, so skip it from the card.
+  const cover = matches.locator(":scope > div").filter({ hasText: "Iris cover" });
+  const skip = cover.getByRole("button", { name: "Skip this due date" });
+  await expect(cover).toContainText("Could be Iris renewal");
+  await expect(cover).toContainText("Not paid on 1 November? Skip it and wait for 1 December.");
+  // The other rule already has a payment for its due date, so it has no skip.
+  await expect(offer.getByRole("button", { name: "Skip this due date" })).toHaveCount(0);
+  await overflow("possible payments with three actions");
+  await snap("forecast-match-actions");
+  await ruleOperation(page, skip, 180000);
+  const undoSkip = cover.getByRole("button", { name: "Undo" });
+  await expect(cover).toContainText("Skipped 1 November. Next due 1 December.");
+  await expect(cover).not.toContainText("Could be Iris renewal");
+  await expect(undoSkip).toBeFocused();
+  await overflow("possible payments after a skip");
+  await snap("forecast-match-skipped");
+  await ruleOperation(page, undoSkip, 180000);
+  await expect(cover).toContainText("Could be Iris renewal");
+  await expect(cover).toHaveCount(1);
+  await expect(skip).toBeFocused();
+  assert.deepEqual(
+    (await stage.audit())
+      .filter((row) => ["skipped", "unskipped"].includes(row.rule_action))
+      .map((row) => row.rule_action),
+    ["skipped", "unskipped"],
+  );
+  record("a due date skipped from its possible payment, with Undo in the same place");
 
   const variable = page.getByLabel("Include estimated variable spending");
   const spent = page.locator(".metric").filter({ hasText: "Variable spending so far" });

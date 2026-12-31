@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
 } from "react";
 import { nextOccurrence, ruleAmounts, ruleStatus } from "../scripts/recurring-ui.mjs";
 import { dashboard, subscribeData, type DashboardData } from "./data";
@@ -39,10 +40,12 @@ export function SkipOffer({
   disabled,
   quiet,
   act,
+  buttonRef,
 }: {
   rule: Rule;
   disabled: boolean;
   quiet: boolean;
+  buttonRef?: Ref<HTMLButtonElement>;
   act: (action: Action) => void;
 }) {
   const words = useId();
@@ -52,6 +55,7 @@ export function SkipOffer({
       <button
         type="button"
         className={quiet ? "text-button" : "button"}
+        ref={buttonRef}
         aria-describedby={words}
         disabled={disabled}
         onClick={() => act("skipped")}
@@ -70,10 +74,12 @@ export function SkipUndo({
   rule,
   disabled,
   act,
+  buttonRef,
 }: {
   rule: Rule;
   disabled: boolean;
   act: (action: Action) => void;
+  buttonRef?: Ref<HTMLButtonElement>;
 }) {
   const [due, next] = dates(rule.skipped!, rule.date);
   return (
@@ -84,6 +90,7 @@ export function SkipUndo({
       <button
         type="button"
         className="text-button"
+        ref={buttonRef}
         disabled={disabled}
         onClick={() => act("unskipped")}
       >
@@ -160,8 +167,34 @@ export function ForecastSkips({
   return <Context.Provider value={live ? skips : null}>{children}</Context.Provider>;
 }
 
+/** The rule's due date, skipped from this page, for the card that offered a payment for it. */
+export function useSkippedHere() {
+  const skips = useContext(Context);
+  return (target: string) => {
+    const rule = skips?.rules.get(target);
+    return skips && rule?.skipped && skips.touched.includes(target)
+      ? {
+          rule,
+          disabled: skips.busy,
+          act: (action: Action) => void skips.act(rule, action),
+          error: skips.touched.at(-1) === target ? skips.error : "",
+        }
+      : undefined;
+  };
+}
+
 /** On a possible payment: none of them is it, because the due date was not paid. */
-export function MatchSkip({ target, due }: { target: string; due: string }) {
+export function MatchSkip({
+  target,
+  due,
+  onSkip,
+  buttonRef,
+}: {
+  target: string;
+  due: string;
+  onSkip: () => void;
+  buttonRef: Ref<HTMLButtonElement>;
+}) {
   const skips = useContext(Context);
   const rule = skips?.rules.get(target);
   if (!skips || !rule || rule.date !== due || due > localDate() || !canSkip(rule)) return null;
@@ -171,7 +204,11 @@ export function MatchSkip({ target, due }: { target: string; due: string }) {
         rule={rule}
         quiet
         disabled={skips.busy}
-        act={(action) => void skips.act(rule, action)}
+        buttonRef={buttonRef}
+        act={(action) => {
+          onSkip();
+          void skips.act(rule, action);
+        }}
       />
       {skips.touched.at(-1) === rule.id && <ErrorText>{skips.error}</ErrorText>}
     </>

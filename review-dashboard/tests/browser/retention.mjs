@@ -278,8 +278,8 @@ export async function runRetention({
   );
   assert.equal((await get("drafts/" + queue.editing)).state, "editing");
   for (const [state, text] of [
-    ["working", "The agent is reading it"],
-    ["queued", "In the queue"],
+    ["working", "The agent is reading this item"],
+    ["queued", "This item is waiting for the agent to start"],
   ]) {
     await go("queue/?draft=" + queue[state]);
     await expect(detail).toContainText(text);

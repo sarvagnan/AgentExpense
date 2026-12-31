@@ -7,7 +7,7 @@ import {
   hasRetained,
 } from "./live/retained-state";
 import { ActionFeedback } from "./live/pending-actions";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { dashboard } from "./data";
 import { localDate } from "./date-time";
 import {
@@ -21,6 +21,7 @@ import {
   useDocumentScrollLock,
 } from "./ui";
 import { AccountField } from "./live/account-field";
+import { AccountPicker, unsettledAccount } from "./account-picker";
 import {
   complexRule,
   mainPostings,
@@ -32,7 +33,6 @@ import {
 import { type Rule, type RulePosting, useRuleOperation } from "./live/rules-api";
 import type { ReviewLink } from "./review/weekly-api";
 import { SuggestionBanner } from "./review/suggestion-diff";
-import { accountFieldLabel } from "./account-labels";
 const metadata = () => dashboard.meta.accounts;
 // Match the store check's Unicode word boundaries and case folding.
 const nextOccurrenceNote =
@@ -68,11 +68,12 @@ export function RuleEditor({
 }) {
   useDocumentScrollLock();
   const guard = useActionGuard();
-  const accounts = metadata(),
-    payments = Object.keys(accounts).filter((a) =>
-      ["bank", "card", "cash", "wallet"].includes(accounts[a].kind || ""),
-    ),
-    categories = ruleDestinations(accounts);
+  const accounts = metadata();
+  const destinations = useMemo(() => new Set(ruleDestinations(accounts)), [accounts]);
+  const allowPaying = useCallback(
+    (path: string) => ["bank", "card", "cash", "wallet"].includes(accounts[path]?.kind || ""),
+    [accounts],
+  );
   const complex = !!rule && complexRule(rule, accounts),
     main = rule ? mainPostings(rule, accounts)[0] : null,
     pay = rule ? payer(rule, accounts) : null;
@@ -197,6 +198,13 @@ export function RuleEditor({
     mode === "varies" && rule?.amount !== "varies" && recent.length
       ? (recent[Math.floor(recent.length / 2)] + recent[Math.floor((recent.length - 1) / 2)]) / 2
       : Number(amount);
+  const payingCurrency = accounts[account]?.currency || dashboard.meta.ledger.defaultCurrency;
+  const allowDestination = useCallback(
+    (path: string) =>
+      destinations.has(path) &&
+      (accounts[path]?.kind !== "investment" || accounts[path].currency === payingCurrency),
+    [accounts, payingCurrency, destinations],
+  );
   const compatible =
     accounts[category]?.kind !== "investment" ||
     accounts[category]?.currency ===
@@ -334,7 +342,10 @@ export function RuleEditor({
       initialFocus="#rule-description"
     >
       <form
-        onChangeCapture={() => setBaseVersion(baseVersion)}
+        onChangeCapture={(event) => {
+          // Searching for an account changes nothing until one is chosen.
+          if (!(event.target as Element).closest(".account-picker")) setBaseVersion(baseVersion);
+        }}
         {...guard.interaction}
         className="settings-form rule-editor"
         onSubmit={(e) => {
@@ -440,6 +451,7 @@ export function RuleEditor({
           {rows ? (
             <PostingRows
               rows={rows}
+              hint={description}
               leftOver={leftOver}
               onChange={touched(setRows)}
               onSimple={complex ? undefined : () => touched(setRows)(null)}
@@ -461,66 +473,34 @@ export function RuleEditor({
                   readOnly={mode === "varies" && !!rule}
                 />
               </label>
-              <label>
-                <span className="field-label">Paying account</span>
-                <select
-                  aria-label="Paying account"
-                  className="field"
-                  value={account}
-                  onChange={(e) => setAccount(e.target.value)}
-                  required
-                  disabled={!!rule?.bill}
-                >
-                  <option value="">Choose an account</option>
-                  {payments.map((a) => (
-                    <option key={a} value={a}>
-                      {accounts[a].label || a.split(":").at(-1)} · {accounts[a].currency}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span className="field-label">
-                  {accounts[category]?.kind === "investment"
-                    ? "Invest in"
-                    : "Category or investment"}
-                </span>
-                <select
-                  aria-label={
-                    accounts[category]?.kind === "investment"
-                      ? "Invest in"
-                      : "Category or investment"
-                  }
-                  className="field"
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                  required
-                  disabled={!!rule?.bill}
-                >
-                  <option value="">Choose a destination</option>
-                  {categories.map((a) => (
-                    <option
-                      key={a}
-                      value={a}
-                      disabled={
-                        accounts[a]?.kind === "investment" &&
-                        accounts[a]?.currency !==
-                          (accounts[account]?.currency || dashboard.meta.ledger.defaultCurrency)
-                      }
-                    >
-                      {accounts[a]?.kind === "investment" ? "Invest in · " : ""}
-                      {accountFieldLabel(a, accounts)}
-                      {accounts[a]?.kind === "investment" ? ` · ${accounts[a].currency}` : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <AccountPicker
+                label="Paying account"
+                only="payment"
+                existing
+                allow={allowPaying}
+                hint={description}
+                value={account}
+                onChange={touched(setAccount)}
+                disabled={!!rule?.bill}
+              />
+              <AccountPicker
+                label={
+                  accounts[category]?.kind === "investment" ? "Invest in" : "Category or investment"
+                }
+                existing
+                allow={allowDestination}
+                hint={description}
+                value={category}
+                onChange={touched(setCategory)}
+                disabled={!!rule?.bill}
+              />
               {mode === "fixed" && (
                 <div className="rule-split">
                   <button
                     type="button"
                     className="button"
-                    onClick={() => {
+                    onClick={(event) => {
+                      if (unsettledAccount(event.currentTarget.form)) return;
                       const code =
                         accounts[account]?.currency || dashboard.meta.ledger.defaultCurrency;
                       touched(setRows)([
@@ -701,11 +681,13 @@ export function RuleEditor({
 
 function PostingRows({
   rows,
+  hint,
   leftOver,
   onChange,
   onSimple,
 }: {
   rows: RulePosting[];
+  hint: string;
   leftOver: [string, number][];
   onChange: (rows: RulePosting[]) => void;
   onSimple?: () => void;
@@ -735,6 +717,7 @@ function PostingRows({
             </p>
             <AccountField
               existing
+              hint={hint}
               value={p.account}
               onChange={(account) =>
                 change(i, {

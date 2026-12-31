@@ -1,3 +1,4 @@
+import { checkUnsettledText, chooseAccount, typeFullPath } from "./account-picker.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
 import { checkSkips } from "./skip-due-date.mjs";
 import assert from "node:assert/strict";
@@ -361,7 +362,7 @@ async function checkRules({
   for (const n of [1, 2]) {
     const account = posting(n).getByLabel("Account", { exact: true });
     assert.doesNotMatch(
-      await account.evaluate((select) => select.selectedOptions[0].textContent),
+      await account.inputValue(),
       /^(Expenses|Assets|Liabilities|Income|Equity):/,
     );
     assert.match(await account.getAttribute("title"), /:/);
@@ -390,28 +391,21 @@ async function checkRules({
   const newRule = page.getByRole("dialog", { name: "New rule", exact: true });
   await newRule.getByLabel("Description", { exact: true }).fill("Kestrel club");
   await newRule.getByLabel("Amount", { exact: true }).fill("16.25");
-  await newRule.getByLabel("Paying account", { exact: true }).selectOption(seed.pay);
-  await newRule
-    .getByLabel("Category or investment", { exact: true })
-    .selectOption("Expenses:Rule Workflow:Juniper ended");
+  await chooseAccount(newRule.getByLabel("Paying account", { exact: true }), seed.pay);
+  const category = newRule.getByRole("combobox", { name: "Category or investment", exact: true });
+  await chooseAccount(category, "Expenses:Rule Workflow:Clover music");
   await newRule.getByLabel("Next date", { exact: true }).fill("2026-12-03");
-  // The Category shows labels while its value stays the path, and Amount is a plain field group.
-  const category = newRule.getByLabel("Category or investment", { exact: true });
-  await expect(category).toHaveValue("Expenses:Rule Workflow:Juniper ended");
-  assert.equal(
-    await category.evaluate((select) => select.selectedOptions[0].textContent),
-    "Rule Workflow › Juniper ended",
-  );
-  assert.deepEqual(
-    await category.evaluate(
-      (select) =>
-        [...select.options].filter(
-          (option) => option.value && /^Expenses:/.test(option.textContent),
-        ).length,
-    ),
-    0,
-    "No category option shows a raw path",
-  );
+  await checkUnsettledText({
+    field: category,
+    expect,
+    save: newRule.getByRole("button", { name: "Save rule", exact: true }),
+    overflow,
+  });
+  await expect(newRule).toBeVisible();
+  await typeFullPath({ field: category, expect, path: "Expenses:Rule Workflow:Juniper ended" });
+  await newRule.getByLabel("Next date", { exact: true }).fill("2026-12-03");
+  await expect(category).toHaveValue("Rule Workflow › Juniper ended");
+  await expect(category).toHaveAttribute("title", "Expenses:Rule Workflow:Juniper ended");
   assert.equal(
     await newRule
       .locator(".rule-amount-choice")

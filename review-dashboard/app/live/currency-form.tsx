@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { minorUnits } from "../../scripts/formatting.mjs";
 import { ErrorText, money } from "../ui";
+import { EffectAction } from "../review/effect-action";
 import { api, type Draft } from "./api";
 import { currenciesLinked, positiveDecimal } from "./currency-math";
 
@@ -127,9 +128,14 @@ export default function CurrencyForm({
       <ErrorText className="live-error">{error}</ErrorText>
       <footer className="detail-footer">
         {discard}
-        <button className="button primary" disabled={blocked || busy || !valid}>
+        <EffectAction
+          type="submit"
+          effect={`Adds the ${transfer ? "transfer" : "expense"} with these amounts.`}
+          className="button primary"
+          disabled={blocked || busy || !valid}
+        >
           {transfer ? "Save transfer" : "Save expense"}
-        </button>
+        </EffectAction>
       </footer>
     </form>
   );

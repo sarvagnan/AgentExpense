@@ -78,12 +78,15 @@ wallet and a refund to it debits the wallet.
 
 Resolve from evidence first. Give two complete alternatives when the supplied
 schema permits them. Ask for just the missing fact when neither is possible.
+Ask one question at a time, about one fact.
 Keep unrelated doubts as separate strings. Never treat a draft as a saved payment.
 
 ## People
 
 Paying for someone else debits their person account. A repayment credits that
 account, with no income. Only the owner's share of a shared cost is an expense.
+When the owner pays someone for the owner's own share, that payment is the purchase
+itself: record it as an expense, not a repayment.
 For a clear repayment whose original purchase is missing, ambiguous or still in
 Queue, put one repayment check in doubts instead of a missing-purchase warning.
 Set waiting to the position of the relevant earlier submission (first is 1,

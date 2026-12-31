@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkUnsettledText, typeFullPath } from "./account-picker.mjs";
 import { forward, fullBodyRequestHeaders, replacementHeaders } from "./held.mjs";
 
 export async function settingsArea(page, area) {
@@ -79,6 +80,31 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
     );
     await snap("owner-" + area);
   }
+  if (persona === "asha") {
+    await selectTask("exclude");
+    const filter = form.getByRole("searchbox", { name: "Filter categories" });
+    await filter.fill("groceries");
+    const box = form.getByRole("checkbox", { name: "Groceries", exact: true });
+    await box.check();
+    await filter.fill("no account matches these words");
+    await expect(box).toBeHidden();
+    await filter.clear();
+    await expect(box).toBeChecked();
+    await box.uncheck();
+    await settingsArea(page, "account");
+    await page.locator(".settings-guard").getByText("Discard changes").click();
+    await page.locator('[data-task="create"]').click();
+    await form.locator('select[name="kind"]').selectOption({ label: "Category" });
+    await form.getByLabel("Name", { exact: true }).fill("Spring picnic");
+    await form.getByLabel("Inside", { exact: true }).fill("Expenses:Food");
+    await expect(form.locator('input[name="account"]')).toHaveValue("Expenses:Food:Spring picnic");
+    await form.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(form.getByLabel("Name", { exact: true })).toBeDisabled();
+    await expect(form.getByRole("button", { name: "Confirm changes" })).toBeVisible();
+    await settingsArea(page, "ledger");
+    await page.locator(".settings-guard").getByText("Discard changes").click();
+    record("Category creation previews its parent and filtering preserves checked settings");
+  }
   await selectTask("locale");
   const field = form.locator('input[name="locale"]');
   const before = await field.inputValue();
@@ -115,10 +141,29 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
   await expect(page.locator('[data-task="opening"]')).toHaveAttribute("aria-current", "page");
   await settingsArea(page, "account");
   if (persona === "asha") {
-    const picker = form.locator('select[name="account"]');
-    await picker.selectOption({ index: 1 });
+    const picker = form.getByRole("combobox", { name: "Account", exact: true });
+    await picker.click();
+    const choices = form.getByRole("listbox");
+    await choices.getByRole("option", { name: /^Accounts \(/ }).click();
+    const original = await picker.getAttribute("title");
+    const other = choices
+      .locator("[data-account]:not([data-account=" + JSON.stringify(original) + "])")
+      .first();
+    await other.click();
+    await expect(picker).not.toHaveAttribute("title", original);
     await expect(form.getByRole("button", { name: "Reload" })).toBeVisible();
+    await checkUnsettledText({
+      field: picker,
+      expect,
+      save: form.getByRole("button", { name: "Preview", exact: true }),
+    });
+    await typeFullPath({ field: picker, expect, path: original });
+    // Unsettled text stays correctable after the details below it change.
+    await picker.fill("Zinnia nowhere");
     await form.getByLabel("Display name").fill("Fixture account");
+    await expect(picker).toHaveValue("Zinnia nowhere");
+    await picker.press("Escape");
+    await expect(picker).toHaveAttribute("title", original);
     await expect(picker).toBeDisabled();
     await page.locator('[data-task="currency"]').click();
     await page.locator(".settings-guard").getByText("Discard changes").click();

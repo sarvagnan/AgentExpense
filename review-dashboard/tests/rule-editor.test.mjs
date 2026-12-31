@@ -59,7 +59,7 @@ function editor(rule, operate, onClose = () => {}) {
     "./live/rules-api": {
       useRuleOperation: () => ({ operate }),
     },
-    "./account-labels": { accountFieldLabel: (account) => account },
+    "./account-picker": { AccountPicker: () => null, unsettledAccount: () => false },
   });
   const render = () =>
     harness.render(({ RuleEditor }) =>

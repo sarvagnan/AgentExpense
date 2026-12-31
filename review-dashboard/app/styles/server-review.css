@@ -73,6 +73,22 @@
   flex-wrap: wrap;
   padding: 10px 16px;
 }
+.review-action-row:has(.effect-action) {
+  align-items: flex-start;
+}
+.review-category-form {
+  display: grid;
+  gap: var(--space-2);
+  max-inline-size: 36rem;
+  padding: var(--space-3) var(--space-4);
+}
+.review-doubt h3 {
+  margin-block: var(--space-3) var(--space-1);
+  font: var(--text-body-emphasis);
+}
+.weekly-issue-actions details > .review-action-row {
+  padding-block-start: var(--space-2);
+}
 .review-card > .review-action-row {
   border-top: 1px solid var(--separator);
 }
@@ -117,6 +133,17 @@
   gap: 8px;
   grid-column: 2 / -1;
   align-items: center;
+}
+.review-rest-help {
+  margin: 0;
+  padding: 10px 16px;
+  color: var(--text-secondary);
+  font: var(--text-callout);
+  border-bottom: 1px solid var(--separator);
+}
+.review-rest-actions .effect-action {
+  position: relative;
+  inline-size: auto;
 }
 .review-bulk {
   border-bottom: 1px solid var(--separator);
@@ -252,6 +279,7 @@
   .review-doubt-checks a,
   .review-rest-actions .button,
   .review-action-row .button,
+  .review-category-form .button,
   .review-select-entry,
   .review-bulk label {
     min-height: 44px;

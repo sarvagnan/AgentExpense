@@ -1350,6 +1350,19 @@ def recurring_controls(body: dict):
             postings=deepcopy(stale["postings"]),
         )
     )
+    if body.get("nearPayment"):
+        # The right payee and category but another amount: offered, and never linked by itself.
+        cover = rules[8]
+        category, bank = deepcopy(cover["postings"])
+        category["amount"], bank["amount"] = "27.50", "-27.50"
+        rows.append(
+            store_entry(
+                id="000000000000a006",
+                date="2026-10-30",
+                description="Iris renewal",
+                postings=[category, bank],
+            )
+        )
     # Weak history is a proposal; dismissal must survive reload.
     for tag in ("Mallow workshop", "Olive workshop"):
         category = "Expenses:Rule Workflow:" + tag

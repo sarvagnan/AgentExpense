@@ -153,6 +153,9 @@ export async function runConfirmedBalances({
   await expect(form).toContainText(
     "Amount and paying account are locked by the Cedar Current statement to",
   );
+  await expect(form.getByLabel(/^Amount/)).toHaveAttribute("readonly", "");
+  await expect(form.getByLabel("Paid from", { exact: true })).toHaveAttribute("readonly", "");
+  await form.getByRole("button", { name: "Show all postings", exact: true }).click();
   await expect(
     form
       .getByRole("group", { name: "Posting 2", exact: true })

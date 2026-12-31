@@ -989,7 +989,9 @@ export function trapModalTab(event: KeyboardEvent<HTMLElement>, root: HTMLElemen
     ...root.querySelectorAll<HTMLElement>(
       'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex="0"]',
     ),
-  ].filter((node) => node.getClientRects().length && !node.closest("[inert]"));
+  ].filter(
+    (node) => node.tabIndex >= 0 && node.getClientRects().length && !node.closest("[inert]"),
+  );
   event.preventDefault();
   const index = controls.indexOf(document.activeElement as HTMLElement);
   const next =

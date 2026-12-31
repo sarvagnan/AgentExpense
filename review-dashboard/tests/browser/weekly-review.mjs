@@ -335,6 +335,11 @@ export async function runWeeklyReviewIssue({
     "Meadow receipt → Paper Kite Cafe",
   );
   await expect(options.getByText(/These replies go/)).toHaveCount(0);
+  await expect(
+    options.locator(
+      ".weekly-prepared .button:visible, footer.weekly-issue-actions .button:visible",
+    ),
+  ).toHaveCount(3);
   const selected = page.waitForResponse((res) =>
     res.url().includes(`/entries/${prepared.entry_id}/corrections/`),
   );
@@ -389,9 +394,8 @@ export async function runWeeklyReviewIssue({
     ),
   );
   await expect(confirmation.getByRole("link", { name: "Edit entry" })).toBeVisible();
-  await confirmation.getByText("Fill in a payment detail", { exact: true }).click();
-  await confirmation.getByRole("link", { name: "Date", exact: true }).click();
-  await expect(page.locator('[data-check-field="entry.date"]')).toBeFocused();
+  await expect(confirmation.getByRole("link", { name: "Edit notes" })).toHaveCount(0);
+  await confirmation.getByRole("link", { name: "Edit entry" }).click();
   await expect(page.getByRole("complementary", { name: "Review context" })).toContainText(
     "After saving you can close the findings this change resolves.",
   );
@@ -413,6 +417,13 @@ export async function runWeeklyReviewIssue({
   ).toBeVisible();
   await expect(directCard).not.toContainText(/\b[a-f0-9]{8,40}\b/i);
   record("weekly-review-legacy-text-resolves-ids-without-repeating-names");
+  const visibleActions = directCard.locator("footer.weekly-issue-actions .button:visible");
+  await expect(visibleActions).toHaveCount(3);
+  await expect(visibleActions.first()).toHaveText("Approve and save");
+  await expect(visibleActions.first()).toHaveAccessibleDescription(
+    "Saves the proposed change and closes the finding.",
+  );
+  await directCard.getByText("Other ways to settle this", { exact: true }).click();
   await directCard.getByRole("button", { name: "Wait for evidence" }).click();
   await expect(directCard.getByRole("button", { name: "Resume review" })).toBeVisible();
   await go("queue/");
@@ -505,7 +516,10 @@ export async function runWeeklyReviewIssue({
   } finally {
     await page.unroute(stalePath, concurrentEdit);
   }
-  await directCard.getByRole("button", { name: "Explain more", exact: true }).click();
+  const explain = directCard.getByRole("button", { name: "Explain more", exact: true });
+  if (!(await explain.isVisible()))
+    await directCard.getByText("Other ways to settle this", { exact: true }).click();
+  await explain.click();
   const question = directCard.getByLabel("What’s unclear? (optional)", { exact: true });
   const ask = directCard.getByRole("button", { name: "Ask reviewer" });
   await expect(question).toBeFocused();
@@ -826,9 +840,10 @@ export async function runWeeklyReviewIssue({
       await expect(issue.getByText(/reached ten replies/)).toContainText(
         "Replies resume next week",
       );
+      await expect(issue.getByRole("button", { name: "Keep as is", exact: true })).toBeEnabled();
+      await issue.getByText("Other ways to settle this", { exact: true }).click();
       await expect(issue.getByRole("button", { name: "Answer", exact: true })).toBeDisabled();
       await expect(issue.getByRole("button", { name: "Explain more", exact: true })).toBeDisabled();
-      await expect(issue.getByRole("button", { name: "Keep as is", exact: true })).toBeEnabled();
       await expect(issue.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
       const explanation = issue.locator(".weekly-reply");
       await expect(explanation.getByRole("heading", { name: "Why this change" })).toBeVisible();

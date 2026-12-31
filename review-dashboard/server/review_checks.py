@@ -9,6 +9,14 @@ REPAYMENT = "Which purchase did this payment repay?"
 ROUNDING = "Check the receipt components against the payment."
 
 
+def credits_person(entry, accounts):
+    return any(
+        accounts.get(p["account"], {}).get("kind") == "person"
+        and Decimal(p["amount"]) < 0
+        for p in entry["postings"]
+    )
+
+
 def balanced_rounding(check, entry, accounts):
     from setup_ledger import minor_units
 
@@ -330,7 +338,7 @@ def observations(items, actual, accounts, paired, lines, at, *, pending=None):
                 if ROUNDING in doubts:
                     doubts.remove(ROUNDING)
                 detail = "Printed total matches the payment. Only the components differ by one minor unit."
-            if check.get("kind") == "repayment":
+            if check.get("kind") == "repayment" and credits_person(entry, accounts):
                 if settled_group(entry, actual, accounts):
                     detail = "The linked purchases and repayment balance in full."
                     if REPAYMENT in doubts:

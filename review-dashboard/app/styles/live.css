@@ -680,6 +680,49 @@
   padding-top: 16px;
   border-top: 1px solid var(--separator);
 }
+.effect-action {
+  display: inline-grid;
+  justify-items: start;
+  align-content: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+.effect-action > small {
+  max-inline-size: 28ch;
+  overflow-wrap: anywhere;
+}
+.detail-footer .effect-action > small {
+  max-inline-size: 22ch;
+}
+.live-page :is(.effect-action > small, .queue-next > .live-hint) {
+  font: var(--text-callout);
+}
+.queue-next > p {
+  margin-block-end: var(--space-1);
+}
+@media (max-width: 760px) {
+  .effect-action {
+    inline-size: 100%;
+  }
+  .effect-action > small,
+  .detail-footer .effect-action > small {
+    max-inline-size: none;
+  }
+  /* The actions stack here, so the one that throws the item away comes last. */
+  .queue-next .detail-footer > .effect-action:has(> .destructive) {
+    order: 1;
+  }
+}
+.edit-review-question {
+  margin-block-end: var(--space-3);
+}
+.queue-next .detail-footer,
+.detail-footer:has(.effect-action) .footer-actions {
+  align-items: flex-start;
+}
+.hand-more-details > .hand-attachments {
+  padding-block-start: var(--space-2);
+}
 .footer-actions {
   display: flex;
   flex-wrap: wrap;
@@ -912,14 +955,90 @@
   font: var(--text-callout);
   font-weight: 600;
 }
-.account-path-field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.account-picker,
+.account-create-fields {
+  display: grid;
+  gap: 6px;
   min-width: 0;
 }
-.account-path-field .field {
-  flex: 1;
+@media (max-width: 760px), (pointer: coarse) {
+  .account-picker-input,
+  .account-create-fields .field,
+  .account-create-actions .button {
+    min-height: 44px;
+  }
+}
+.account-picker-input {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.account-picker-input[role="combobox"] {
+  padding-inline-end: 26px;
+  background-image: var(--popup-chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 9px 13px;
+}
+.account-picker-popup {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  overscroll-behavior: contain;
+  overflow-y: auto;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-popover);
+}
+.account-picker-popup button {
+  display: grid;
+  align-content: center;
+  min-height: 44px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font: var(--text-callout);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.account-picker-popup button[aria-selected="true"],
+.account-picker-popup button:hover {
+  background: var(--control-fill);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.account-picker-heading,
+.account-picker-popup p,
+.account-picker-popup [role="option"] small {
+  color: var(--text-secondary);
+  font: var(--text-caption);
+}
+.account-picker-heading {
+  display: block;
+  padding: 6px 8px 2px;
+}
+.account-picker-popup p {
+  margin: 4px 8px;
+}
+.account-create-fields {
+  padding: 8px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+}
+.account-create-fields p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.account-create-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .hand-finish .hand-cost-toggle,
 .rule-postings .hand-cost-toggle {
@@ -933,7 +1052,7 @@
   .hand-posting {
     grid-template-columns: minmax(0, 1fr) 88px 44px;
   }
-  .hand-posting > label:first-of-type,
+  .hand-posting > .account-picker,
   .hand-posting .hand-cost-per {
     grid-column: 1 / -1;
   }

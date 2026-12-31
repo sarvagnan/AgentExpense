@@ -936,9 +936,14 @@ class ReviewTests(Fixture):
             self.assertFalse(balanced_rounding(check, expense, accounts))
 
     def test_review_shows_only_the_saved_proposals_doubts(self):
+        from review_checks import REPAYMENT
+
         settled, open_ = self.seed()[:2]
         earlier = "No account is declared for these points"
-        for row, doubts in ((settled, []), (open_, ["Check the category"])):
+        for row, doubts in (
+            (settled, [REPAYMENT]),
+            (open_, [REPAYMENT, "Check the category"]),
+        ):
             line = addition(
                 row["id"],
                 draft_id="fictional-" + row["id"],
@@ -957,6 +962,67 @@ class ReviewTests(Fixture):
                     {i["id"]: i["doubts"] for i in items if i["kind"] == "doubt"},
                     {open_["id"]: ["Check the category"]},
                 )
+
+    def test_review_acknowledges_the_saved_correction_version(self):
+        from corrections import apply as correct, entry_hash, wire_entry
+
+        settled, stale = self.seed()[:2]
+        docs = self.load()
+        rows = docs[self.ledger / "data/expenses/2026.json"]
+        for row in rows[:2]:
+            row["status"] = "confirmed"
+        dump(self.ledger / "data/expenses/2026.json", rows)
+        for row in (settled, stale):
+            row["status"] = "confirmed"
+            line = addition(
+                row["id"],
+                draft_id="fictional-" + row["id"],
+                doubts=["Check the description."],
+            )
+            line["time"] = AT.isoformat()
+            self.add_audit(line)
+        self.checkpoint("Fictional entries awaiting review")
+        before = snapshot(self.ledger, clock=lambda: AT)
+
+        def edit(row, operation, description):
+            proposal = wire_entry(self.settings, row)
+            proposal["entry"]["description"] = description
+            return correct(
+                self.settings,
+                row["id"],
+                operation,
+                dict(version=entry_hash(row), proposal=proposal, approved_accounts=[]),
+            )
+
+        def acknowledge(row, saved, operation):
+            return apply(
+                self.settings,
+                dict(
+                    action="acknowledge",
+                    entry_id=row["id"],
+                    request_id=operation,
+                    correction_id=saved["audit_id"],
+                    versions={row["id"]: before["entries"][row["id"]]["version"]},
+                ),
+                clock=lambda: AT,
+            )
+
+        saved = edit(settled, "1" * 32, "Willow training")
+        self.assertEqual(
+            acknowledge(settled, saved, "2" * 32)["changes"][0]["entry_id"],
+            settled["id"],
+        )
+        saved = edit(stale, "3" * 32, "Willow class")
+        current = next(row for row in entries(self.load()) if row["id"] == stale["id"])
+        edit(current, "4" * 32, "Willow lesson")
+        with self.assertRaisesRegex(ValueError, "changed since you loaded Review"):
+            acknowledge(stale, saved, "5" * 32)
+        after = snapshot(self.view, clock=lambda: AT)
+        self.assertEqual(
+            [card["id"] for card in after["items"] if card["kind"] == "doubt"],
+            [stale["id"]],
+        )
+        self.assertEqual(after["entries"][stale["id"]]["description"], "Willow lesson")
 
     def test_review_cache_ages_out_doubts_and_reads_a_committed_decision(self):
         row = self.seed()[0]

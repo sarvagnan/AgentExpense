@@ -30,9 +30,10 @@ function savedDraftHarness(api, onAction = async () => {}) {
     "./answers": { useAnswer: () => ({ flush: async () => {}, clear() {} }) },
     "./direct-writes": { subscribeWrites: () => () => {}, writeSnapshot: () => [] },
     "./edit-recovery": { editSaveReason: () => null },
+    "../review/effect-action": { EffectAction: "button" },
     "./builder": { LABELS, SOURCES, buildDraftPieces },
     "../../scripts/formatting.mjs": { commodityAmount },
-    "./api": { api },
+    "./api": { api, request: async () => ({ trash_days: 30 }) },
   });
   delete deps["./write-completion"];
   const h = hookHarness(file, deps);

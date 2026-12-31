@@ -466,12 +466,12 @@ Ambiguous bills or a payment that does not fit remain unlinked with the rules
 unchanged; they never prevent filing the statement.
 The agent answer and prompt are unchanged: the server owns the rule link.
 
-The Rules editor offers expense categories and investment destinations labelled
-“Invest in”. Simple contributions in the paying currency support fixed amounts,
+The Rules editor offers expense categories and investment destinations; the field
+reads “Invest in” once an investment is chosen. Simple contributions in the paying currency support fixed amounts,
 Varies, the median estimate and unpaid bills. An investment in units or another
 currency is edited as full postings with a cost. Rules displays and sorts costed unit contributions
-by their money cost; Add as usual scales from that same money amount. Incompatible investment currencies are disabled
-when choosing a simple destination.
+by their money cost; Add as usual scales from that same money amount. Investments in another currency are
+not offered as a simple destination.
 
 Rules labels contributions as money set aside. Rules and Forecast keep showing
 contributions when the optional holdings view is disabled: cash still leaves the

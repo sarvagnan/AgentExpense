@@ -1,3 +1,4 @@
+import { chooseAccount } from "./account-picker.mjs";
 import { openPanel, runOwnerSettings } from "./settings.mjs";
 import { runWeeklyReview, runWeeklyReviewIssue } from "./weekly-review.mjs";
 import { runChartSizing } from "./chart-sizing.mjs";
@@ -179,7 +180,7 @@ const routes = [
 ];
 const labels = ["Add", "Queue", "Review", "Explorer", "Atlas", "Journal", "Forecast", "Accounts"];
 const sizes = [
-  { width: 1440, height: 1000 },
+  { width: process.env.BROWSER_CASE?.endsWith("-1280") ? 1280 : 1440, height: 1000 },
   { width: 412, height: 915 },
 ];
 const locale = { asha: "en-IN", jordan: "en-US", sam: "en-GB", empty: "en-US" };
@@ -547,12 +548,13 @@ export async function runSuite({
             .getByRole("article", { name: "Finish it yourself", exact: true })
             .getByLabel("Date", { exact: true })
             .fill(handDate);
+          await clickButton("Show all postings");
           for (const [index, account, amount] of [
             [1, "Expenses:Groceries", "12.00"],
             [2, "Assets:Cash", "-12.00"],
           ]) {
             const posting = page.getByRole("group", { name: "Posting " + index, exact: true });
-            await posting.getByLabel("Account", { exact: true }).selectOption(account);
+            await chooseAccount(posting.getByLabel("Account", { exact: true }), account);
             await posting.getByLabel("Amount", { exact: true }).fill(amount);
           }
           await clickButton("Save and add");

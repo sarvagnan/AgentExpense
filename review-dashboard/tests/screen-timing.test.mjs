@@ -330,6 +330,7 @@ function handHarness(correction = false, stored = new Map(), writes = []) {
         },
       },
       "./account-field": { AccountField: "account-field" },
+      "../account-picker": { unsettledAccount: () => false },
       "../extensions": { ExtensionFields: "extension-fields" },
       "./api": {
         api,

@@ -7,6 +7,7 @@ import { reviewPost } from "./review/weekly-api";
 import { SuggestionDiff, suggestionDiff } from "./review/suggestion-diff";
 import { dashboard, refreshSavedViews } from "./data";
 import { accountFieldLabel } from "./account-labels";
+import { AccountPicker } from "./account-picker";
 import { dayLabel, moneyTotal, plural } from "./ui";
 import { useWordsRequest, WordsField } from "./words-request";
 import "./styles/payment-match.css";
@@ -166,6 +167,8 @@ export function RecordChanges({ preview }: { preview: Preview }) {
 }
 
 const placeholderCategory = /(^|:)\s*(uncategori[sz]ed|unclassified|unknown|suspense)\s*(:|$)/i;
+const declaredCategory = (path: string) =>
+  Object.hasOwn(dashboard.meta.accounts, path) && !placeholderCategory.test(path);
 const fields: Record<Field, string> = {
   category: "Category",
   date: "Date",
@@ -190,7 +193,7 @@ export function ChangeDialog({
   const title = useId(),
     dialog = useRef<HTMLDialogElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
-    input = useRef<HTMLInputElement & HTMLSelectElement>(null);
+    input = useRef<HTMLInputElement>(null);
   const [field, setField] = useState<Field | "words">(start),
     [value, setValue] = useState(""),
     [linked, setLinked] = useState(start === "category" || !!finding),
@@ -201,7 +204,6 @@ export function ChangeDialog({
   });
   const { preview, state } = set,
     words = useWordsRequest(entries);
-  const accounts = dashboard.meta.accounts;
   // A layout effect closes the dialog while it is still in the page, so focus returns to its opener.
   useLayoutEffect(() => {
     const node = dialog.current!;
@@ -296,24 +298,21 @@ export function ChangeDialog({
             </label>
             {field === "words" ? (
               <WordsField label="What should change?" value={value} onChange={setValue} />
+            ) : field === "category" ? (
+              <AccountPicker
+                className="change-field"
+                inputRef={input}
+                label="New category"
+                only="category"
+                existing
+                allow={declaredCategory}
+                value={value}
+                onChange={setValue}
+              />
             ) : (
               <label className="change-field">
                 {field === "note" ? "Note" : `New ${field}`}
-                {field === "category" ? (
-                  <select {...shared}>
-                    <option value="">Choose a category</option>
-                    {Object.keys(accounts)
-                      .filter((a) => /^(Expenses|Income):/.test(a) && !placeholderCategory.test(a))
-                      .map((a) => (
-                        <option key={a} value={a}>
-                          {a.startsWith("Income:") && "Income · "}
-                          {accountFieldLabel(a, accounts)}
-                        </option>
-                      ))}
-                  </select>
-                ) : (
-                  <input {...shared} type={field === "date" ? "date" : "text"} />
-                )}
+                <input {...shared} type={field === "date" ? "date" : "text"} />
               </label>
             )}
             {(field === "category" || field === "date") && (

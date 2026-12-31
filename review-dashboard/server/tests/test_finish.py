@@ -402,11 +402,12 @@ class FinishTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.wait(client, identity, "added")
         line = records(self.view)[0]
-        self.assertEqual(line["proposal"]["review-checks"][0]["kind"], "repayment")
+        self.assertNotIn("review-checks", line["proposal"])
+        self.assertEqual(line["doubts"], [])
         from proposal_consent import validate_consent
 
         validate_consent(line)
-        line["proposal"]["doubts"] = []
+        line["proposal"]["doubts"] = ["Check this entry."]
         with self.assertRaises(ValueError):
             validate_consent(line)
 

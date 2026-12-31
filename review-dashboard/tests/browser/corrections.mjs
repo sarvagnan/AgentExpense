@@ -106,20 +106,22 @@ export async function runCorrections({
   await expect(form.locator('section[aria-label="Saved sources"]:not(:has(input))')).toHaveCount(0);
   await expect(form).toContainText("No changes yet");
   await form.getByLabel("Description", { exact: true }).fill("Birch rent corrected");
+  await form.getByText("More details", { exact: true }).click();
   await form.getByLabel("Reason (optional)").fill("Receipt confirmed the description");
+  await form.getByRole("button", { name: "Show all postings", exact: true }).click();
   // posting accounts read as the app names them (values stay paths); one row per posting with a quiet remove.
   const postings = await form.locator(".hand-posting").evaluateAll((sets) =>
     sets.map((set) => {
-      const select = set.querySelector("select"),
-        row = set.querySelector("input:not([type=checkbox])").getBoundingClientRect(),
+      const account = set.querySelector(".account-picker-input"),
+        row = set.querySelector(".hand-amount input").getBoundingClientRect(),
         remove = set.querySelector(".hand-remove");
       return {
-        value: select?.value,
-        shown: select?.selectedOptions[0]?.textContent,
+        value: account?.title,
+        shown: account?.value,
         remove: remove?.getAttribute("aria-label"),
         removeText: remove?.textContent,
         amountTop: row.top,
-        selectTop: select?.getBoundingClientRect().top,
+        selectTop: account?.getBoundingClientRect().top,
       };
     }),
   );
@@ -255,8 +257,10 @@ export async function runCorrections({
   assert.equal(later.result.next_due, "2027-01-10");
   assert.equal(added.result.next_due, "2026-12-02");
   await go("queue/?correct=" + later.result.entry_id);
-  await amount.fill(String(Number(originalAmount) * 2));
-  await other.fill(String(Number(otherAmount) * 2));
+  // The short form has one amount for both sides.
+  await form
+    .getByLabel("Amount", { exact: true })
+    .fill(String(Math.abs(Number(originalAmount) * 2)));
   await save.click();
   const dateLabel = formatCalendarDate(
     added.result.next_due,
@@ -281,6 +285,8 @@ export async function runCorrections({
   await expect(form).toContainText(
     "Amounts, currencies, costs, posting count and paying accounts are locked",
   );
+  const allPostings = form.getByRole("button", { name: "Show all postings", exact: true });
+  if (await allPostings.count()) await allPostings.click();
   for (const input of await form.getByLabel("Amount", { exact: true }).all())
     await expect(input).toHaveAttribute("readonly", "");
   for (const input of await form.getByLabel("Currency", { exact: true }).all())

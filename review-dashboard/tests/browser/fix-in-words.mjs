@@ -1,3 +1,4 @@
+import { chooseAccount } from "./account-picker.mjs";
 import assert from "node:assert/strict";
 import { openPanel } from "./settings.mjs";
 import { expectInjectedHttp } from "./expected-errors.mjs";
@@ -212,19 +213,19 @@ export async function runOwnerTools({ page, base, persona, expect, go, overflow,
   await settings.getByRole("button", { name: /^Back to/ }).click();
   await openPanel(page, "account");
   await task("Starting balances").click();
-  const account = editor.locator('select[name="account"]'),
+  const account = editor.getByRole("combobox", { name: "Account", exact: true }),
     amount = editor.getByLabel(/^Opening balance in/);
   await expect(account).toBeVisible();
-  let saved = "";
-  for (const name of await account.locator("option").allTextContents()) {
-    await account.selectOption(name);
-    saved = await amount.inputValue();
-    if (saved) break;
-  }
-  if (!saved) {
+  const detail = await (
+    await page.request.post(base + "api/settings/owner", { data: { action: "view" } })
+  ).json();
+  const name = Object.keys(detail.openings)[0];
+  if (!name) {
     assert.equal(persona, "empty", "Only the empty ledger has no starting balance to correct");
     return;
   }
+  await chooseAccount(account, name);
+  const saved = await amount.inputValue();
   await amount.fill(saved + "x");
   await editor.getByRole("button", { name: "Preview" }).click();
   await expect(editor.getByRole("alert")).toContainText("Enter a number");

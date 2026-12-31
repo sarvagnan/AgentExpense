@@ -405,9 +405,9 @@ test("each draft state renders its content and permitted actions", async () => {
   assert.equal((proposal.match(/>Continue editing<\/button>/g) || []).length, 1);
   assert.doesNotMatch(proposal, />Edit entry<\/button>|>Discard<\/button>/);
 
-  assert.match(render({}), /The agent is reading it/);
+  assert.match(render({}), /The agent is reading this item/);
   assert.doesNotMatch(render({}), /Discard/);
-  assert.match(render({ state: "queued" }), /In the queue/);
+  assert.match(render({ state: "queued" }), /waiting for the agent to start/);
   assert.match(render({ waiting: "Waiting for a clean ledger" }), /Waiting for a clean ledger/);
   assert.match(
     render({ state: "question", questions: [{ question: "Which bank?", answer: null }] }),

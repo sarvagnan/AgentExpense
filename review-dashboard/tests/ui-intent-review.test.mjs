@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { hookHarness, jsx, nodes, storageOf, stubImports } from "./hook-harness.mjs";
 import * as navigation from "../scripts/edit-navigation.mjs";
+import { accountFieldLabel } from "../app/account-labels.ts";
 function editRecoveryHarness(api, stored) {
   return hookHarness(
     "../app/live/edit-recovery.ts",
@@ -205,11 +206,14 @@ test("Queue only offers a person payer already used by the entry", () => {
       },
     },
     "../ui": { Icon: "icon" },
+    "../account-labels": { accountFieldLabel },
     "../date-time": { formatTimestamp: (value) => value },
     "./answers": { useAnswer: () => ({ text: "" }) },
     "./write-completion": { useCommittedError: () => ["", () => {}] },
     "./direct-writes": { subscribeWrites: () => () => {} },
     "./edit-recovery": { editSaveReason: () => "" },
+    "./api": { request: async () => ({ trash_days: 30 }) },
+    "../review/effect-action": { EffectAction: "button" },
   });
   const draft = {
     id: "d".repeat(32),
@@ -365,6 +369,7 @@ function reviewCardHarness() {
       },
       "../../scripts/ledger-modules.mjs": { hasExtension: () => false },
       "./api": { requestId: () => "request" },
+      "./effect-action": { EffectAction: "button" },
       "./weekly-api": {
         reviewPost: async (path, action) => {
           decisions.push({ path, action });
@@ -373,7 +378,7 @@ function reviewCardHarness() {
       },
     },
     {
-      location: { pathname: "/expenses/review/", search: "" },
+      location: { pathname: "/expenses/review/", search: "", hash: "" },
       localStorage: {
         getItem: () => null,
         setItem() {},
@@ -387,6 +392,7 @@ function reviewCardHarness() {
     account: "Assets:Bank:Willow",
     date: "2026-10-25",
     status: "confirmed",
+    postings: [],
     notes: [],
     sources: [],
   };

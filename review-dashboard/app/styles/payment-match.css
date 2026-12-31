@@ -87,9 +87,21 @@
 .forecast-matches {
   margin-block: 12px;
 }
+.forecast-sections ~ .forecast-matches {
+  margin: var(--space-4) var(--space-6) 0;
+}
 .forecast-matches > div {
   justify-content: space-between;
   overflow-wrap: anywhere;
+}
+.forecast-matches > div + div {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--separator);
+}
+/* The skip has its own line, so the two buttons stay in one column from row to row. */
+.forecast-match-actions + .skip-due {
+  flex: 1 0 100%;
 }
 .forecast-matches small {
   display: block;
@@ -210,4 +222,9 @@
 }
 .change-field textarea.field {
   padding: 8px 10px;
+}
+@media (max-width: 760px) {
+  .forecast-sections ~ .forecast-matches {
+    margin-inline: var(--space-4);
+  }
 }

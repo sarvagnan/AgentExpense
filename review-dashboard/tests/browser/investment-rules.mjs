@@ -1,3 +1,4 @@
+import { chooseAccount } from "./account-picker.mjs";
 import assert from "node:assert/strict";
 import { ruleOperation } from "./idle.mjs";
 
@@ -48,12 +49,9 @@ export async function runInvestmentRules({
   await row("SIP contribution").getByRole("button", { name: "Edit rule", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "Edit rule", exact: true }),
     destination = editor.getByRole("combobox", { name: "Invest in", exact: true });
-  await expect(destination).toHaveValue("Assets:Rule Reserve");
+  await expect(destination).toHaveAttribute("title", "Assets:Rule Reserve");
   await expect(editor.getByText("Invest in", { exact: true })).toBeVisible();
-  assert.match(
-    await destination.locator("option:checked").textContent(),
-    /Invest in · Retirement Reserve/,
-  );
+  await expect(destination).toHaveValue(/Retirement Reserve$/);
   await expect(editor.getByLabel("Varies", { exact: true })).toBeEnabled();
   await overflow("Investment rule editor");
   await snap("investment-editor");
@@ -92,10 +90,14 @@ export async function runInvestmentRules({
   const fresh = page.getByRole("dialog", { name: "New rule", exact: true });
   await fresh.getByLabel("Description", { exact: true }).fill("Annual reserve contribution");
   await fresh.locator('input[inputmode="decimal"]').fill("600");
-  await fresh.getByRole("combobox", { name: "Paying account", exact: true }).selectOption(seed.pay);
-  await fresh
-    .getByRole("combobox", { name: "Category or investment", exact: true })
-    .selectOption("Assets:Rule Reserve");
+  await chooseAccount(
+    fresh.getByRole("combobox", { name: "Paying account", exact: true }),
+    seed.pay,
+  );
+  await chooseAccount(
+    fresh.getByRole("combobox", { name: "Category or investment", exact: true }),
+    "Assets:Rule Reserve",
+  );
   await fresh.getByLabel("Schedule", { exact: true }).selectOption("year");
   await fresh.getByLabel("Next date", { exact: true }).fill("2026-11-20");
   await ruleOperation(page, fresh.getByRole("button", { name: "Save rule", exact: true }));

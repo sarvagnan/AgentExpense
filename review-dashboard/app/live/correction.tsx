@@ -3,7 +3,7 @@ import { dashboard, reloadData } from "../data";
 import { dayLabel, Icon } from "../ui";
 import { api, type Draft, type CorrectionResult } from "./api";
 import { reviewPost, type ReviewItem, type ReviewLink } from "../review/weekly-api";
-import { requestId } from "../review/api";
+import { fetchReviewDetails, requestId } from "../review/api";
 import HandFinish from "./hand-finish";
 import { draftsChanged } from "./use-drafts";
 
@@ -13,14 +13,16 @@ export default function Correction({
   backLabel = "Back",
   initialDraft,
   review,
+  finishReview,
   findings,
 }: {
   findings?: ReviewItem[];
   entryId: string;
-  onBack: (saved?: boolean) => void;
+  onBack: (saved?: boolean, finishedDoubt?: boolean) => void;
   backLabel?: string;
   initialDraft?: Draft;
   review?: ReviewLink;
+  finishReview?: string;
 }) {
   const [atSave, setAtSave] = useState<ReviewItem[]>([]);
   const [closed, setClosed] = useState<string[]>([]);
@@ -80,20 +82,44 @@ export default function Correction({
       alive = false;
     };
   }, [entryId]);
+  const [finishing, setFinishing] = useState(false);
+  async function finishDoubt(saved: CorrectionResult) {
+    setFinishing(true);
+    try {
+      if (!saved.audit_id) throw new Error();
+      const completed = await reviewPost<{ changes?: unknown[] }>("review/actions", {
+        request_id: requestId(),
+        action: "acknowledge",
+        entry_id: entryId,
+        versions: { [entryId]: finishReview },
+        correction_id: saved.audit_id,
+      });
+      if (!completed?.changes?.length) throw new Error();
+      onBack(true, true);
+    } catch {
+      setError("The edit is saved. The question is still in Review.");
+      setFinishing(false);
+    }
+  }
 
   return (
     <>
+      {finishReview && <ReviewQuestion entryId={entryId} />}
       {draft ? (
         <HandFinish
           key={draft.id}
           draft={draft}
           backLabel={backLabel}
+          finishReview={!!finishReview}
+          finishingReview={finishing}
           onDone={async () => onBack(!!result)}
           onCorrected={(r) => {
             setAtSave(findings ?? []);
             setResult(r);
-            void reloadData().catch(() => setError("Saved. Dashboard refresh is still needed."));
             draftsChanged();
+            if (finishReview) void finishDoubt(r);
+            else
+              void reloadData().catch(() => setError("Saved. Dashboard refresh is still needed."));
           }}
         />
       ) : (
@@ -162,11 +188,46 @@ export default function Correction({
               </>
             )}
             {!!closed.length && <p>Closed {closed.length} after this correction.</p>}
+            {finishing && <p>Closing the review question…</p>}
             {error && <p role="alert">{error}</p>}
             <p className="live-hint">To change it again, open Edit entry from the entry.</p>
           </div>
         </article>
       )}
     </>
+  );
+}
+
+/** The doubt this edit was opened to settle. */
+function ReviewQuestion({ entryId }: { entryId: string }) {
+  const [doubts, setDoubts] = useState<string[]>();
+  useEffect(() => {
+    let alive = true;
+    void fetchReviewDetails()
+      .then((snapshot) =>
+        snapshot.items.find((item) => item.kind === "doubt" && item.id === entryId),
+      )
+      .catch(() => undefined)
+      .then((item) => {
+        if (alive) setDoubts(item?.doubts || []);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [entryId]);
+  return (
+    <aside
+      className="panel panel-body weekly-next edit-review-question"
+      aria-label="Review question"
+    >
+      <h3>What the agent wasn’t sure about</h3>
+      {!doubts ? (
+        <p role="status">Loading the review question…</p>
+      ) : doubts.length ? (
+        doubts.map((doubt) => <p key={doubt}>{doubt}</p>)
+      ) : (
+        <p>The review question is unavailable.</p>
+      )}
+    </aside>
   );
 }

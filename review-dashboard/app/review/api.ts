@@ -10,6 +10,7 @@ export type Decision = {
   notes: string;
   updatedAt: string;
   noteEdits?: NoteEdit[];
+  postingTarget?: { account: string; indexes: number[] };
 };
 export type Entry = {
   id: string;

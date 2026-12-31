@@ -1,3 +1,10 @@
+import {
+  checkUnsettledText,
+  chooseAccount,
+  createAccount,
+  typeFullPath,
+} from "./account-picker.mjs";
+import { expectInjectedHttp } from "./expected-errors.mjs";
 import { benignConsole } from "./console-filter.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -103,8 +110,8 @@ export async function runReview({
     ).entries[0];
     for (const card of [repayment, receipt]) {
       await expect(card.getByRole("button", { name: "Choose a category" })).toHaveCount(0);
-      await expect(card.getByRole("link", { name: "Edit entry" })).toBeVisible();
-      await expect(card.getByRole("button", { name: "Keep as entered" })).toBeVisible();
+      await expect(card.getByRole("link", { name: "Edit everything" })).toBeVisible();
+      await expect(card.getByRole("button", { name: "Looks right" })).toBeVisible();
     }
     await page.setViewportSize({ width: 320, height: 915 });
     await overflow("Recent doubts at 320");
@@ -117,17 +124,138 @@ export async function runReview({
       "href",
       base.replace(new URL(base).origin, "") + "bills/" + saved.sources[0].slice(6),
     );
-    await receipt.getByRole("link", { name: "Edit entry" }).click();
+    await receipt.getByRole("link", { name: "Edit everything" }).click();
     const editor = page.getByRole("article", { name: "Edit entry" });
     await expect(editor.getByLabel("Description", { exact: true })).toHaveValue(saved.description);
     await editor.getByRole("button", { name: "Back", exact: true }).first().click();
     await expect(page).toHaveURL(base + "review/");
-    await act(receipt.getByRole("button", { name: "Keep as entered" }));
+    await receipt.getByRole("link", { name: "Edit everything" }).click();
+    await expect(page.getByRole("complementary", { name: "Review question" })).toContainText(
+      "rounding adjustment",
+    );
+    const amount = editor.getByLabel("Amount", { exact: true });
+    await expect(amount).toHaveCount(1);
+    await snap("review-edit-entry");
+    await amount.fill("191.50");
+    // Category and account have their own names, and Create in the picker is the consent.
+    const editCategory = editor.getByRole("combobox", { name: "Category", exact: true });
+    await expect(editor.getByRole("combobox", { name: "Paid from", exact: true })).toHaveCount(1);
+    const editedInto = "Expenses:Food:Moss Suppers";
+    await createAccount(editCategory, editedInto);
+    await expect(
+      editor.getByRole("region", { name: "These accounts will be created" }),
+    ).toContainText(editedInto);
+    await expect(editor.getByRole("checkbox", { name: "Create " + editedInto })).toHaveCount(0);
+    await overflow("Review edit with a new category");
+    await snap("review-edit-new-category");
+    await editor.getByLabel("Description", { exact: true }).fill("Moss Cafe corrected lunch");
+    let releaseClose;
+    const closeHeld = new Promise((resolve) => {
+      releaseClose = resolve;
+    });
+    await page.route(
+      "**/api/review/actions",
+      async (route) => {
+        await closeHeld;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    try {
+      const requested = page.waitForRequest("**/api/review/actions");
+      await editor.getByRole("button", { name: "Save and finish review" }).click();
+      assert.equal((await requested).postDataJSON().action, "acknowledge");
+      const savedBeforeClose = await get();
+      assert.ok(savedBeforeClose.items.some((item) => item.id === saved.id));
+      assert.equal(savedBeforeClose.entries[saved.id].description, "Moss Cafe corrected lunch");
+      assert.equal(savedBeforeClose.entries[saved.id].currentAccount, editedInto);
+      assert.deepEqual(
+        savedBeforeClose.entries[saved.id].postings
+          .map((posting) => Number(posting.amount))
+          .sort((a, b) => a - b),
+        [-191.5, 191.5],
+      );
+      await expect(
+        editor.getByRole("button", { name: "Back", exact: true }).first(),
+      ).toBeDisabled();
+    } finally {
+      releaseClose();
+    }
+    await expect(page).toHaveURL(/review\//);
     await waitCount(25);
     await expect(receipt).toHaveCount(0);
     await expect(repayment).toBeVisible();
-    assert.deepEqual((await get()).entries[saved.id].postings, saved.postings);
-    record("Confirmed doubts offer evidence, same-day entries, full editing and acknowledgement");
+    await expect(page.locator("[id^='review-entry-']:focus")).toHaveCount(1);
+    record("A review edit balances both amounts and waits for acknowledgement before returning");
+    await reset();
+    await control("recent-doubts", {});
+    await go("review/");
+    await receipt.getByRole("link", { name: "Edit everything" }).click();
+    await editor.getByLabel("Description", { exact: true }).fill("Moss Cafe second lunch");
+    await page.route(
+      "**/api/review/actions",
+      (route) => {
+        expectInjectedHttp(page, route.request().url(), 409);
+        return route.fulfill({ status: 409, json: { detail: "This question changed." } });
+      },
+      { times: 1 },
+    );
+    await editor.getByRole("button", { name: "Save and finish review" }).click();
+    await expect(
+      page.getByText("The edit is saved. The question is still in Review.", { exact: true }),
+    ).toBeVisible({ timeout: 180000 });
+    assert.equal((await get()).entries[saved.id].description, "Moss Cafe second lunch");
+    await go("review/");
+    await expect(receipt).toHaveCount(1);
+    record("A review edit whose question could not be closed stays saved and in Review");
+    await receipt.getByRole("button", { name: "Change category" }).click();
+    const picker = receipt.getByRole("combobox", { name: "Category", exact: true });
+    const refiled = Object.keys((await stage.json("data/accounts.json")).accounts).find(
+      (name) => name.startsWith("Expenses:") && name !== saved.currentAccount,
+    );
+    await expect(receipt.getByRole("button", { name: "Save category" })).toBeDisabled();
+    await checkUnsettledText({ field: picker, expect, overflow });
+    await typeFullPath({ field: picker, expect, path: refiled });
+    // With another category chosen, Save is on, and still stops at text that names nothing.
+    const saveChosen = receipt.getByRole("button", { name: "Save category" });
+    await checkUnsettledText({ field: picker, expect, save: saveChosen });
+    assert.equal((await get()).entries[saved.id].currentAccount, saved.currentAccount);
+    await chooseAccount(picker, refiled);
+    await snap("review-change-category");
+    await act(receipt.getByRole("button", { name: "Save category" }));
+    await expect(receipt).toHaveCount(0);
+    const moved = await get();
+    assert.equal(moved.entries[saved.id].currentAccount, refiled);
+    assert.ok(!moved.items.some((item) => item.id === saved.id));
+    await expect(page.locator("[id^='review-entry-']:focus")).toHaveCount(1);
+    record("Change category refiles the entry, closes its question and goes to the next card");
+    await reset();
+    await control("recent-doubts", {});
+    await go("review/");
+    await receipt.getByRole("button", { name: "Change category" }).click();
+    const madeInCard = "Expenses:Food:Moss Lunches";
+    let writes = 0;
+    const countWrites = (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/api/review/actions")) writes++;
+    };
+    page.on("request", countWrites);
+    await createAccount(picker, madeInCard);
+    const saveCategory = receipt.getByRole("button", { name: "Save category" });
+    await expect(saveCategory).toHaveAccessibleDescription(/^Creates this category/);
+    await expect(receipt.getByRole("checkbox")).toHaveCount(0);
+    assert.ok(!(await get()).accounts.includes(madeInCard), "Nothing is created before Save");
+    await overflow("Review card with a new category");
+    await snap("review-create-category");
+    await act(saveCategory);
+    await expect(receipt).toHaveCount(0);
+    page.off("request", countWrites);
+    const made = await get();
+    assert.equal(writes, 1, "The new category, the entry and the question are one save");
+    assert.ok(made.accounts.includes(madeInCard));
+    assert.equal(made.entries[saved.id].currentAccount, madeInCard);
+    assert.ok(!made.items.some((item) => item.id === saved.id));
+    await expect(page.locator("[id^='review-entry-']:focus")).toHaveCount(1);
+    record("Change category creates a new category in the card, in one save");
     await reset();
     await control("recent-doubts", { structured: true });
     await go("review/");
@@ -236,7 +364,17 @@ export async function runReview({
     await page.getByRole("button", { name: /Show .* more/ }).click();
   await open();
   let dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Ledger account", { exact: true }).fill(account);
+  const categoryPicker = () => dialog.getByRole("combobox", { name: "Category", exact: true });
+  const createCategory = () => createAccount(categoryPicker(), account);
+  // This one saves without submitting the form.
+  await dialog.getByLabel("Notes (optional)", { exact: true }).fill("Checked invented receipt");
+  await categoryPicker().fill("Zinnia nowhere");
+  await dialog.getByRole("button", { name: "Ask the weekly reviewer", exact: true }).click();
+  await expect(categoryPicker()).toBeFocused();
+  await expect(categoryPicker()).toHaveValue("Zinnia nowhere");
+  await categoryPicker().press("Escape");
+  await expect(dialog).toBeVisible();
+  await createCategory();
   await dialog.getByLabel("Label (optional)", { exact: true }).fill("Willow learning");
   await dialog.getByLabel("Notes (optional)", { exact: true }).fill("Checked invented receipt");
   const updated = page.waitForResponse(
@@ -249,7 +387,7 @@ export async function runReview({
     { timeout: 180000 },
   );
   updated.catch(() => {}); // Awaited below; an earlier failure must not leave it unhandled.
-  await dialog.getByRole("button", { name: "Mark for Follow-up", exact: true }).click();
+  await dialog.getByRole("button", { name: "Ask the weekly reviewer", exact: true }).click();
   await expect(dialog).toHaveCount(0, { timeout: 180000 });
   await waitCount(initialCount);
   state = await get();
@@ -262,7 +400,8 @@ export async function runReview({
   await settleTasks(page);
   await open();
   dialog = page.getByRole("dialog");
-  await expect(dialog.getByLabel("Ledger account", { exact: true })).toHaveValue(
+  await expect(categoryPicker()).toHaveAttribute(
+    "title",
     item.reviewAccount ?? entry.currentAccount,
   );
   await expect(dialog.getByLabel("Label (optional)", { exact: true })).toHaveValue(
@@ -273,9 +412,9 @@ export async function runReview({
     await expect(ledgerNotes.nth(index)).toHaveValue(note);
   await expect(dialog.getByLabel("Notes (optional)", { exact: true })).toHaveValue("");
   await expect(
-    dialog.getByText("Follow-up · Checked invented receipt", { exact: true }),
+    dialog.getByText("Asked the weekly reviewer · Checked invented receipt", { exact: true }),
   ).toBeVisible();
-  await dialog.getByLabel("Ledger account", { exact: true }).fill(account);
+  await createCategory();
   await dialog.getByLabel("Label (optional)", { exact: true }).fill("Willow learning");
   await dialog.getByLabel("Notes (optional)", { exact: true }).fill("Checked invented receipt");
   // Deliver the successful commit with an unreadable response: the app must keep
@@ -295,7 +434,7 @@ export async function runReview({
     ),
     { times: 1 },
   );
-  await dialog.getByRole("button", { name: "Resolve", exact: true }).click();
+  await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
   const failed = dialog.locator('.action-feedback [data-action-state="failed"]');
   await expect(failed).toBeVisible();
   assert.deepEqual(forwarded, [], "The forwarded resolve reached the server");
@@ -312,7 +451,7 @@ export async function runReview({
     "The active form retains the exact request, without inserting a recovery panel",
   );
   await expect(page.locator('[aria-label="Unsent review"]')).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: "Resolve", exact: true })).toBeEnabled({
+  await expect(dialog.getByRole("button", { name: "Confirm", exact: true })).toBeEnabled({
     timeout: 180000,
   });
   await go("review/");
