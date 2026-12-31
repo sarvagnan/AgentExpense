@@ -22,6 +22,7 @@ that fails and keep its output.
 - Possible payments name the payment they found. Choose **Not this payment** to stop that suggestion for the rule, with **Undo**. The payment then counts for that rule nowhere.
 - **Skip this due date** moves a rule past a payment that was not made, from **Rules** or **Forecast**, without recording an expense. **Undo** stays available until the rule's schedule changes or a payment is linked to the date.
 - **Forecast** shows variable spending so far this month, the usual amount by this day and what is still expected.
+- In **Add**, the main button of a usual payment is in the save bar, so on a phone it is in view as soon as the payment is recognised. The bar names the payment or says what is still missing, and pressing that text goes to it.
 
 ### Fixed
 
@@ -30,10 +31,21 @@ that fails and keep its output.
 - Deleting a payment, or correcting it so that it no longer belongs to its rule, returns the rule to the due date and day it had before that payment. It could restart in an old month or keep the wrong day.
 - Changing a payment's date while adding a receipt with the same file name as the existing one now saves both files.
 - Queue no longer shows the same question twice when an entry needs new accounts.
+- Correcting or deleting an older payment no longer sends its rule back to a month that later payments have passed.
+- Restoring payments from **Trash** never makes a skipped due date due again. If another payment covers the due date by now, the restored one comes back without its link to the rule, and the page says so.
+- Changing the category of payments together with their rule keeps their links, also when an amount differs from the rule. Changing several payments without their rule gives the same next due date in whatever order you selected them.
+- A statement whose file is already in `Bills/` can be saved. The filed copy is used, and a different file with the same name no longer stops it.
+- Saving no longer waits, or is refused as busy, while a statement is open in **Queue**. After a ledger change, the message says whether to open the statement again or upload it again.
+- A receipt that waits to be read is still read after its entry's date changes, and a saved bill's file is no longer read as the receipt. A receipt question shows the entry as it is now and goes away when an edit has settled it.
+- Files can no longer be attached to or removed from an edit while it is being saved.
+- **Open entry** in **Just added** opens in a new tab with Cmd-click, Ctrl-click or a middle click.
+- **Just added** and **Fix in words** no longer show the agent's exit code, and questions about a rule show dates and amounts as the rest of the page does.
+- `make service` installs the unit named in `local.json`, and refuses to take over `expense-dashboard.service` from another installation.
 
 ### Upgrade notes
 
 No application or ledger changes are required.
+If you run `make service` from a second installation, first name its unit in that installation's `local.json`.
 
 ## [0.4.8] - 2026-12-30
 
