@@ -613,7 +613,9 @@ export function buildSentence(
       );
     else if (key === "pay" && pay) set(key, pay, "usual");
     else if (key === "category" && receives) set(key, receives, "typed");
-    else if (key === "category" && guess?.account) set(key, guess.account, "usual");
+    // What a repayment settled is not known from the person's name.
+    else if (key === "category" && guess?.account && !(repays && !keyed))
+      set(key, guess.account, "usual");
     else if (key === "amount" && guess?.amount && !points && typed.amount === undefined)
       set(key, guess.amount, "usual");
     else if (key === "category") set(key, "", "agent", "the agent works it out");

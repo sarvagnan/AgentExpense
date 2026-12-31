@@ -145,6 +145,7 @@ test("money paid back to a person is not money that came in", () => {
     "sent Casey my share 640",
   ])
     assert.notEqual(guess(text).pattern, "payback", text);
+  assert.equal(guess("repaid Casey 640").category, "");
   for (const text of [
     "Casey paid back 640",
     "casey repaid 640",
