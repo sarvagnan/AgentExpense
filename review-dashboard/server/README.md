@@ -159,6 +159,12 @@ waiting statements; the idle deadline also covers pause and claim expiry.
 [Verified saves](../../docs/SAVES.md) describes indexes, source invalidation,
 crash repair, lock order and publication.
 
+When another program holds the ledger lock at startup, the page is served at once. Until
+recovery has finished, data comes from the last published files, `api/data-status` and
+`api/save-progress` answer, and every other `api/` request, `api/health` included, answers
+that the ledger is busy: 503 for reads, 409 for changes. A recovery that fails stops the
+server, as before, so the service manager starts it again.
+
 `not_expense` is a successful terminal result (`state=added`,
 `result.outcome=not_expense`) with an explanation and a record-only audit commit. All
 completed results leave the active list immediately; records last 24 hours and

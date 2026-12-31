@@ -132,10 +132,13 @@ and a build publishes only while its revision is still wanted).
   `replay_plan` path, pinned to the base revision, with the key sha256(base revision + diff).
   The plan carries the `change` audit line (actor from `by=`, required for `data/`
   and `Bills/` changes). A file that changes in the folder during the checks
-  refuses the commit; one that changes after the write keeps the folder (no longer open) and is
-  named. Otherwise the folder is renamed and removed; a commit stopped before that finds its
-  receipt and only removes the folder. Publication follows the server's tick. Any save in between,
-  even the price job's, refuses as stale, naming the files saved since, and keeps the folder.
+  refuses the commit; one that changes after the write keeps the folder (no longer open, its
+  `base.json` renamed to `base.json.committed`) and is named: carry over what the ledger does not
+  have in a new hand edit, then delete the kept folder. Files that editors leave (swap files, `~`
+  backups, `.DS_Store`) are ignored. Otherwise the folder is renamed and removed; a commit
+  stopped before that finds its receipt and only removes the folder. Publication follows the
+  server's tick. Any save in between, even the price job's, refuses as stale, naming the files
+  saved since, and keeps the folder.
   `make hand-edit ARGS=--rebase` copies those files into the folder and moves its base to the
   current revision, refusing with the files both sides changed (per file, not per entry).
 

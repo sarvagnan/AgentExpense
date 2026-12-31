@@ -24,6 +24,9 @@ that fails and keep its output.
 
 ### Changed
 
+- Snapshots hold up saves for a few seconds at most on a large ledger, instead of about half a minute.
+- Changing many entries at once is two to four times as fast.
+- The tested agent versions now include Codex 0.180.0 and Claude Code 2.1.357.
 - Choose accounts and categories from one searchable list. It suggests likely ones, lets you browse by group and can create a new category in place. Text that names no account stays in the field, and the form asks you to settle it before saving.
 - Accounts that share a name now show what tells them apart, such as "Mira › Dinner".
 - **Review** and **Queue** say what each button does. Weekly findings show up to three actions first.
@@ -46,6 +49,14 @@ that fails and keep its output.
 
 ### Fixed
 
+- An Add no longer waits several seconds at times before the agent takes it up.
+- Reading a new statement no longer holds up saves.
+- A saved statement no longer shows as failed when tidying up after it fails.
+- The page opens at once when another program is using the ledger at startup, and says so.
+- Waiting for something else no longer says "Waiting for the ledger".
+- A damaged old snapshot no longer makes `make snapshot` fail. `KEEP` goes by the ledger's changes, not folder dates.
+- `make snapshot` on a ledger of JSON files says how to convert it.
+- `make commit` ignores files that editors leave, and says what to do with a folder it kept.
 - Paying your own share of a cost no longer asks which purchase it repaid.
 - Possible payments, and automatic links to rules whose amount varies, no longer match on the name of the card or account that paid.
 - Deleting a payment, or correcting it so that it no longer belongs to its rule, returns the rule to the due date and day it had before that payment. It could restart in an old month or keep the wrong day.

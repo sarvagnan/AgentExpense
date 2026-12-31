@@ -1,9 +1,10 @@
 """Publish verified offline SQLite copies and restore their financial state."""
 
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import fcntl
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +20,7 @@ from format3_store import (
     Compatibility,
     atomic_write,
     connect,
+    flush_drive,
     pinned_export,
     sync,
     sync_tree,
@@ -34,6 +36,7 @@ from ledger_manifest import (
     app_version,
     module_settings,
     read_manifest,
+    require_sqlite,
     sqlite_identity,
 )
 from second_check import JOURNAL, find_hledger, run_hledger
@@ -186,46 +189,66 @@ def manifest_body(generation):
     )
 
 
-def publish_snapshot(root, destination, *, release=False):
+def publish_snapshot(root, destination, *, release=False, lock=nullcontext, keep=None):
+    """`lock` covers only the staging, so saves go on while the copy is hashed and synced.
+    `keep` prunes the others before another publisher can use this destination."""
     root, destination = root.resolve(), destination.resolve()
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     with staging(destination) as work:
-        generation = stage_snapshot(root, work, release=release)
+        with lock():
+            generation = stage_snapshot(root, work, release=release)
         body = manifest_body(generation)
         final = destination / (
             generation.name + "-" + hashlib.sha256(body).hexdigest()[:16]
         )
         if final.exists():
             verify_snapshot(final)
-            return final
-        (generation / MANIFEST).write_bytes(body)
-        sync_tree(generation)
-        try:
-            generation.rename(final)
-        except OSError:
-            if not final.is_dir():
-                raise
-            verify_snapshot(final)
-        sync(destination)
+        else:
+            (generation / MANIFEST).write_bytes(body)
+            sync_tree(generation)
+            flush_drive(generation)
+            try:
+                generation.rename(final)
+            except OSError:
+                if not final.is_dir():
+                    raise
+                verify_snapshot(final)
+            sync(destination)
+        if keep:
+            prune_snapshots(destination, keep, final)
     return final
 
 
 def prune_snapshots(destination, keep, current):
-    """Keep `current` and the newest `keep - 1` other snapshots of the same ledger in `destination`."""
-    ledger = json.loads((current / MANIFEST).read_bytes())["state"][0]
+    """Keep `current` and the newest `keep - 1` other snapshots of the same ledger in `destination`.
+
+    `current` is published already, so an older one that cannot be read or removed stays
+    and is only reported."""
+    ledger, incarnation, _ = json.loads((current / MANIFEST).read_bytes())["state"]
     older = []
     for path in destination.iterdir():
         manifest = path / MANIFEST
         if (
-            path != current
-            and SNAPSHOT_NAME.fullmatch(path.name)
-            and not path.is_symlink()
-            and manifest.is_file()
-            and json.loads(manifest.read_bytes())["state"][0] == ledger
+            path == current
+            or not SNAPSHOT_NAME.fullmatch(path.name)
+            or path.is_symlink()
+            or not manifest.is_file()
         ):
-            older.append((path.stat().st_mtime_ns, path))
-    for _, path in sorted(older, reverse=True)[max(keep - 1, 0) :]:
-        shutil.rmtree(path)
+            continue
+        try:
+            owner, origin, number = json.loads(manifest.read_bytes())["state"]
+            if owner != ledger:
+                continue
+            # Change numbers compare within one incarnation; a restore starts another.
+            same = origin == incarnation
+            older.append((same, number if same else path.stat().st_mtime_ns, path))
+        except (OSError, ValueError, KeyError, TypeError):
+            print(f"Kept {path.name}: its manifest cannot be read.", file=sys.stderr)
+    for *_, path in sorted(older, reverse=True)[max(keep - 1, 0) :]:
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            print(f"Kept {path.name}: {exc.strerror}.", file=sys.stderr)
 
 
 def mirror(root, folder):
@@ -268,6 +291,7 @@ def mirror(root, folder):
         ]
         for relative in changed:
             sync(generation / relative)
+        flush_drive(generation)
         for claim in (folder / MIRRORED, snapshot / MANIFEST):
             claim.unlink(missing_ok=True)
         sync(snapshot)
@@ -407,11 +431,12 @@ def main():
     elif args.destination is None:
         parser.error("This operation requires --destination")
     elif args.action == "publish":
-        with ledger_lock(args.root):
-            snapshot = publish_snapshot(args.root, args.destination)
-            if args.keep:
-                prune_snapshots(snapshot.parent, args.keep, snapshot)
-            print(snapshot)
+        try:
+            require_sqlite(args.root)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        lock = partial(ledger_lock, args.root)
+        print(publish_snapshot(args.root, args.destination, lock=lock, keep=args.keep))
     elif args.action == "publish-update":
         with quiesced(args.root):
             fence = args.root / ACTIVATION / "update"

@@ -173,19 +173,31 @@ def safe_evidence(root, relative):
     return target
 
 
-def cited(value, source):
-    if isinstance(value, str):
-        return value == source
-    if isinstance(value, list):
-        return any(cited(v, source) for v in value)
-    if isinstance(value, dict):
-        return any(cited(v, source) for v in value.values())
-    return False
+def citations(documents):
+    """Who cites each evidence file: entry ids, and None for any other record."""
+    found = {}
+
+    def visit(value, owner):
+        if isinstance(value, str):
+            if value.startswith("Bills/"):
+                found.setdefault(value, set()).add(owner)
+        elif isinstance(value, list | dict):
+            for item in value.values() if isinstance(value, dict) else value:
+                visit(item, owner)
+
+    for path, value in documents.items():
+        if is_expense_year(path):
+            for entry in value:
+                visit(entry, entry["id"])
+        else:
+            visit(value, None)
+    return found
 
 
-def move_evidence(documents, root, before, after, used=None):
+def move_evidence(documents, root, before, after, used=None, cites=None):
     """Plan exclusive old-date evidence moves; publication journals both ends.
-    ``used`` holds the targets of other entries in the same save."""
+    ``used`` holds the targets of other entries in the same save, and ``cites`` is what
+    ``citations`` found before its first move: only a file nobody else cites ever moves."""
     moves = []
     used = set() if used is None else used
     if before["date"] == after["date"]:
@@ -195,9 +207,8 @@ def move_evidence(documents, root, before, after, used=None):
         if source not in before["evidence"] or Path(source).parent != old_folder:
             continue
         old = safe_evidence(root, source)
-        others = [e for e in entries(documents) if e["id"] != after["id"]]
-        others += [v for path, v in documents.items() if not is_expense_year(path)]
-        if any(cited(v, source) for v in others):
+        cites = citations(documents) if cites is None else cites
+        if cites.get(source, set()) - {after["id"]}:
             continue
         folder = root / "Bills" / after["date"]
         if folder.is_symlink() or not folder.resolve().is_relative_to(
@@ -222,13 +233,14 @@ def correction_rules(documents, root, before, after):
     from rules_service import released_due, released_schedule
 
     lines, links = audited_links(root)
+    actual = entries(documents)
     chosen = {
         e["id"]
-        for e in (before, *entries(documents))
+        for e in (before, *actual)
         if e["rule"] and links.get(e["id"], (None,))[0] == e["rule"]
     }
     due = released_due(before, rule, links)
-    others = [e for e in entries(documents) if e["id"] != before["id"]]
+    others = [e for e in actual if e["id"] != before["id"]]
     schedule = (
         None
         if before["id"] in chosen

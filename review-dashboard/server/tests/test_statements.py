@@ -1156,6 +1156,17 @@ class StatementTests(Fixture):
         sessions.queue_apply(identity)
         return identity
 
+    def test_a_failure_after_the_save_keeps_the_statement_applied(self):
+        self.setup_card()
+        sessions = Statements(self.settings)
+        identity = self.queue_card(sessions)
+        with patch.object(sessions, "file_others", side_effect=OSError("Disk error")):
+            sessions.work(threading.Event())
+        saved = sessions.get(identity)
+        self.assertEqual(saved["state"], "applied", saved.get("error"))
+        self.assertTrue(saved["result"]["commit_id"])
+        self.assertIsNone(saved["error"])
+
     def apply_pending_card(self, documents, year, text, *, choices=None):
         dump(year, documents[year])
         declarations_path = self.ledger / "data/accounts.json"

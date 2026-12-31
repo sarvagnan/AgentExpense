@@ -190,6 +190,7 @@ def _remember_published(root, revision, rows):
 
 
 def published(root, revision):
+    from read_cache import committed_inputs
     from review_lookup import committed_snapshot
 
     key = (Path(root).resolve(), revision)
@@ -198,8 +199,10 @@ def published(root, revision):
         if cached is not None:
             _published_cache.move_to_end(key)
             return cached
-    with TemporaryDirectory() as work:
-        rows = audit.records(committed_snapshot(root, Path(work), revision))
+    current, _, rows, *_ = committed_inputs(root, paths=[], audit=True)
+    if current != revision:  # Only an export still holds an earlier one.
+        with TemporaryDirectory() as work:
+            rows = audit.records(committed_snapshot(root, Path(work), revision))
     return _remember_published(root, revision, rows)
 
 

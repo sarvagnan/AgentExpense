@@ -3,21 +3,17 @@
 from collections import Counter
 from datetime import date, datetime, timedelta
 import logging
-import os
-from pathlib import Path
 import secrets
 import shutil
-from tempfile import TemporaryDirectory
 from threading import RLock
 
 import agent_timeouts
 import audit
 from adapters.base import AdapterError
 from dashboard_data import local_today
-from format3_store import RevisionMoved, at_latest
+from format3_store import RevisionMoved
 from ledger_lock import ledger_lock
-from ledger_manifest import module_settings, read_manifest
-from review_lookup import committed_snapshot
+from ledger_manifest import module_settings
 from review_decisions import safe_review_diagnostics
 from ledger_writer import revision as committed_revision
 from review_write import audit_key, save_format3
@@ -114,24 +110,22 @@ class WeeklyReview:
             self.next_check = 0
 
     def published(self):
-        return at_latest(self._published)
-
-    def _published(self):
+        """The committed revision, its module settings and audit lines. This runs every half
+        minute, so it copies no export: an Add would wait for that."""
+        from read_cache import committed_inputs
         from review_decisions import _remember_published
 
         revision = committed_revision(self.root)
         cached = self.cached
         if cached and cached[0] == revision:
             return cached
-        with TemporaryDirectory(
-            dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp")
-        ) as folder:
-            snapshot = committed_snapshot(self.root, Path(folder), revision)
-            modules, rows = read_manifest(snapshot)["modules"], audit.records(snapshot)
+        revision, documents, rows, *_ = committed_inputs(
+            self.root, paths=["ledger.json"], audit=True
+        )
+        modules = module_settings(documents[self.root / "ledger.json"])
         _remember_published(self.root, revision, rows)
-        published = revision, modules, rows
-        self.cached = published
-        return published
+        self.cached = revision, modules, rows
+        return self.cached
 
     def plan_path(self, run):
         return self.folder / run["run_id"] / "plan.json"

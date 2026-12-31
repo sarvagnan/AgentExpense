@@ -2,7 +2,7 @@
 
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -21,6 +21,7 @@ from pathlib import Path
 import secrets
 import shutil
 import stat
+import sys
 from threading import Lock
 import time
 from types import MappingProxyType
@@ -853,6 +854,9 @@ def create_app(
         value = Response(body, media_type="application/json", headers=headers)
         return conditional_json(request, value, revision=revision or tag)
 
+    # The page is served while another program's ledger lock holds up recovery; every
+    # ledger read and write waits until recovery has finished.
+    opening = False
     lock_seen_at = None
     # Leave AnyIO threads available for static responses and unrelated work.
     read_slots = asyncio.Semaphore(API_READ_SLOTS)
@@ -939,29 +943,57 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         progress.loop = asyncio.get_running_loop()
-        nonlocal closing
+        nonlocal closing, opening
+
+        def ready():
+            drafts.purge()
+            data_refresh.start()
+            data_refresh.warm_rules = warm_rules
+            gate.start()
+            # hledger's background second check: one check now, then after each commit.
+            ledger_check.start()
+
+        async def finish_opening():
+            nonlocal opening
+            try:
+                await asyncio.to_thread(worker.opened)
+                if not worker.stop_event.is_set():
+                    await asyncio.to_thread(ready)
+                    opening = False
+            except Exception as exc:
+                # As when startup waits: nothing is served and the service manager retries.
+                logging.getLogger(__name__).exception("The ledger could not be opened")
+                app.state.start_failed(exc)
 
         *_, status = core_status(app_version())
         logging.getLogger("uvicorn.error").info("Rust core %s", status)
+        recovery = None
         if start_worker:
-            worker.start()
+            worker.start(wait=False)
+            if not worker.opened(while_busy=False):
+                opening = True
+                logging.getLogger("uvicorn.error").warning(
+                    "Another program is using the ledger; saves wait until it finishes"
+                )
+                with suppress(Exception):
+                    data_refresh.last_published()
+                recovery = asyncio.create_task(finish_opening())
         else:
             from format3_server import initialize
 
             initialize(
                 settings.ledger, drafts, retention=retention, statements=statements
             )
-        drafts.purge()
-        data_refresh.start()
-        data_refresh.warm_rules = warm_rules
-        gate.start()
-        # hledger's background second check: one check now, then after each commit.
-        ledger_check.start()
+        if not opening:
+            ready()
         monitor = asyncio.create_task(monitor_lock())
         try:
             yield
         finally:
             progress.close()
+            if recovery:
+                worker.stop_event.set()
+                await recovery
             with warm_lock:
                 closing = True
             monitor.cancel()
@@ -983,6 +1015,7 @@ def create_app(
     app.state.full_check = full_check
     app.state.ledger_check, app.state.sign_in = ledger_check, sign_in
     app.state.data_refresh = data_refresh
+    app.state.start_failed = lambda exc: None
 
     @app.get("/api/data-status")
     def data_status():
@@ -1180,6 +1213,16 @@ def create_app(
                 if not valid:
                     return JSONResponse({"detail": "Foreign Origin"}, status_code=403)
         endpoint = request.scope["path"]
+        if (
+            opening
+            and endpoint.startswith("/api/")
+            and (
+                request.method not in ("GET", "HEAD", "OPTIONS")
+                or endpoint not in ("/api/data-status", "/api/save-progress")
+                and not endpoint.startswith("/api/data/")
+            )
+        ):
+            return await ledger_busy(request, None)
         if (
             not endpoint.startswith("/api/")
             or endpoint
@@ -4064,4 +4107,12 @@ if __name__ == "__main__":
             app.state.drafts.save_progress.close()
             await super().shutdown(sockets)
 
-    Server(uvicorn.Config(app, host="127.0.0.1", port=config.port)).run()
+        def start_failed(self, exc):
+            self.failed = self.should_exit = True
+
+    server = Server(uvicorn.Config(app, host="127.0.0.1", port=config.port))
+    server.failed = False
+    app.state.start_failed = server.start_failed
+    server.run()
+    if server.failed:
+        sys.exit(3)  # As uvicorn does when startup fails.

@@ -42,7 +42,11 @@ def builder_identity(application):
     digest = hashlib.sha256()
     package = Path(agentexpense_core.__file__).parent
     for path in sorted(
-        [*package.glob("*.so"), *(application / "schema").glob("*.json")]
+        [
+            *package.glob("*.so"),
+            *(application / "schema").glob("*.json"),
+            *(application / "extensions").glob("*.json"),
+        ]
     ):
         digest.update(path.name.encode() + b"\0" + path.read_bytes())
     return digest.hexdigest()
@@ -145,7 +149,9 @@ class DataRefresh:
                 self.safe_write()
             LOG.warning("Dashboard startup refresh deferred", exc_info=True)
 
-    def start_reading(self):
+    def last_published(self):
+        """Take up the generation published before this start; it says it is stale until
+        `start` has compared it with the ledger. Reads no ledger data."""
         check_source(self.settings.dashboard_data, self.root)
         self.folder.mkdir(parents=True, exist_ok=True)
         record = {}
@@ -175,6 +181,10 @@ class DataRefresh:
                 self.force_version = 1
         except (OSError, ValueError, TypeError):
             pass
+        return record
+
+    def start_reading(self):
+        record = self.last_published()
         # An interrupted transaction keeps its old generation stale. A mismatch also
         # catches terminal commits made while the server was stopped.
         with ledger_lock(self.root, blocking=False):

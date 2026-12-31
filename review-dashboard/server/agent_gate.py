@@ -309,7 +309,6 @@ class AgentGate:
 
         adapter = get_adapter(settings)
         require_isolation(adapter, settings)
-        checked.pop(settings, None)
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
             prefix="expense-agent-gate-",

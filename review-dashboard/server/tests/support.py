@@ -54,7 +54,7 @@ def external_locks(*paths):
         try:
             if stdout.readline().strip() != "ready":
                 raise RuntimeError("External lock holder did not start")
-            yield
+            yield stdin.close  # Call it to release them early.
         finally:
             stdin.close()
             holder.wait(timeout=5)

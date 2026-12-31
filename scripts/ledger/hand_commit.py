@@ -9,6 +9,7 @@ from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import stat
@@ -27,6 +28,9 @@ IGNORED = {
     ".projection-complete",
     ".no-evidence",
 }
+# What an editor leaves beside a file it has open or saved. Emacs's `#name#` and `.#name`
+# mean unsaved changes, so they still stop a commit.
+EDITOR = re.compile(r".*~|\..*\.sw[a-p]|4913|\.DS_Store")
 NEXT = 'then run make commit m="…" by=user|agent'
 
 
@@ -37,7 +41,7 @@ def digests(tree):
         rel = path.relative_to(tree)
         if rel.parts[0] == ".format3" or rel.as_posix() in IGNORED:
             continue
-        if path.name in (".DS_Store", "expense_ledger.ledger.tmp"):
+        if EDITOR.fullmatch(path.name) or path.name == "expense_ledger.ledger.tmp":
             continue
         if path.is_symlink():
             raise ValueError(f"{rel} is a link; replace it with a copy of the file")
@@ -456,8 +460,9 @@ def finish(tree, files, saved, verb):
             kept / f"{BASE}.committed"
         )  # Not an open hand edit any more.
         print(
-            f"{verb} as change {change}, with the earlier version of {', '.join(late)}; "
-            f"your later changes are still in {kept}. Open a new hand edit to carry them over."
+            f"{verb} as change {change}. {', '.join(late)} changed again meanwhile, so {kept} "
+            "was kept. Compare it with a new hand edit, carry over what is missing, then "
+            "delete that folder."
         )
         return change
     shutil.rmtree(done)

@@ -13,7 +13,8 @@ from statement_readers import Registry, check_statement
 from statements import Statements
 from store import dump
 from audit import records
-from support import Fixture, meta, entry as store_entry, posting
+from format3_store import pinned_export
+from support import Fixture, meta, metadata, entry as store_entry, posting
 from cited_statement_fixtures import answer, file_bytes
 
 ACCOUNT = "Assets:Deposits:Cited Export"
@@ -185,7 +186,10 @@ class StatementReading(Fixture):
     def test_fifo_agent_read_apply_audit_and_opt_in_mapping(self):
         self.set_answers(answer(self.currency))
         sessions, session = self.session()
-        sessions.work(threading.Event())
+        # Only the agent's own view copies evidence; planning the checklist never does.
+        with patch("format3_store.pinned_export", wraps=pinned_export) as exports:
+            sessions.work(threading.Event())
+        self.assertEqual(exports.call_count, 1)
         result = sessions.get(session["id"])
         self.assertEqual(result["state"], "found", result.get("error"))
         self.assertTrue(result["agent_verified"])
@@ -598,9 +602,7 @@ class StatementReading(Fixture):
             ):
                 verify(read, source, self.meta)
 
-    def test_reading_reloads_concurrent_ledger_changes_and_locks_checklist_snapshot(
-        self,
-    ):
+    def test_reading_reloads_concurrent_ledger_changes_and_never_holds_up_a_save(self):
         from statements import fingerprint
         import fcntl, os
 
@@ -641,18 +643,17 @@ class StatementReading(Fixture):
             self.checkpoint("Fictional concurrent addition")
             return result
 
-        def locked_plan(*args, **kwargs):
+        def unlocked_plan(*args, **kwargs):
             fd = os.open(self.ledger / ".lock", os.O_RDWR)
             try:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 os.close(fd)
             return real_plan(*args, **kwargs)
 
         with (
             patch("agent.run", side_effect=concurrent_writer),
-            patch("statements.plan", side_effect=locked_plan),
+            patch("statements.plan", side_effect=unlocked_plan),
         ):
             sessions.work(threading.Event())
         result = sessions.get(s["id"])
@@ -664,6 +665,29 @@ class StatementReading(Fixture):
         self.assertIsNone(result["opening"])
         self.assertEqual(result["fingerprint"], fingerprint(self.ledger))
         self.assertEqual(len(self.calls()), 1)
+
+    def test_a_save_while_the_checklist_is_planned_plans_it_again(self):
+        from statement_rules import plan as real_plan
+
+        self.set_answers(answer(self.currency))
+        sessions, s = self.session()
+
+        def save_meanwhile(*args, **kwargs):
+            planned = real_plan(*args, **kwargs)
+            declarations = self.stored("data/accounts.json")
+            declarations["accounts"]["Expenses:Meanwhile"] = metadata(
+                "Expenses:Meanwhile"
+            )
+            dump(self.ledger / "data/accounts.json", declarations)
+            self.checkpoint("Fictional save while planning")
+            return planned
+
+        with patch("statements.plan", side_effect=save_meanwhile):
+            sessions.work(threading.Event())
+        result = sessions.get(s["id"])
+        self.assertEqual(result["state"], "found", result.get("error"))
+        self.assertTrue(sessions.needs_replan(result))
+        self.assertFalse(sessions.needs_replan(sessions.replan_pending(result)))
 
     def test_account_or_locale_change_during_reading_stops_before_matching(self):
 

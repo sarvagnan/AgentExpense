@@ -17,7 +17,13 @@ from confirmed_balances import BalanceRefusal, correction_locks, enforce_togethe
 from corrections import wire_entry
 from format3_server import after_commit
 from ledger_writer import LedgerWriter
-from replacements import check_documents, entry_hash, move_evidence, safe_evidence
+from replacements import (
+    check_documents,
+    citations,
+    entry_hash,
+    move_evidence,
+    safe_evidence,
+)
 from review import has_category, review_postings
 from rules_service import (
     CHANGE_SET,
@@ -129,9 +135,10 @@ def plan(settings, documents, lines, changes, *, check_source=safe_evidence, mov
         ) from None
     check_card_statements(documents, root)
     moves, used = [], set()
-    if move:
+    if move and any(old["date"] != after["date"] for old, after in changed):
+        cites = citations(documents)
         for old, after in changed:
-            moves += move_evidence(documents, root, old, after, used)
+            moves += move_evidence(documents, root, old, after, used, cites)
     return documents, moves
 
 

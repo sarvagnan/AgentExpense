@@ -303,12 +303,13 @@ def check(root: Path = ROOT) -> None:
         print(
             "WARNING: ledger.json does not list the fuel extension; data/fuel-log.json is ignored"
         )
+    format_command = f"run make format LEDGER_DIR={shlex.quote(str(root))}"
     manifest_path = root / "ledger.json"
     manifest_raw = manifest_path.read_bytes()
     if manifest_raw != serialize(
         manifest_path, read_json(manifest_path, raw=manifest_raw)
     ).encode("utf-8"):
-        raise ValueError("ledger.json is not canonical; run make format")
+        raise ValueError(f"ledger.json is not canonical; {format_command}")
     audit_records = records(root, check=True)
     print(f"Verified {len(audit_records)} audit lines")
     entry_ids = {
@@ -332,7 +333,7 @@ def check(root: Path = ROOT) -> None:
     for path, document in documents.items():
         if path.read_bytes() != canonical(parsed[path]).encode("utf-8"):
             raise ValueError(
-                f"{path.relative_to(root)} is not canonical; run make format"
+                f"{path.relative_to(root)} is not canonical; {format_command}"
             )
         if path.name in ("accounts.json", "recurring-settings.json"):
             continue

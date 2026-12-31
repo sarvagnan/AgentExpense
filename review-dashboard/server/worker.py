@@ -74,6 +74,8 @@ def draft_kind(draft):
     )
 
 
+# How often startup looks whether another program's ledger lock holds up recovery.
+OPENING_CHECK = 0.5
 # The page's visible-response limit: a call still waiting then says so.
 ANNOUNCE_AFTER = 0.1
 
@@ -327,7 +329,7 @@ class Worker:
             if signal:
                 signal.set()
 
-    def start(self):
+    def start(self, *, wait=True):
         self.lease = (self.drafts.root / ".worker.lock").open("a+b")
         try:
             fcntl.flock(self.lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -357,13 +359,27 @@ class Worker:
                 threading.current_thread() is not self.agent_thread
             )
         self.thread.start()
-        self.sqlite_ready.wait()
+        if wait:
+            self.opened()
+
+    def opened(self, *, while_busy=True):
+        """Wait for recovery and start the agent lane, or raise what recovery raised.
+
+        With `while_busy` False, stop waiting and return False once another program holds
+        the ledger lock: recovery still comes first, and the caller asks again."""
+        assert self.thread and self.agent_thread
+        while not self.sqlite_ready.wait(OPENING_CHECK):
+            if not while_busy and ledger_contended(
+                self.settings.ledger, external_only=True
+            ):
+                return False
         if self.sqlite_error:
             self.thread.join()
             self.lease.close()
             raise self.sqlite_error
         # After recovery: the lane takes queued agent work the loop leaves to it.
         self.agent_thread.start()
+        return True
 
     def recover_queue(self):
         self.drafts.purge()

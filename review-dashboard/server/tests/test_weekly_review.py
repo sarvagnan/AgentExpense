@@ -804,9 +804,26 @@ class WeeklyReviewTests(Fixture):
             self.start_review(weekly)
             self.finish_review(weekly, 40)
             self.assertEqual(weekly.status(0, 20)["history"][0]["status"], "completed")
-        for place in ("_published", "freeze_run", "run_batch", "issue_grant"):
+        for place in ("freeze_run", "run_batch", "issue_grant"):
             self.assertTrue(any(place in names for names in moved), place)
         self.assertEqual(adapter.run.call_count, 2)  # One batch and one report.
+
+    def test_looking_for_review_work_copies_no_export(self):
+        self.add()
+        self.checkpoint("Fictional payment before a tick")
+        with (
+            self.client(worker=False) as client,
+            patch("format3_store.pinned_export", side_effect=AssertionError),
+            patch(
+                "review_lookup.pinned_export", side_effect=AssertionError, create=True
+            ),
+        ):
+            weekly = client.app.state.worker.weekly
+            weekly.next_check = 0
+            with self.assertNoLogs(level="ERROR"):
+                weekly.tick()
+            _, _, rows = weekly.published()
+        self.assertEqual(rows, audit.records(self.view))
 
     def test_close_and_schedule_save_during_batch_stop_further_batches(self):
         for _ in range(4):

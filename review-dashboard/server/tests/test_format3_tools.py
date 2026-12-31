@@ -1,8 +1,9 @@
 """Outside the dashboard: the price job, verify, private checks and snapshots."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from datetime import date
+from functools import partial
 from importlib.util import module_from_spec, spec_from_file_location
 import io
 import json
@@ -18,6 +19,7 @@ from unittest.mock import patch
 
 from support import Fixture, entry, posting
 from audit import stamp
+import format3_snapshot
 from settings import APPLICATION
 from store import dump, read_json
 
@@ -426,6 +428,62 @@ class Format3ToolsTests(Fixture):
         state = verify_snapshot(snapshot)
         self.assertEqual(f"{state[1]}-{state[2]:020}", self.head())
         self.assertEqual(self.restore(snapshot), "River Ledger")
+
+    def test_pruning_goes_by_revision_and_a_damaged_snapshot_never_fails_it(self):
+        from format3_snapshot import MANIFEST, publish_snapshot
+        from ledger_lock import ledger_lock
+        from ledger_writer import LedgerWriter
+
+        self.activate_format3()
+        destination, published, errors = self.base / "backups", [], io.StringIO()
+        for name in ("River Ledger", "Cedar Ledger", "Fern Ledger"):
+            with LedgerWriter(self.ledger).session() as session:
+                rename(session, name)()
+            published.append(publish_snapshot(self.ledger, destination))
+        oldest, middle, newest = published
+        os.utime(oldest)  # Copied or touched later: its folder looks the newest.
+        damaged = destination / (oldest.name[:-16] + "0" * 16)
+        damaged.mkdir()
+        (damaged / MANIFEST).write_text("{")
+        with redirect_stderr(errors):
+            kept = publish_snapshot(self.ledger, destination, keep=2)
+        self.assertEqual(kept, newest)
+        self.assertEqual(
+            {path for path in destination.iterdir() if path.is_dir()},
+            {middle, newest, damaged},
+        )
+        self.assertIn(f"Kept {damaged.name}", errors.getvalue())
+        # Saves wait only for the copy, not while it is hashed and synced.
+        held = []
+
+        def hashed(generation, body=format3_snapshot.manifest_body):
+            with ledger_lock(self.ledger, blocking=False):
+                held.append(False)
+            return body(generation)
+
+        with patch.object(format3_snapshot, "manifest_body", hashed):
+            publish_snapshot(
+                self.ledger, destination, lock=partial(ledger_lock, self.ledger)
+            )
+        self.assertEqual(held, [False])
+
+    def test_the_snapshot_command_says_a_folder_of_files_must_be_converted(self):
+        done = subprocess.run(
+            [
+                sys.executable,
+                str(self.application / "scripts/ledger/format3_snapshot.py"),
+                "publish",
+                "--root",
+                str(self.ledger),
+                "--destination",
+                str(self.base / "backups"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn("Convert it with AgentExpense 0.3.17", done.stderr)
 
     def test_a_snapshot_taken_during_a_save_holds_one_whole_revision(self):
         from format3_snapshot import MANIFEST, publish_snapshot

@@ -571,7 +571,7 @@ pub(super) fn copy_export(
     for (path, digest, size) in files {
         let source = checked_path(root, &path)?;
         let output = checked_path(target, &path)?;
-        dirs_mode(output.parent().expect("evidence path has parent"), !share)?;
+        dirs_mode(output.parent().expect("evidence path has parent"), false)?;
         if !share || !link_export(&source, &output)? {
             fs::copy(source, &output)?;
         }

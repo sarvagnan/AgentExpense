@@ -451,7 +451,8 @@ class GateTests(unittest.TestCase):
 
         self.configure(probe_mode="slow")
         with (
-            patch.object(worker, "start", side_effect=waiting.start),
+            patch.object(worker, "start", side_effect=lambda **_: waiting.start()),
+            patch.object(worker, "opened", return_value=True),
             patch.object(worker, "close", side_effect=close_worker),
         ):
             with TestClient(app):
@@ -671,6 +672,7 @@ class GateTests(unittest.TestCase):
         self.assertIsNone(status_details(settings)["adapter"]["program_problem"])
 
     def test_self_update_runs_the_gate_again_and_is_never_used_unchecked(self):
+        from adapters import adapter_version, require_checked
         from adapters.base import AdapterError
         from adapters.codex import Codex
 
@@ -695,7 +697,16 @@ class GateTests(unittest.TestCase):
         ):
             Codex(settings).run(task)
         popen.assert_not_called()
-        gate.require_ready()
+
+        # A run on another thread is refused while the new program is still being checked.
+        def during_the_check(*args, **kwargs):
+            with self.assertRaisesRegex(AdapterError, "updated while it was in use"):
+                require_checked(settings, "codex")
+            return adapter_version(*args, **kwargs)
+
+        with patch("adapters.adapter_version", side_effect=during_the_check) as asked:
+            gate.require_ready()
+        asked.assert_called_once()
         self.assertEqual(len(self.checks(["debug"])), 2)
         self.assertEqual(len(self.checks(["exec"])), 2)
         # An untested version that passes is used and named; one that fails is paused.

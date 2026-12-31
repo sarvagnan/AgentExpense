@@ -21,9 +21,12 @@ An older ledger of JSON files has no snapshots:
 make snapshot DEST=/path/to/backups/expenses KEEP=1
 ```
 
-This waits for the ledger lock, so it never starts in the middle of a save. It
-publishes a checked snapshot in `DEST` and prints its path. `KEEP=1` then removes
-older snapshots of the same ledger from `DEST`; leave it out to keep them all.
+This waits for the ledger lock, so it never starts in the middle of a save, and holds
+it only while it copies. It publishes a checked snapshot in `DEST` and prints its path.
+`KEEP=1` then removes older snapshots of the same ledger from `DEST`; leave it out to
+keep them all. The newest are those with the latest changes, whatever the dates of their
+folders. An older snapshot that cannot be read or removed stays and is named; the new one
+is complete all the same.
 `DEST` must be absolute. Point your backup tool at `DEST`, and leave the live
 ledger folder out of the backup (or exclude `ledger.sqlite3*`, `.format3/` and
 `drafts/`). Use a `DEST` of its own: the sync folder below keeps only one snapshot

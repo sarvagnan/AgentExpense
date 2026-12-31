@@ -179,6 +179,7 @@ def removal(root, documents, lines, entry, link):
 
 
 def correction(root, documents, before, after, lines, chosen, due, schedule):
+    from recurring import words
     from rules_service import (
         ignored_entries,
         not_counted,
@@ -188,8 +189,20 @@ def correction(root, documents, before, after, lines, chosen, due, schedule):
 
     actual = entries(documents)
     dismissed = not_counted(root, documents, actual, lines)
+    # The core asks only about the rule's own payments, and those without a link that share
+    # a word with its description. The others would cost a change set the whole ledger each time.
+    identity = before["rule"]["id"]
+    rules = documents[root / "data/forecast.json"]
+    named = words(next(r for r in rules if r["id"] == identity)["description"])
     counted = with_second_links(actual, lines)
-    facts = ledger_facts(root, documents, counted, dismissed, before)
+    # Both listings of a combined payment: the core reads its amount only for the first.
+    own = {e["id"] for e in counted if e["rule"] and e["rule"]["id"] == identity}
+    counted = [
+        e
+        for e in counted
+        if e["id"] in own or not e["rule"] and named & words(e["description"])
+    ]
+    facts = ledger_facts(root, documents, counted, dismissed, before, after)
     facts["skipped"] = skipped_facts(lines, [before, *actual])
     outcome = effect(
         {

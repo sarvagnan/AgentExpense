@@ -26,7 +26,6 @@ from draft_time import client_context, ensure_context
 from settings import APPLICATION
 from transactions import Transaction
 from write_plan import WriteInputs
-from ledger_lock import ledger_lock
 from ledger_writer import StoreBusy
 from save_progress import observe_lock
 from store import load, entries, empty_entry, new_id, posting as store_posting
@@ -281,7 +280,6 @@ class Statements:
     def __init__(self, settings):
         self.settings = settings
         self.root = settings.ledger / "drafts/statements"
-        self._view = threading.local()
         self.root.mkdir(parents=True, exist_ok=True)
         # Server order: ledger lock → drafts.mutex → statements.mutex. Never
         # acquire the ledger lock or drafts.mutex while holding this mutex.
@@ -297,36 +295,19 @@ class Statements:
 
     @property
     def ledger(self):
-        """Where documents are read: the ledger, or the export `committed` pinned for this thread."""
-        return getattr(self._view, "root", None) or self.settings.ledger
-
-    @contextmanager
-    def committed(self, *, fresh=False):
-        """Format 3 reads a pinned export; its checklist pin is taken first, so never newer.
-
-        An inner use keeps the outer export, unless it asks for a fresh one."""
-        outer = getattr(self._view, "root", None), getattr(self._view, "pin", None)
-        if outer[0] and not fresh:
-            yield
-            return
-        from format3_store import pinned_export
-
-        pin = fingerprint(self.settings.ledger)
-        with pinned_export(self.settings.ledger) as export:
-            self._view.root, self._view.pin = export, pin
-            try:
-                yield
-            finally:
-                self._view.root, self._view.pin = outer
-
-    def current_fingerprint(self):
-        return getattr(self._view, "pin", None) or fingerprint(self.settings.ledger)
+        return self.settings.ledger
 
     def documents(self, *paths):
         """Committed documents keyed by ledger path (format 3 reads the store)."""
         from read_cache import committed_inputs
 
         return committed_inputs(self.settings.ledger, list(paths) or None)[1]
+
+    def pinned_documents(self):
+        """A checklist's pin and the documents it plans from. The pin is read first, so it is
+        never newer than them: a save in between only plans the checklist again."""
+        pin = fingerprint(self.settings.ledger)
+        return pin, self.documents()
 
     @contextmanager
     def locked(self):
@@ -477,9 +458,8 @@ class Statements:
             before = self.get(session["id"], include_discarded=True)
             if not self.needs_replan(before):
                 return before
-            # Read before the documents, so the checklist's pin is never newer than them.
-            current = fingerprint(self.settings.ledger)
-            session = self.replanned(deepcopy(before), self.documents(), current)
+            current, documents = self.pinned_documents()
+            session = self.replanned(deepcopy(before), documents, current)
             with self.mutex:
                 latest = self.get(session["id"], include_discarded=True)
                 if latest != before:
@@ -742,10 +722,6 @@ class Statements:
         ) == session.get("generation", 0)
 
     def read(self, session, *, cancel=None):
-        with self.committed():
-            self._read(session, cancel)
-
-    def _read(self, session, cancel):
         if not self.current_generation(session):
             return
         suffix = session.get("file_suffix", ".pdf")
@@ -754,7 +730,8 @@ class Statements:
 
         safe_source(self.settings.ledger, path)
         registry = Registry(self.settings.ledger)
-        metadata = load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"]
+        pin, documents = self.pinned_documents()
+        metadata = dict(documents[self.ledger / "data/accounts.json"]["accounts"])
         assigned = session.get("assigned_account")
         if assigned and session.get("reader_config"):
             config = deepcopy(session["reader_config"])
@@ -786,7 +763,6 @@ class Statements:
             ]
             if not personal:
                 return self.read_card(session, cancel=cancel)
-        documents = load(self.ledger)
         candidates = []
         for account, meta in metadata.items():
             config = meta.get("statement") or {}
@@ -869,9 +845,9 @@ class Statements:
             )
             self.put(session)
             return
-        self.finish_read(session, statement, account, documents, meta)
+        self.finish_read(session, statement, account, pin, documents, meta)
 
-    def finish_read(self, session, statement, account, documents, meta):
+    def finish_read(self, session, statement, account, pin, documents, meta):
         statements = documents[self.ledger / "data/card-statements.json"]
         filed = next(
             (
@@ -890,7 +866,7 @@ class Statements:
         previous = max(previous, key=lambda s: s["end"]) if previous else None
         if previous and statement["periodEnd"] <= previous["end"]:
             raise ValueError("This statement predates the latest filed statement.")
-        start_date = read_manifest(self.ledger).get("startDate")
+        start_date = documents[self.ledger / "ledger.json"].get("startDate")
         opening = opening_anchor(documents, statement, start_date, account, str)
         initial_checks = []
         previous_balance = (
@@ -933,7 +909,7 @@ class Statements:
             extraction="agent" if session.get("agent_verified") else "reader",
             opening=opening_entry,
             plan=checklist,
-            fingerprint=self.current_fingerprint(),
+            fingerprint=pin,
         )
         duplicates = [
             other
@@ -973,7 +949,7 @@ class Statements:
         session["agent_requested"] = True
         from statement_reading import verify, learn_mapping
 
-        documents = load(self.ledger)
+        documents = self.documents("data/accounts.json", "ledger.json")
         metadata = documents[self.ledger / "data/accounts.json"]["accounts"]
         account = session.get("assigned_account")
         candidates = [
@@ -993,7 +969,8 @@ class Statements:
         path = self.folder(session["id"]) / (
             "read" + session.get("file_suffix", ".pdf")
         )
-        locale = meta.get("locale") or read_manifest(self.ledger).get("locale", "en")
+        manifest = documents[self.ledger / "ledger.json"]
+        locale = meta.get("locale") or manifest.get("locale", "en")
         task = dict(
             statement_reading=dict(
                 path=str(path), account=meta, locale=locale, currency_check=False
@@ -1106,41 +1083,37 @@ class Statements:
             )
             self.put(session)
             return
-        # A model reading can outlast a cooperating CLI/price writer. Match a
-        # fresh snapshot and bind its fingerprint under the same ledger lock;
-        # never bless an old checklist with the new store's fingerprint.
-        with ledger_lock(self.settings.ledger), self.committed(fresh=True):
-            if not self.current_generation(session):
-                return
-            documents = load(self.ledger)
-            current = documents[self.ledger / "data/accounts.json"]["accounts"].get(
-                account
+        # A model reading can outlast a save. Plan from the ledger as it is now; a save
+        # after this pin plans the checklist again, and Apply checks everything.
+        if not self.current_generation(session):
+            return
+        pin, documents = self.pinned_documents()
+        current = documents[self.ledger / "data/accounts.json"]["accounts"].get(account)
+        current_locale = (current or {}).get("locale") or documents[
+            self.ledger / "ledger.json"
+        ].get("locale", "en")
+        if current != meta or current_locale != locale:
+            raise ValueError(
+                "The statement account or locale changed during the reading. Read this file again before continuing."
             )
-            current_locale = (current or {}).get("locale") or read_manifest(
-                self.ledger
-            ).get("locale", "en")
-            if current != meta or current_locale != locale:
-                raise ValueError(
-                    "The statement account or locale changed during the reading. Read this file again before continuing."
-                )
-            mapping = learn_mapping(
-                answer, task["_statement_source"], statement, current, locale
-            )
-            statement.update(
-                account=account,
-                accountLabel=current.get("label") or account.split(":")[-1],
-                accountAssigned=True,
-            )
-            session.update(
-                agent_verified=True,
-                agent_answer=answer,
-                source_hash=sha256(path.read_bytes()).hexdigest(),
-                learning=mapping,
-                learn_mapping=False,
-                reader="agent",
-                reader_name="the agent",
-            )
-            self.finish_read(session, statement, account, documents, current)
+        mapping = learn_mapping(
+            answer, task["_statement_source"], statement, current, locale
+        )
+        statement.update(
+            account=account,
+            accountLabel=current.get("label") or account.split(":")[-1],
+            accountAssigned=True,
+        )
+        session.update(
+            agent_verified=True,
+            agent_answer=answer,
+            source_hash=sha256(path.read_bytes()).hexdigest(),
+            learning=mapping,
+            learn_mapping=False,
+            reader="agent",
+            reader_name="the agent",
+        )
+        self.finish_read(session, statement, account, pin, documents, current)
 
     def learn(self, identity, enabled):
         with self.mutex:
@@ -1170,7 +1143,7 @@ class Statements:
             return
         if text is not None and not recognised(text):
             return self.read_agent(session, cancel=cancel)
-        documents = load(self.ledger)
+        pin, documents = self.pinned_documents()
         statements = documents[self.ledger / "data/card-statements.json"]
         account = session.get("assigned_account")
         if text is not None and not account:
@@ -1271,7 +1244,7 @@ class Statements:
             ),
             None,
         )
-        start_date = read_manifest(self.ledger).get("startDate")
+        start_date = documents[self.ledger / "ledger.json"].get("startDate")
         # An opening balance already covers pre-start card rows. Use explicit
         # balance-style membership for this import and its subsequent statements;
         # previously filed card summaries and journal comments remain untouched.
@@ -1334,7 +1307,7 @@ class Statements:
                 state="found",
                 opening=opening,
                 plan=checklist,
-                fingerprint=self.current_fingerprint(),
+                fingerprint=pin,
             )
             duplicates = sorted(
                 (
@@ -1494,31 +1467,29 @@ class Statements:
             )
 
             def current():
-                documents = load(self.ledger)
+                pin, documents = self.pinned_documents()
                 meta = documents[self.ledger / "data/accounts.json"]["accounts"][
                     account
                 ]
-                locale = meta.get("locale") or read_manifest(self.ledger).get(
-                    "locale", "en"
-                )
-                return documents, meta, locale
+                locale = meta.get("locale") or documents[
+                    self.ledger / "ledger.json"
+                ].get("locale", "en")
+                return pin, documents, meta, locale
 
-            with self.committed():
-                _, meta, locale = current()
-                source = cited_source(path, meta)
-                statement = verify(s["agent_answer"], source, meta, locale)
+            *_, meta, locale = current()
+            source = cited_source(path, meta)
+            statement = verify(s["agent_answer"], source, meta, locale)
             statement.update(
                 account=account,
                 accountLabel=meta.get("label") or account.split(":")[-1],
                 accountAssigned=True,
             )
-            with ledger_lock(self.settings.ledger), self.committed(fresh=True):
-                documents, *latest = current()
-                if latest != [meta, locale]:
-                    raise ValueError(
-                        "The statement account or locale changed during the reading. Read this file again before continuing."
-                    )
-                self.finish_read(s, statement, account, documents, meta)
+            pin, documents, *latest = current()
+            if latest != [meta, locale]:
+                raise ValueError(
+                    "The statement account or locale changed during the reading. Read this file again before continuing."
+                )
+            self.finish_read(s, statement, account, pin, documents, meta)
         else:
             self.read(s)
         latest = self.get(s["id"], include_discarded=True)
@@ -1848,6 +1819,13 @@ class Statements:
         except Exception as exc:
             if stop_event.is_set() and s["state"] == "reading":
                 s.update(error=None, waiting=None)
+                self.put(s)
+                return True
+            if s["state"] == "applied":
+                # The statement is saved: only tidying after it failed. Startup repeats that.
+                logging.getLogger(__name__).exception(
+                    "Filing after a saved statement was deferred"
+                )
                 self.put(s)
                 return True
             if (
