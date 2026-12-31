@@ -386,12 +386,30 @@ class StatementApply(WriteCase):
                     )
 
     def test_an_identical_file_a_statement_cannot_name_is_left_alone(self):
+        for family, others in (
+            ("card", ["By hand.PDF"]),
+            ("bank", ["export.csv~", "Acct. 1234 export"]),
+        ):
+            for other in others:
+                with self.subTest(other=other):
+                    self.case(family)
+                    data, name = self.upload()
+                    path = self.ledger / f"Bills/{END}/{other}"
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(data)
+                    applied = self.write(self.apply)
+                    self.assertEqual(applied["result"]["source"], f"Bills/{END}/{name}")
+
+    def test_a_pdf_statement_with_a_capital_extension_is_filed(self):
         self.case("card")
-        data, name = self.upload()
-        other = self.ledger / f"Bills/{END}/By hand.PDF"
-        other.parent.mkdir(parents=True)
-        other.write_bytes(data)
-        applied = self.write(self.apply)
+        _, name = self.upload()
+        create = Statements.create
+
+        def capital(sessions, data, name):
+            return create(sessions, data, name.removesuffix(".pdf") + ".PDF")
+
+        with patch.object(Statements, "create", capital):
+            applied = self.write(self.apply)
         self.assertEqual(applied["result"]["source"], f"Bills/{END}/{name}")
 
     def test_card_apply_refuses_an_existing_reconciliation(self):

@@ -116,6 +116,20 @@ async function checkRules({
   await expect(guess().getByRole("status")).toHaveText("Suggestions are catching up.");
   await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
   await expect(bar).toContainText("Not ready yet. The card says why.");
+  // Typing on leaves that text in place instead of switching it on every key.
+  await bar.evaluate((node) => {
+    window.barTexts = new Set();
+    new MutationObserver(() => window.barTexts.add(node.innerText)).observe(node, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  await words().pressSequentially("now", { delay: 400 });
+  assert.deepEqual(
+    (await page.evaluate(() => [...window.barTexts])).filter((text) => text.includes("at once")),
+    [],
+  );
   await page.unroute(matchCall);
   await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await expect(bar).toContainText("Added at once, without the agent.");

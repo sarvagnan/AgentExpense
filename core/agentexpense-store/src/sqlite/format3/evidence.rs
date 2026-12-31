@@ -331,11 +331,11 @@ impl Prepared {
                 && let file = checked_path(root, path)?
                 && file.exists()
             {
-                // On a disk that ignores case, the new name can be the old file itself.
-                if let Some(old) = &op.old
-                    && owns_install(&checked_path(root, old)?, &file)?
-                {
-                    return Err(invalid("Evidence destination already exists"));
+                // On a disk that ignores case, the new name can be a file this save removes.
+                for old in intents.iter().filter_map(|other| other.old.as_ref()) {
+                    if owns_install(&checked_path(root, old)?, &file)? {
+                        return Err(invalid("Evidence destination already exists"));
+                    }
                 }
                 // A running backup still reads this retired file; recovery then removes it.
                 if tx.query_row(
@@ -860,8 +860,22 @@ pub(super) mod tests {
             target: new.into(),
         }];
         assert!(Prepared::copy(&db, &version, &root, "rename", &operation, &host).is_err());
+        // Files with the same bytes can swap partners, so another operation removes the file.
+        let twin = "Bills/twin.pdf";
+        fs::write(root.join(twin), b"abc").unwrap();
+        let swapped = [
+            EvidenceOperation::Move {
+                source: twin.into(),
+                target: new.into(),
+            },
+            EvidenceOperation::Move {
+                source: old.into(),
+                target: "Bills/copy.pdf".into(),
+            },
+        ];
+        assert!(Prepared::copy(&db, &version, &root, "swap", &swapped, &host).is_err());
         recover(&db, &version, &root, &host, None).unwrap();
-        for name in [old, new] {
+        for name in [old, new, twin] {
             assert_eq!(fs::read(root.join(name)).unwrap(), b"abc");
         }
         fs::remove_dir_all(root).unwrap();

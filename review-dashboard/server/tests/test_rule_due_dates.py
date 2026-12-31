@@ -88,6 +88,18 @@ class RuleDueDateTests(RuleLedger):
         march = self.dated(MONTHS[0])
         self.assertEqual(self.correct(march, date="2026-03-20", kept=True), MONTHS[-1])
 
+    def test_a_payment_moved_within_its_due_date_keeps_the_date_reached(self):
+        """Catch up passed October, whose late payment has no link."""
+        for every, linked, late, due, moved in (
+            ("month", "2026-09-15", "2026-11-03", "2026-11-15", "2026-09-16"),
+            ("year", "2025-06-15", "2026-12-20", "2027-06-15", "2025-06-16"),
+        ):
+            with self.subTest(every=every):
+                self.fresh_ledger()
+                self.seed_payments(self.scheduled(due, every), [linked], [late])
+                paid = self.dated(linked)
+                self.assertEqual(self.correct(paid, date=moved, kept=True), due)
+
     def test_a_later_linked_payment_keeps_the_date_too(self):
         for remove in (self.drop, self.delete):
             with self.subTest(by=remove.__name__):

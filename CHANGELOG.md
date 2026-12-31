@@ -35,6 +35,8 @@ that fails and keep its output.
 - Restoring payments from **Trash** never makes a skipped due date due again. If another payment covers the due date by now, the restored one comes back without its link to the rule, and the page says so.
 - Changing the category of payments together with their rule keeps their links, also when an amount differs from the rule. Changing several payments without their rule gives the same next due date in whatever order you selected them.
 - A statement whose file is already in `Bills/` can be saved. The filed copy is used, and a different file with the same name no longer stops it.
+- A PDF statement whose file name ends in `.PDF` can be saved.
+- A hand edit that renames a file in `Bills/` only by upper or lower case is refused on a Mac, instead of losing the file.
 - Saving no longer waits, or is refused as busy, while a statement is open in **Queue**. After a ledger change, the message says whether to open the statement again or upload it again.
 - A receipt that waits to be read is still read after its entry's date changes, and a saved bill's file is no longer read as the receipt. A receipt question shows the entry as it is now and goes away when an edit has settled it.
 - Files can no longer be attached to or removed from an edit while it is being saved.

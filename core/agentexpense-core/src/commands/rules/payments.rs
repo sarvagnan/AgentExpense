@@ -653,19 +653,21 @@ impl Ledger {
             let due = Schedule::from_rule(rule)?.occurrence(0)?;
             set_date(rule, due.value());
         }
-        self.settle(rule, &held, link, others)
+        self.settle(rule, &held, link, others, false)
     }
 
     /// A changed payment never sends its rule back to a due date that the payments still
     /// counting for the rule have passed: the first date after them is the earliest. A
     /// skipped date stays skipped. `link` is the changed payment's: one without a link for
-    /// that same due date does not pay it. Returns whether such payments moved the rule on.
+    /// that same due date does not pay it. `stays` says it still pays the date it paid before,
+    /// so nothing became unpaid. Returns whether such payments moved the rule on.
     fn settle(
         &self,
         rule: &mut Value,
         held: &Value,
         link: &Value,
         others: &[&Value],
+        stays: bool,
     ) -> Result<bool, Refusal> {
         let due = Day::parse(&rule["date"])?;
         let mut passed = None;
@@ -676,9 +678,9 @@ impl Ledger {
                 let paid = if entry["rule"]["id"] == rule["id"] {
                     Day::parse(&entry["rule"]["occurrence"])?
                 } else if self.counts(entry, held) {
-                    // One nearest the date the rule waits for never moved it on, so it proves nothing.
+                    // One nearest the date the rule waits for proves nothing about earlier dates.
                     let paid = schedule.period(Day::parse(&entry["date"])?)?;
-                    if paid == own || paid >= Day::parse(&held["date"])? {
+                    if paid == own || !stays && paid >= Day::parse(&held["date"])? {
                         continue;
                     }
                     paid
@@ -1268,7 +1270,8 @@ pub fn correction(ledger: &mut Ledger, input: Correction) -> Result<Value, Refus
             Schedule::from_rule(&rule)?
                 .advance(&mut rule, Day::parse(&json!(paid_through(latest)))?)?;
         }
-        ledger.settle(&mut rule, &ledger.rules[index], &after["rule"], &others)?;
+        let (held, stays) = (&ledger.rules[index], after["rule"] == *link);
+        ledger.settle(&mut rule, held, &after["rule"], &others, stays)?;
     }
     if varying {
         // A payment that covers two rules is listed again for its second one. Its whole

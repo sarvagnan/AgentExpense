@@ -109,8 +109,9 @@ def statement_target(root, ledger, end, name, upload):
     pdf = Path(name).suffix.lower() == ".pdf"
 
     def citable(path):
-        # A statement needs an extension, and a PDF exactly this one.
-        return path.suffix == ".pdf" if pdf else bool(path.suffix)
+        # A statement needs a plain extension, and a PDF exactly this one.
+        kind = path.suffix[1:]
+        return kind == "pdf" if pdf else kind.isascii() and kind.isalnum()
 
     def same_file(folder):
         for path in sorted(folder.glob("*"), key=lambda path: path.name != name):
@@ -128,7 +129,8 @@ def statement_target(root, ledger, end, name, upload):
         normalize("NFC", str(export / path.name).casefold()) for path in live.glob("*")
     }
     chosen = Path(name)
-    target = reserve_evidence_path(export, chosen.stem, chosen.suffix, used)
+    suffix = ".pdf" if pdf else chosen.suffix
+    target = reserve_evidence_path(export, chosen.stem, suffix, used)
     return target, upload, False
 
 

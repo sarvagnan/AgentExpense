@@ -45,7 +45,7 @@ function UsualActions({
   /** What the bar says when nothing is missing. */
   done: [string, string];
   disabled: boolean;
-  /** The card says why the action stays off for now. Typing alone never sets this. */
+  /** The card says why the action stays off for now. Typing never changes this. */
   waiting: boolean;
   describedBy?: string;
   onAdd: () => void;
@@ -184,7 +184,7 @@ export function RuleGuess({
   const catchingUp = current && live.result.fresh === false;
   const matchStatus = (
     <p className="live-hint rule-match-status" role="status">
-      {matchError || (catchingUp && "Suggestions are catching up.")}
+      {matchError || source.error || (catchingUp && "Suggestions are catching up.")}
     </p>
   );
   const attached = c.draft?.files.length || 0,
@@ -306,7 +306,7 @@ export function RuleGuess({
           currency={currency}
           initialDate={c.built.fields.date?.value}
           bar={bar}
-          waiting={!!matchError || catchingUp}
+          waiting={!!matchError || !!source.error || live?.result.fresh === false}
           disabled={
             c.previewText !== c.form.text ||
             !fresh ||

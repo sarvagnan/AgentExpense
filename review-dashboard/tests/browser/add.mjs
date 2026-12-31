@@ -198,6 +198,7 @@ export async function runAdd({
   await visibleAboveBar(open);
   // Firefox on Linux can keep a small visual viewport offset after the tall card closes. It
   // draws the page with that offset, but Playwright's pointer ignores it. A scroll clears it.
+  assert.equal(await page.evaluate(() => scrollY), 0);
   await page.evaluate(() => {
     scrollTo(0, 1);
     scrollTo(0, 0);

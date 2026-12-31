@@ -8,6 +8,40 @@ import { loadPublishedData } from "./load-data.mjs";
 const EXIT = "Agent exited 1; output withheld",
   QUESTION =
     "Update the rule from this payment? Amount from 499 INR to 549 INR. Date from 2026-03-05 to 2026-03-15.";
+/** Its own entry, because one of the fictional ledgers has none. */
+const BOUGHT = {
+  id: "b".repeat(16),
+  currency: "INR",
+  date: "2026-03-15",
+  originalDate: "2026-03-15",
+  month: "2026-03",
+  status: "Cleared",
+  description: "Garden seeds",
+  kind: "Expense",
+  displayType: "Expense",
+  amount: 549,
+  signedExpense: 549,
+  category: "Garden",
+  ledgerAccount: "Expenses:Garden",
+  paymentAccount: "Assets:Cash",
+  paymentLabel: "Cash",
+  reimbursementGroup: "",
+  reimbursementLabel: "",
+  reimbursementParty: "",
+  reimbursementAmount: 0,
+  sources: [],
+  source: "",
+  sourceKind: "User confirmed",
+  sourceReference: "",
+  classification: "",
+  originalAmount: "",
+  fuelLog: null,
+  postings: [
+    { account: "Expenses:Garden", amount: 549, currency: "INR", label: "Garden" },
+    { account: "Assets:Cash", amount: -549, currency: "INR", label: "Cash" },
+  ],
+  extensions: {},
+};
 
 test("Just added, Fix in words and entry details hide exit codes and write rule questions as Queue does", async () => {
   const server = await createTestServer();
@@ -50,11 +84,10 @@ test("Just added, Fix in words and entry details hide exit codes and write rule 
     assert.doesNotMatch(words(EXIT), /exited/);
     assert.match(words("The amount is missing"), /The amount is missing/);
 
-    const [transaction] = data.dashboard.transactions;
     const details = renderToStaticMarkup(
       createElement(TransactionDetails, {
         transaction: {
-          ...transaction,
+          ...BOUGHT,
           provenance: {
             text: "Garden seeds",
             time: "2026-03-15T10:00:00+05:30",
