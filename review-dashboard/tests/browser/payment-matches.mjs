@@ -155,4 +155,7 @@ async function checkPaymentMatches({
   await dismissed.check();
   await expect(dismissed).toBeChecked();
   record("payment dismissal, Undo, variable toggle during save and manual choice after reload");
+  // A run of both widths continues on this ledger, so the persona's own rules come back.
+  await quiesce();
+  await control("reset-review", {});
 }
