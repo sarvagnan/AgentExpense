@@ -106,6 +106,33 @@ test("Just added, Fix in words and entry details hide exit codes and write rule 
         onClose() {},
       }),
     );
+    const { OpeningGap } = await server.ssrLoadModule("/app/live/statement-detail.tsx"),
+      entry = { id: "e1", date: "2026-10-01", description: "Interest", amount: "75.00" },
+      gap = (values) =>
+        renderToStaticMarkup(
+          createElement(OpeningGap, {
+            gap: {
+              statement: "14575.00",
+              ledger: "14500.00",
+              difference: "75.00",
+              currency: "INR",
+              start: "2026-10-01",
+              entry: null,
+              ...values,
+            },
+          }),
+        ).replace(/<[^>]+>/g, "");
+    assert.match(gap(), /differ by ₹75\.00.*opens at ₹14,575\.00.*has ₹14,500\.00 before/);
+    assert.match(gap(), /Add or correct what is missing/);
+    assert.match(
+      gap({ entry: { ...entry, move_to: "2026-09-30" } }),
+      /Interest \(₹75\.00.*counts it before this statement\. Change its date to .*30/,
+    );
+    assert.match(
+      gap({ entry: { ...entry, move_to: "2026-10-02" } }),
+      /counts it in this statement/,
+    );
+
     for (const html of [
       added({ state: "question", questions: [{ question: QUESTION, answer: null }] }),
       details,

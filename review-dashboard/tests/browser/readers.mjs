@@ -51,6 +51,18 @@ export async function runReaderWorkflows({
     });
     await expect(page.locator(".pending-upload")).toHaveCount(0);
     await expect(page.locator(".file-interpretation")).toContainText("Statement");
+    if (extension === "csv") {
+      // Words without an amount are about the file. With one they are an expense of their own.
+      const words = page.locator("#expense-words"),
+        understood = page.locator(".understood-body");
+      await words.fill("Fern lunch 12");
+      await expect(understood).toContainText("Your words become a separate expense.");
+      await words.fill("The new export");
+      await expect(understood).toContainText("Your words only describe the statement.");
+      await expect(understood.getByRole("group", { name: "Expense details" })).toHaveCount(0);
+      await overflow("words beside a statement");
+      await snap("add-statement-words");
+    }
     const next = page.getByRole("button", { name: "Continue", exact: true });
     const ready = await next.boundingBox();
     await next.click();
@@ -58,6 +70,7 @@ export async function runReaderWorkflows({
     const { y } = await next.boundingBox();
     assert.ok(Math.abs(y - ready.y) < 1, `Continue stays put as reading starts: ${ready.y} ${y}`);
     let session = await foundStatement(expect, get, name, 30000);
+    assert.deepEqual(await get("drafts?include_added=true"), []);
     assert.equal(session.statement.account, config.account);
     assert.equal(session.statement.readerName, config.reader);
     assert.ok(session.checks.every((c) => c.ok));

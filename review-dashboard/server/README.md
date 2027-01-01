@@ -797,7 +797,9 @@ it queues the expense draft (queued at Continue time) and opens statement sessio
 without waiting for the worker. Only a staged new statement account takes a FIFO
 turn, because it commits; a page that sends `X-Save-Attempt` hears "Waiting for the
 earlier action." after 100 ms of waiting. Each statement file gets its own existing statement session. Receipts and
-expense words stay together in the expense draft. The response supplies both sets
+expense words stay together in the expense draft. With only statement files attached,
+words are an expense only when they have an amount besides account names, dates and
+periods (`words_have_amount`); otherwise they describe the statement. The response supplies both sets
 of IDs. A failed reading leaves its file available while other sessions continue;
 `POST /api/statements/{id}/retry` retries a failed reading. Ambiguous PDFs require
 Statement / Receipt; currency mismatches require a matching account or a staged

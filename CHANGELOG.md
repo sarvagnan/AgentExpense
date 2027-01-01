@@ -27,6 +27,8 @@ that fails and keep its output.
 - **Add as usual** and **Save bill** clear **Add** as soon as the server accepts the payment. If it can't be saved, the words and files come back, unless you have started the next item.
 - A receipt date such as 04/05/2026 is read the way your ledger's country writes dates.
 - In **Finish it yourself**, choosing an income category makes the payment money coming in.
+- In **Add**, words beside a statement file describe the statement. They become a separate expense only when they have an amount, and **Add** says so before you continue.
+- When an account's first statement opens at another balance than the ledger has, **Queue** shows both balances and, when one entry makes up the difference, names it with the date that settles it. **Retry reading** is now in **Queue** too.
 - **Explorer** says how many entries **Select all** covers, and keeps the selection on screen in an empty month.
 - **Add** understands currency words such as "12 dollars", and "dinner for 4" is no longer the price.
 - Snapshots hold up saves for a few seconds at most on a large ledger, instead of about half a minute.

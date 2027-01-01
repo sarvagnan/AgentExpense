@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
+from decimal import Decimal
 import threading
 import unittest
 from unittest.mock import patch
@@ -636,6 +637,75 @@ class BankApply(Fixture):
                     sessions.read(session)
                 plan.assert_not_called()
                 run.assert_not_called()
+
+    def test_a_first_statement_says_which_entry_makes_its_opening_differ(self):
+        sessions = self.setup_bank()
+        opening = self.load()[self.ledger / "data/expenses/2026.json"][0]
+        opening["date"] = "2025-12-01"
+        declarations = self.load()[self.ledger / "data/accounts.json"]
+        declarations["accounts"]["Income:Fable interest"] = {}
+        dump(self.ledger / "data/accounts.json", declarations)
+
+        def record(day, amount):
+            row = store_entry(
+                "b" * 16,
+                day,
+                "Fable interest",
+                [
+                    posting(BANK, amount),
+                    posting("Income:Fable interest", str(-Decimal(amount))),
+                ],
+            )
+            rows = sorted([opening, row], key=lambda e: e["date"])
+            for year in ("2025", "2026"):
+                dump(
+                    self.ledger / f"data/expenses/{year}.json",
+                    [e for e in rows if e["date"].startswith(year)],
+                )
+            self.checkpoint("Fictional boundary payment")
+
+        def read(data, session=None):
+            session = session or sessions.create(data, "Example.csv")
+            sessions.work(threading.Event())
+            return sessions.get(session["id"])
+
+        counted_before = CSV.replace(b"90.00", b"95.00").replace(b"92.00", b"97.00")
+        # The bank counts the interest in the opening; the ledger has it on the first day.
+        record("2026-01-01", "5.00")
+        session = read(counted_before)
+        self.assertEqual(
+            (session["state"], session["failure_reason"]),
+            ("couldnt_read", "opening_differs"),
+        )
+        self.assertEqual(
+            session["opening_gap"],
+            dict(
+                statement="105.00",
+                ledger="100.00",
+                difference="5.00",
+                currency="INR",
+                start="2026-01-01",
+                entry=dict(
+                    id="b" * 16,
+                    date="2026-01-01",
+                    description="Fable interest",
+                    amount="5.00",
+                    move_to="2025-12-31",
+                ),
+            ),
+        )
+        # The date it names settles it.
+        record("2025-12-31", "5.00")
+        self.assertEqual(read(counted_before)["state"], "found")
+        # The ledger has a payment a day before the bank prints it.
+        record("2025-12-31", "-10.00")
+        gap = read(CSV)["opening_gap"]
+        self.assertEqual(
+            (gap["difference"], gap["entry"]["move_to"]), ("10.00", "2026-01-01")
+        )
+        # No entry is named when none makes up the whole difference.
+        gap = read(counted_before)["opening_gap"]
+        self.assertEqual((gap["difference"], gap["entry"]), ("15.00", None))
 
     def test_two_configured_accounts_require_selection_and_currency_mismatch_blocks(
         self,

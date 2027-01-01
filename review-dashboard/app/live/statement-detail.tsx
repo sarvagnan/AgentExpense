@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { LiveDraftsContext } from "./context";
+import { entryHref } from "../entry-links";
 import { LEDGER_CHECK_HREF, ledgerCheckBlock } from "./ledger-check";
 import {
   Dialog,
@@ -659,6 +660,36 @@ function StoredStatement({ filed, account, row }: { filed: string; account: stri
     </section>
   );
 }
+/** The file is fine: the ledger has another balance on the day the statement starts. */
+export function OpeningGap({ gap }: { gap: NonNullable<StatementSession["opening_gap"]> }) {
+  const { entry } = gap,
+    shown = (value: string) => money(Number(value), gap.currency);
+  return (
+    <div className="live-notice failure">
+      <Icon name="alert" />
+      <div>
+        <strong>The balances differ by {shown(gap.difference)}</strong>
+        <p>
+          The statement opens at {shown(gap.statement)} on {when(gap.start)}. Your ledger has{" "}
+          {shown(gap.ledger)} before that day. Nothing was saved.
+        </p>
+        {entry ? (
+          <p>
+            <a href={entryHref(entry.id)}>{entry.description}</a> ({shown(entry.amount)},{" "}
+            {when(entry.date)}) makes up the difference. The bank counts it{" "}
+            {entry.move_to < entry.date ? "before" : "in"} this statement. Change its date to{" "}
+            {when(entry.move_to)}, then choose <strong>Retry reading</strong>.
+          </p>
+        ) : (
+          <p>
+            Add or correct what is missing before {when(gap.start)}, then choose{" "}
+            <strong>Retry reading</strong>.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 export default function StatementDetail({
   initialId = "",
   onChange,
@@ -1064,6 +1095,10 @@ export default function StatementDetail({
     </button>
   );
   const stopped = !!selected && isStoppedReading(selected),
+    openingGap =
+      selected?.state === "couldnt_read" && selected.failure_reason === "opening_differs"
+        ? selected.opening_gap
+        : undefined,
     // The step with a button of its own shows its error under that button.
     stepShown =
       !!selected &&
@@ -1131,7 +1166,7 @@ export default function StatementDetail({
                   Discard
                 </button>
               )}
-              {(selected.state === "saved" || stopped) && (
+              {["saved", "couldnt_read"].includes(selected.state) && (
                 <button
                   className="button primary"
                   disabled={busy}
@@ -1145,7 +1180,11 @@ export default function StatementDetail({
                     )
                   }
                 >
-                  {stopped ? "Retry" : "Send to the agent"}
+                  {stopped
+                    ? "Retry"
+                    : selected.state === "saved"
+                      ? "Send to the agent"
+                      : "Retry reading"}
                 </button>
               )}
               {selected.state === "applying" && !selected.apply_started && (
@@ -1285,44 +1324,47 @@ export default function StatementDetail({
               </div>
             </div>
           )}
-          {!stopped && ["wrong_file", "couldnt_read", "failed"].includes(selected.state) && (
-            <div className="live-notice failure">
-              <Icon name="alert" />
-              <div>
-                <strong>
-                  {selected.state === "wrong_file"
-                    ? "Choose a statement"
-                    : selected.state === "couldnt_read"
-                      ? "The statement couldn’t be read"
-                      : "The statement wasn’t applied"}
-                </strong>
-                <p>
-                  {stale
-                    ? "The ledger changed. Upload this statement again to rebuild the checklist."
-                    : selected.state === "failed"
-                      ? "Your checklist is kept. Check the details, then retry Apply."
-                      : "Upload a readable statement for a configured account."}
-                </p>
-                {stale && (
-                  <>
-                    <button
-                      className="button primary"
-                      onClick={() => {
-                        window.location.href = import.meta.env.BASE_URL + "add/";
-                      }}
-                    >
-                      Upload statement again
-                    </button>
-                    <p>The old choices remain below for comparison.</p>
-                  </>
-                )}
-                <details>
-                  <summary>Details</summary>
-                  <p className="live-error">{selected.error}</p>
-                </details>
+          {openingGap && <OpeningGap gap={openingGap} />}
+          {!stopped &&
+            !openingGap &&
+            ["wrong_file", "couldnt_read", "failed"].includes(selected.state) && (
+              <div className="live-notice failure">
+                <Icon name="alert" />
+                <div>
+                  <strong>
+                    {selected.state === "wrong_file"
+                      ? "Choose a statement"
+                      : selected.state === "couldnt_read"
+                        ? "The statement couldn’t be read"
+                        : "The statement wasn’t applied"}
+                  </strong>
+                  <p>
+                    {stale
+                      ? "The ledger changed. Upload this statement again to rebuild the checklist."
+                      : selected.state === "failed"
+                        ? "Your checklist is kept. Check the details, then retry Apply."
+                        : "Upload a readable statement for a configured account."}
+                  </p>
+                  {stale && (
+                    <>
+                      <button
+                        className="button primary"
+                        onClick={() => {
+                          window.location.href = import.meta.env.BASE_URL + "add/";
+                        }}
+                      >
+                        Upload statement again
+                      </button>
+                      <p>The old choices remain below for comparison.</p>
+                    </>
+                  )}
+                  <details>
+                    <summary>Details</summary>
+                    <p className="live-error">{selected.error}</p>
+                  </details>
+                </div>
               </div>
-            </div>
-          )}
+            )}
           {selected.state === "already_filed" && (
             <div className="live-notice live-success">
               <Icon name="check" />

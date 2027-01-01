@@ -22,6 +22,8 @@ export function AddUnderstood({
   const editError = edit ? validatePiece(edit, value) : "";
   const { files, words, statement, wordsOnlyStatement, checking, expenseWords } = intake;
   const hasUploads = !!c.draft?.files.length || !!c.pending.length;
+  const wordsBesideStatements =
+    !!c.form.text.trim() && !!files.length && files.every((f) => f.kind === "statement");
   const hasPieces = !!c.form.text.trim() || hasUploads;
   function choice(id: string, next: FileChoice) {
     c.update((form) => ({ ...form, fileChoices: { ...form.fileChoices, [id]: next } }));
@@ -100,10 +102,17 @@ export function AddUnderstood({
                       ))}
                   </div>
                   <p className="live-hint">
+                    {wordsBesideStatements && "Your words become a separate expense. "}
                     Tap a piece to change it. The agent checks the details.
                   </p>
                 </div>
               )
+            )}
+            {wordsBesideStatements && expenseWords === false && words?.kind === "expense" && (
+              <p className="live-hint">
+                Your words only describe the statement. With an amount, they become a separate
+                expense.
+              </p>
             )}
             {!statement && (
               // Hidden, not removed, until the file's details are in: the date, account and

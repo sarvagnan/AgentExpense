@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager, suppress
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 import io
@@ -49,8 +49,10 @@ from statement_commands import matched_id
 from first_run import is_fresh
 from reconcile_statement import select_account
 from statement_readers import (
+    OPENING_CONTINUITY,
     Registry,
     RowDateError,
+    card_debt,
     check_statement,
     signed,
     money_text,
@@ -147,6 +149,71 @@ def opening_anchor(documents, statement, start_date, account, balance_text):
         dict(date=effective, balance=balance_text(sum(amounts, Decimal(0))))
         if amounts
         else None
+    )
+
+
+class OpeningDiffers(ValueError):
+    """The first statement of an account does not start from the ledger's balance."""
+
+    failure_reason = "opening_differs"
+
+    def __init__(self, gap):
+        self.gap = gap
+        super().__init__(
+            f"The statement opens at {gap['statement']} {gap['currency']}, but the ledger "
+            f"has {gap['ledger']} {gap['currency']} before {gap['start']}. Open it in Queue "
+            "to see the difference."
+        )
+
+
+def opening_gap(documents, statement, account, opening):
+    """Both balances, and the one entry near the start that explains the difference.
+
+    Banks and the ledger can date a payment on either side of the period's first day.
+    """
+    start = date.fromisoformat(opening["date"])
+    near = timedelta(days=7)
+    gap = Decimal(statement["openingBalance"]) - Decimal(opening["balance"])
+    printed = {(r["date"], signed(r)) for r in statement["rows"]}
+    found = []
+    for entry in entries(documents):
+        day = date.fromisoformat(entry["date"])
+        late = day >= start
+        if not start - near <= day <= start + near:
+            continue
+        amount = sum(
+            (
+                Decimal(p["amount"])
+                for p in entry["postings"]
+                if p["account"] == account
+            ),
+            Decimal(0),
+        )
+        if not amount or amount != (gap if late else -gap):
+            continue
+        if any(
+            p["account"].startswith("Equity:Opening Balances")
+            for p in entry["postings"]
+        ):
+            continue
+        if late and (entry["date"], amount) in printed:
+            continue
+        found.append(
+            dict(
+                id=entry["id"],
+                date=entry["date"],
+                description=entry["description"],
+                amount=money_text(amount),
+                move_to=(start - timedelta(days=1) if late else start).isoformat(),
+            )
+        )
+    return dict(
+        statement=money_text(Decimal(statement["openingBalance"])),
+        ledger=money_text(Decimal(opening["balance"])),
+        difference=money_text(abs(gap)),
+        currency=statement["currency"],
+        start=opening["date"],
+        entry=found[0] if len(found) == 1 else None,
     )
 
 
@@ -885,15 +952,23 @@ class Statements:
                 else None,
             )
             normalize_card_debt(statement)
-        tested = initial_checks + check_statement(
-            statement,
-            account=meta,
-            previous=dict(end=previous["end"], balance=previous_balance)
-            if previous
-            else None,
-            start_date=start_date,
-            opening=opening,
-        )
+        try:
+            tested = initial_checks + check_statement(
+                statement,
+                account=meta,
+                previous=dict(end=previous["end"], balance=previous_balance)
+                if previous
+                else None,
+                start_date=start_date,
+                opening=opening,
+            )
+        except ValueError as exc:
+            # Nothing else is wrong with the file: say what the ledger has instead.
+            if str(exc) != OPENING_CONTINUITY or card_debt(statement):
+                raise
+            raise OpeningDiffers(
+                opening_gap(documents, statement, account, opening)
+            ) from None
         statement.update(
             previousBalance=statement["openingBalance"],
             totalDue=statement["closingBalance"],
@@ -1856,8 +1931,10 @@ class Statements:
                 if isinstance(exc, StaleChecklist)
                 else "apply_failed"
                 if "plan" in s
-                else "read_failed",
+                else getattr(exc, "failure_reason", "read_failed"),
             )
+            if isinstance(exc, OpeningDiffers):
+                s["opening_gap"] = exc.gap
             self.put(s)
         finally:
             self.in_flight.discard(s["id"])

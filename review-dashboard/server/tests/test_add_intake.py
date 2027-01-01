@@ -132,6 +132,38 @@ class AddIntake(Fixture):
                 409,
             )
 
+    def test_words_beside_a_statement_need_an_amount_to_be_an_expense(self):
+        about_the_file = (
+            "everyday ",
+            "the new file from the bank",
+            "everyday October to December 2026",
+            "everyday 2026-10-01 to 31/12/2026, 3 months",
+        )
+        with self.client(worker=False) as client:
+            for text, expense in (
+                *((text, False) for text in about_the_file),
+                ("lunch 12", True),
+                ("everyday lunch 12 on 2026-10-01", True),
+            ):
+                with self.subTest(text=text):
+                    identity, _ = self.attach(
+                        client, text, [("Export.csv", CSV, "text/csv")]
+                    )
+                    self.assertIs(
+                        self.interpretation(client, identity)["expense_words"], expense
+                    )
+                    result = client.post(f"/api/drafts/{identity}/continue", json={})
+                    self.assertEqual(len(result.json()["statements"]), 1)
+                    self.assertEqual(len(result.json()["drafts"]), int(expense))
+            # Words beside a receipt stay with the receipt.
+            identity, _ = self.attach(
+                client,
+                "lunch with Noor",
+                [("Export.csv", CSV, "text/csv"), ("Receipt.png", png(), "image/png")],
+            )
+            result = client.post(f"/api/drafts/{identity}/continue", json={}).json()
+            self.assertEqual([d["text"] for d in result["drafts"]], ["lunch with Noor"])
+
     def test_workbook_extensions_use_registry_and_retain_mapping(self):
         import openpyxl, xlwt
 

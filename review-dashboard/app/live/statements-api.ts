@@ -88,6 +88,22 @@ export type StatementSession = {
   duplicate_of?: string;
   apply_started?: boolean;
   failure_reason?: string;
+  /** The account's first statement opens at another balance than the ledger has. */
+  opening_gap?: {
+    statement: string;
+    ledger: string;
+    difference: string;
+    currency: string;
+    start: string;
+    /** The one entry that makes up the difference, and the day that would settle it. */
+    entry: {
+      id: string;
+      date: string;
+      description: string;
+      amount: string;
+      move_to: string;
+    } | null;
+  };
   queued_at?: string;
   /** The agent's run on this file now. */
   reading_run?: { start: string };

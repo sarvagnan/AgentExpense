@@ -3862,8 +3862,8 @@ def create_app(
                 raise HTTPException(
                     409, "This statement is not waiting for another reading"
                 )
-            session.pop("failure_reason", None)
-            session.pop("reading_run", None)
+            for key in ("failure_reason", "reading_run", "opening_gap"):
+                session.pop(key, None)
             session.update(
                 state="reading",
                 queued_at=now(),
