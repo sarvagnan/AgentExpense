@@ -12,6 +12,8 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.9] - 2027-01-01
+
 ### Added
 
 - **Stop** the agent while it works on an item in **Queue**, or reads a receipt in **Just added**. The item stays as Stopped, with your words, files and answers, and you can retry, finish it yourself or discard it.
