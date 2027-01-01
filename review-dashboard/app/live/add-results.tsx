@@ -426,7 +426,10 @@ function ResultRow({
         <p className="result-meta">
           {d.usual_payment || d.bill_request
             ? "It is being saved. You can keep adding."
-            : "The agent is working on it. You can keep adding."}
+            : d.state === "editing"
+              ? // The page still has the copy from before it was sent.
+                "Sent. You can keep adding."
+              : "The agent is working on it. You can keep adding."}
         </p>
       )}
       {entryLink && <div>{entryLink}</div>}

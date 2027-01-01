@@ -83,6 +83,10 @@ test("Just added, Fix in words and entry details hide exit codes and write rule 
     assert.match(failed, /Your words and files are kept\./);
     assert.doesNotMatch(failed, />More</);
     assert.match(added({ state: "failed", error: "The amount is missing" }), />More</);
+    // Until the page reads the item again, it does not know whether an agent works on it.
+    assert.match(added({ state: "editing" }), />Sent\. You can keep adding\.</);
+    assert.match(added({ state: "queued", usual_payment: {} }), /It is being saved\./);
+    assert.match(added({ state: "queued" }), /The agent is working on it\./);
     assert.doesNotMatch(words(EXIT), /exited/);
     assert.match(words("The amount is missing"), /The amount is missing/);
 

@@ -72,9 +72,24 @@ export async function runAddPages(tools) {
   // The result stays away: only the server's acceptance can clear the words.
   const progress = await hold(page, base + "api/save-progress*", { method: "GET" });
   try {
+    await page.evaluate(() => {
+      window.rowWords = [];
+      new MutationObserver(() => {
+        const row = document.querySelector(".just-added-row")?.textContent;
+        if (row && row !== window.rowWords.at(-1)) window.rowWords.push(row);
+      }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    });
     await addUsual.click();
     await expect(words(page)).toHaveValue("");
-    await expect(page.locator(".just-added-row").first()).toContainText("It is being saved.");
+    // A quick save may be over before the row is first read. No agent works on it at any time.
+    await expect(page.locator(".just-added-row").first()).toContainText(
+      /It is being saved\.|Usual payment saved/,
+    );
+    const rowWords = await page.evaluate(() => window.rowWords);
+    assert.ok(
+      rowWords.length && rowWords.every((text) => !/agent/i.test(text)),
+      rowWords.join("\n"),
+    );
     await words(page).fill("Thali lunch 14");
     await snap("add-pages-usual-accepted");
   } finally {
