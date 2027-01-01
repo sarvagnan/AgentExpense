@@ -94,7 +94,7 @@ class PreparationReview(Fixture):
         with (
             patch(
                 "agent_gate.get_gate",
-                return_value=SimpleNamespace(require_ready=lambda: None),
+                return_value=SimpleNamespace(require_ready=lambda **_: None),
             ),
             patch("agent.prompt_for", side_effect=prepare),
             patch("agent.time.monotonic", side_effect=lambda: clock[0]),
@@ -154,7 +154,7 @@ class PreparationReview(Fixture):
             with (
                 patch(
                     "agent_gate.get_gate",
-                    return_value=SimpleNamespace(require_ready=lambda: None),
+                    return_value=SimpleNamespace(require_ready=lambda **_: None),
                 ),
                 patch.object(agent.pdfium.PdfPage, "render", stop_after_first_page),
                 patch("adapters.get_adapter") as adapter,

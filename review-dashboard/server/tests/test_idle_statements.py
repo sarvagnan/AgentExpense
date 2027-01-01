@@ -58,7 +58,7 @@ class IdleStatements(unittest.TestCase):
             self.assertTrue(self.sessions.needs_replan(self.sessions.all()[0]))
         with patch.object(self.sessions, "replan_pending") as replan:
             self.sessions.recover_work()
-            replan.assert_called_once_with(self.session, blocking=False)
+            replan.assert_called_once_with(self.session)
 
     def test_same_size_and_mtime_replacement_queues_agent_read(self):
         self.assertEqual(self.sessions.worker_sessions(), [])

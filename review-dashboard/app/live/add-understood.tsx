@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { dashboard } from "../data";
 import { ErrorText, Dialog, dayLabel } from "../ui";
-import { RuleGuess } from "./rule-guess";
+import { RuleGuess, type UsualBar } from "./rule-guess";
 import { validatePiece } from "./persistence";
 import { LABELS, SOURCES } from "./builder";
 import { type FileChoice, type intakeView, type InterpretedFile } from "./add-intake";
@@ -10,16 +10,20 @@ export function AddUnderstood({
   composer: c,
   online,
   intake,
+  usualBar,
 }: {
   composer: Composer;
   online: boolean | null;
   intake: ReturnType<typeof intakeView>;
+  usualBar: UsualBar;
 }) {
   const [edit, setEdit] = useState<string | null>(null),
     [value, setValue] = useState("");
   const editError = edit ? validatePiece(edit, value) : "";
   const { files, words, statement, wordsOnlyStatement, checking, expenseWords } = intake;
   const hasUploads = !!c.draft?.files.length || !!c.pending.length;
+  const wordsBesideStatements =
+    !!c.form.text.trim() && !!files.length && files.every((f) => f.kind === "statement");
   const hasPieces = !!c.form.text.trim() || hasUploads;
   function choice(id: string, next: FileChoice) {
     c.update((form) => ({ ...form, fileChoices: { ...form.fileChoices, [id]: next } }));
@@ -34,7 +38,9 @@ export function AddUnderstood({
               ? "Statement"
               : files.some((f) => f.kind === "ambiguous")
                 ? "Statement or receipt?"
-                : "Expense"}
+                : c.built.fields.category?.value.startsWith("Income:")
+                  ? "Income"
+                  : "Expense"}
           </span>
         )}
       </div>
@@ -96,10 +102,17 @@ export function AddUnderstood({
                       ))}
                   </div>
                   <p className="live-hint">
+                    {wordsBesideStatements && "Your words become a separate expense. "}
                     Tap a piece to change it. The agent checks the details.
                   </p>
                 </div>
               )
+            )}
+            {wordsBesideStatements && expenseWords === false && words?.kind === "expense" && (
+              <p className="live-hint">
+                Your words only describe the statement. With an amount, they become a separate
+                expense.
+              </p>
             )}
             {!statement && (
               // Hidden, not removed, until the file's details are in: the date, account and
@@ -107,6 +120,7 @@ export function AddUnderstood({
               <div className="rule-guess-slot" hidden={hasUploads && !files.length}>
                 <RuleGuess
                   composer={c}
+                  bar={usualBar}
                   online={online}
                   hidden={hasUploads && !files.length}
                   checkingFiles={hasUploads && !c.interpretation.value}

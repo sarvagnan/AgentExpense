@@ -1,14 +1,14 @@
 //! Recurring rules: their schedule, their forecast and the payments that count for them.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use agentexpense_core::commands::rules::payments::{GENERIC, PAYING_KINDS};
+use agentexpense_core::commands::rules::payments::{GENERIC, PAYING_KINDS, PAYMENT_WORDS};
 use agentexpense_core::documents::{
     Bill, Frequency, Lifecycle, Line, Rule, RuleAmount, Schedule, Status, ancillary, fold_case,
 };
 use agentexpense_core::unicode::letter;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::Result;
 use crate::accounts::Book;
@@ -288,6 +288,49 @@ pub fn payer<'p, 'a>(postings: &'p [Posting<'a>], book: &Book<'_>) -> Option<&'p
     payers.next().filter(|_| payers.next().is_none())
 }
 
+/// What a dismissed payment is compared by, as `payment_facts` in `payment_matches.py` saves it.
+pub fn payment_facts(transaction: &Transaction<'_>, book: &Book<'_>) -> Value {
+    let entry = transaction.entry.expect("an actual entry");
+    let postings = &transaction.postings;
+    let with_points = postings
+        .iter()
+        .any(|posting| posting.cost.is_some() && book.kind(&posting.account) == Some("points"));
+    let paid = payer(postings, book)
+        .filter(|_| !with_points)
+        .and_then(|payer| postings.iter().position(|p| std::ptr::eq(p, payer)))
+        .map(|index| {
+            let amount = &*entry.postings.0[index].amount.text;
+            let trimmed = amount.trim_end_matches('0').trim_end_matches('.');
+            let amount = if amount.contains('.') {
+                trimmed
+            } else {
+                amount
+            };
+            (amount, postings[index].currency)
+        });
+    let categories: BTreeSet<_> = main_postings(postings, book)
+        .map(|(index, _)| &*entry.postings.0[index].account)
+        .collect();
+    json!({
+        "description": entry.description,
+        "amount": paid.map(|(amount, _)| amount),
+        "currency": paid.map(|(_, currency)| currency),
+        "categories": categories,
+    })
+}
+
+/// The words that can say who was paid, as `payee_words` in `recurring.py` finds them.
+fn payee_words(text: &str, named: &HashSet<String>) -> HashSet<String> {
+    let mut words = tokens(text);
+    words.retain(|word| !GENERIC.contains(&word.as_str()));
+    let payee: HashSet<_> = words
+        .iter()
+        .filter(|word| !PAYMENT_WORDS.contains(&word.as_str()) && !named.contains(*word))
+        .cloned()
+        .collect();
+    if payee.is_empty() { words } else { payee }
+}
+
 /// A two-posting payment that can count for a rule whose amount varies.
 #[derive(Clone, Copy)]
 pub struct Payment<'t> {
@@ -318,6 +361,7 @@ impl Payment<'_> {
 pub struct History<'t> {
     linked: HashMap<&'t str, Vec<Payment<'t>>>,
     unlinked: HashMap<[&'t str; 3], Vec<Payment<'t>>>,
+    dismissed: HashSet<(&'t str, &'t str)>,
 }
 
 impl<'t> History<'t> {
@@ -325,8 +369,12 @@ impl<'t> History<'t> {
         transactions: &'t [Transaction<'t>],
         book: &Book<'_>,
         ignored: &HashSet<&str>,
+        dismissed: HashSet<(&'t str, &'t str)>,
     ) -> Self {
-        let mut history = Self::default();
+        let mut history = Self {
+            dismissed,
+            ..Self::default()
+        };
         for (index, transaction) in transactions.iter().enumerate() {
             let entry = transaction.entry.expect("an actual entry");
             let postings = &transaction.postings;
@@ -400,10 +448,15 @@ impl<'t> History<'t> {
                 self.unlinked
                     .get(&[&*main.account, &*payer.account, main.currency])
         {
-            let mut words = tokens(&recurring.rule.description);
-            words.retain(|word| !GENERIC.contains(&word.as_str()));
+            // The pool shares this payer, whose own name does not say who was paid.
+            let named: HashSet<_> = book.names(&payer.account).flat_map(tokens).collect();
+            let words = payee_words(&recurring.rule.description, &named);
             result.extend(unlinked.iter().filter(|payment| {
-                !words.is_empty() && !tokens(&payment.transaction.description).is_disjoint(&words)
+                let transaction = payment.transaction;
+                !self
+                    .dismissed
+                    .contains(&(&*recurring.rule.id, &*transaction.id))
+                    && !payee_words(&transaction.description, &named).is_disjoint(&words)
             }));
         }
         result.sort_by(|a, b| (&b.transaction.date, b.index).cmp(&(&a.transaction.date, a.index)));

@@ -12,6 +12,108 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+## [0.4.9] - 2027-01-01
+
+### Added
+
+- **Stop** the agent while it works on an item in **Queue**, or reads a receipt in **Just added**. The item stays as Stopped, with your words, files and answers, and you can retry, finish it yourself or discard it.
+- **Explorer**'s search looks through every month, by description, note, account, category, reference or exact amount, with account and date filters. Pick a month to search only that month.
+- Entry details show notes and payment or order numbers.
+- After **These are separate** in **Review**, **Change history** offers **Check these again**, which asks about the pair again.
+- **Settings › Ledger & display** can turn off the `[` and `]` month keys in this browser.
+- **Settings › Ledger & display** has a home time zone. It decides when a new day starts for due and overdue rules, and a new ledger takes it from the browser at first run. Without one, the server's zone is used as before.
+- Development: `make lint` also checks the types of the plain JavaScript and finds unused code. `make score-suggestions` reports how often the guesses are right.
+
+### Changed
+
+- **Add as usual** and **Save bill** clear **Add** as soon as the server accepts the payment. If it can't be saved, the words and files come back, unless you have started the next item.
+- A receipt date such as 04/05/2026 is read the way your ledger's country writes dates.
+- In **Finish it yourself**, choosing an income category makes the payment money coming in.
+- In **Add**, words beside a statement file describe the statement. They become a separate expense only when they have an amount, and **Add** says so before you continue.
+- When an account's first statement opens at another balance than the ledger has, **Queue** shows both balances and, when one entry makes up the difference, names it with the date that settles it. **Retry reading** is now in **Queue** too.
+- **Explorer** says how many entries **Select all** covers, and keeps the selection on screen in an empty month.
+- **Add** understands currency words such as "12 dollars", and "dinner for 4" is no longer the price.
+- Snapshots hold up saves for a few seconds at most on a large ledger, instead of about half a minute.
+- Changing many entries at once is two to four times as fast.
+- The tested agent versions now include Codex 0.180.0 and Claude Code 2.1.357.
+- Choose accounts and categories from one searchable list. It suggests likely ones, lets you browse by group and can create a new category in place. Text that names no account stays in the field, and the form asks you to settle it before saving.
+- Accounts that share a name now show what tells them apart, such as "Mira › Dinner".
+- **Review** and **Queue** say what each button does. Weekly findings show up to three actions first.
+- Change a category inside a **Review** card, or edit everything; saving also closes the question, and focus moves to the next card.
+- **Edit entry** and **Finish it yourself** show one amount, a category and an account for simple entries. **Show all postings** opens the full form.
+- Possible payments name the payment they found. Choose **Not this payment** to stop that suggestion for the rule, with **Undo**. The payment then counts for that rule nowhere.
+- **Skip this due date** moves a rule past a payment that was not made, from **Rules** or **Forecast**, without recording an expense. **Undo** stays available until the rule's schedule changes or a payment is linked to the date.
+- **Forecast** shows variable spending so far this month, the usual amount by this day and what is still expected.
+- In **Add**, the main button of a usual payment is in the save bar, so on a phone it is in view as soon as the payment is recognised. The bar names the payment or says what is still missing, and pressing that text goes to it.
+- **Add** guesses from all earlier entries that resemble your words, and from what you typed for them, instead of copying the last one. An order gets the shop's category rather than one item's. An amount is filled in only when it repeats. Repayments, card bills, rewards and top-ups name the account the money went to or came from.
+- A number in **Explorer**'s search finds that exact amount, not part of one.
+- **Find Its Entries in Explorer** lists the account's entries from every month.
+- **Rules** is a table on wide screens, with **Schedule**, **Next due** and **Last paid** in columns you can sort. Phones keep the cards.
+- If a rule changes while you edit it, the editor shows what changed and lets you keep your edits.
+- **Send answer** is always available, and shows what is missing if you press it too early.
+- **Cancel reading** on a statement is now called **Discard**, because that is what it does.
+- **Same expense** says before you confirm that the app can't undo it.
+- **Help** covers Add, Queue and Trash, in shorter lines.
+- In **Add**, typing the whole name of a rule opens its usual payment, also when other rules share the words.
+
+### Fixed
+
+- A long bank description under **Suggested rules** no longer makes the page scroll sideways on a phone.
+- Words typed in **Add** in two tabs are no longer lost. Each tab keeps its own words, also after a reload. If another tab changed or sent the item, the words here become a separate item.
+- **Continue** no longer says an item has "already been sent" when only the server's reply was lost.
+- After midnight, **Add** uses the new day as today. A date you chose stays.
+- "At Cafe 24 90" and "3 pound cakes 90" are read as 90, income is called Income in **Understood as**, and a shop named after a person is no longer read as that person.
+- **Stop** answers at once when the item is queued again.
+- **Queue** has no empty line under its title on a phone.
+- Payment suggestions are tried again when the first request fails.
+- An Add no longer waits several seconds at times before the agent takes it up.
+- Reading a new statement no longer holds up saves.
+- A saved statement no longer shows as failed when tidying up after it fails.
+- The page opens at once when another program is using the ledger at startup, and says so.
+- Waiting for something else no longer says "Waiting for the ledger".
+- A damaged old snapshot no longer makes `make snapshot` fail. `KEEP` goes by the ledger's changes, not folder dates.
+- `make snapshot` on a ledger of JSON files says how to convert it.
+- `make commit` ignores files that editors leave, and says what to do with a folder it kept.
+- Paying your own share of a cost no longer asks which purchase it repaid.
+- Possible payments, and automatic links to rules whose amount varies, no longer match on the name of the card or account that paid.
+- Deleting a payment, or correcting it so that it no longer belongs to its rule, returns the rule to the due date and day it had before that payment. It could restart in an old month or keep the wrong day.
+- Changing a payment's date while adding a receipt with the same file name as the existing one now saves both files.
+- Queue no longer shows the same question twice when an entry needs new accounts.
+- Correcting or deleting an older payment no longer sends its rule back to a month that later payments have passed.
+- Restoring payments from **Trash** never makes a skipped due date due again. If another payment covers the due date by now, the restored one comes back without its link to the rule, and the page says so.
+- Changing the category of payments together with their rule keeps their links, also when an amount differs from the rule. Changing several payments without their rule gives the same next due date in whatever order you selected them.
+- A statement whose file is already in `Bills/` can be saved. The filed copy is used, and a different file with the same name no longer stops it.
+- A PDF statement whose file name ends in `.PDF` can be saved.
+- A hand edit that renames a file in `Bills/` only by upper or lower case is refused on a Mac, instead of losing the file.
+- Saving no longer waits, or is refused as busy, while a statement is open in **Queue**. After a ledger change, the message says whether to open the statement again or upload it again.
+- A receipt that waits to be read is still read after its entry's date changes, and a saved bill's file is no longer read as the receipt. A receipt question shows the entry as it is now and goes away when an edit has settled it.
+- Files can no longer be attached to or removed from an edit while it is being saved.
+- **Open entry** in **Just added** opens in a new tab with Cmd-click, Ctrl-click or a middle click.
+- **Just added** and **Fix in words** no longer show the agent's exit code, and questions about a rule show dates and amounts as the rest of the page does.
+- In **Add**, counts and names such as "2 tickets", "order 3" or "at 24 Oaks" are no longer read as the amount, and a person is no longer guessed as the one who paid.
+- **Finish it yourself** opens income, repayments and rewards as money that came in. Its form always took the money from the account.
+- **Add** knows a person by name when the account is called "Casey:Accounts Payable:Dinner". It took "Dinner" for the person, and then missed the word in "Dinner 450".
+- A payment date chosen just as a usual payment appears in **Add** no longer returns to today.
+- A weekly review reply is no longer thrown away and written again when something unrelated is saved.
+- An entry reopened in **Review** just after **Follow-up** can be saved, and unsent edits are kept.
+- **Keep as is** in **Review** holds until the entry itself changes.
+- **Settings** waits for the server's weekly review schedule, so a change to it is no longer ignored.
+- **Delete** no longer disappears from an entry when several saves happen at once.
+- The page no longer waits 12 seconds after a crash while its data is prepared.
+- Opening and closing an entry in a long account history no longer redraws every row.
+- **Queue** items no longer leave empty space for messages, and buttons stay in place when you press them.
+- The ledger check warning no longer covers buttons, and goes away while its item is open.
+- **Add** stays still: a late agent notice no longer moves the words, and **Continue** stays put while a statement is attached and read. A refused save is explained once.
+- **Trash**, **Account details** and **Finish it yourself** no longer have empty bands. A restore shows its progress on its own item.
+- On a phone, the notice about unfinished saves no longer covers a field in use.
+- `make service` installs the unit named in `local.json`, and refuses to take over `expense-dashboard.service` from another installation.
+
+### Upgrade notes
+
+No application or ledger changes are required.
+0.4.8 and older cannot open a ledger that has a home time zone. Before going back, choose **Same as the server** in **Settings › Ledger & display**.
+If you run `make service` from a second installation, first name its unit in that installation's `local.json`.
+
 ## [0.4.8] - 2026-12-30
 
 ### Fixed

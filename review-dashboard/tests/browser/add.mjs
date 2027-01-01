@@ -169,7 +169,7 @@ export async function runAdd({
   const slotHeight = (await feedback.boundingBox()).height;
   const usual = page.getByRole("complementary", { name: "Usual payment" });
   const paymentDate = usual.getByLabel("Payment date"),
-    addUsual = usual.getByRole("button", { name: "Add as usual", exact: true });
+    addUsual = page.getByRole("button", { name: "Add as usual", exact: true });
   // Exercise the late-payment choice on a known date regardless of the day the suite runs.
   await words.fill("Birch rent 100 " + seed.currency);
   await paymentDate.fill("2026-11-12");
@@ -196,6 +196,14 @@ export async function runAdd({
   await refresh();
   const open = list.getByRole("link", { name: "Open entry", exact: true });
   await visibleAboveBar(open);
+  // Firefox on Linux can keep a small visual viewport offset after the tall card closes. It
+  // draws the page with that offset, but Playwright's pointer ignores it. A scroll clears it.
+  assert.equal(await page.evaluate(() => scrollY), 0);
+  await page.evaluate(() => {
+    scrollTo(0, 1);
+    scrollTo(0, 0);
+  });
+  await expect.poll(() => page.evaluate(() => visualViewport.offsetTop)).toBe(0);
   await shots("rule");
   await list.getByRole("button", { name: "More", exact: true }).click();
   await visibleAboveBar(open);
@@ -329,7 +337,7 @@ export async function runAdd({
   await understood.getByRole("button", { name: "Use as statement" }).click();
   await expect(understood).toContainText("Will be read by the agent");
   await page.getByLabel("File password").fill("wrong");
-  await expect(understood).toContainText("That password didn't open the file. Try again.");
+  await expect(understood).toContainText("That password didn’t open the file. Try again.");
   await expect(page.getByLabel("File password")).toHaveValue("wrong");
   await page.getByLabel("File password").fill("fictional-passphrase");
   await expect(button).toBeEnabled();
@@ -370,7 +378,7 @@ export async function runAdd({
     )
     .toBe("couldnt_read");
   await refresh();
-  await expect(list).toContainText("The printed totals don't add up, so nothing was saved");
+  await expect(list).toContainText("The printed totals don’t add up, so nothing was saved");
   await expect(list.getByRole("button", { name: "Retry reading" })).toBeVisible();
   record(
     "6e words-only detection, shared PDF intake, wrong/right password retention, checked failure and retry with file retained",
@@ -397,11 +405,18 @@ export async function runAdd({
   await expect(understood).toContainText("Receipt ·");
   await shots("ambiguous-receipt");
   await page.getByRole("button", { name: "Remove Unfamiliar.pdf" }).click();
+  await expect(page.getByRole("button", { name: "Remove Unfamiliar.pdf" })).toHaveCount(0);
   await words.fill("");
+  const typing = await words.boundingBox();
   await control("gate", { state: "signed out" });
   await refresh();
   await expect(page.locator(".add-blocking-notice")).toContainText(
     "Statements read by the built-in reader still work",
+  );
+  assert.deepEqual(
+    await words.boundingBox(),
+    typing,
+    "A late notice leaves the words where they are",
   );
   await shots("signedout");
   await page
@@ -432,13 +447,13 @@ export async function runAdd({
   await refresh();
   await expect(page.locator(".add-blocking-notice")).toContainText("You’re offline");
   assert.ok(
-    (await page.locator(".add-blocking-notice").boundingBox()).y < (await words.boundingBox()).y,
+    (await page.locator(".add-blocking-notice").boundingBox()).y > (await words.boundingBox()).y,
   );
   await shots("offline");
   await page.unroute(health);
   await refresh();
   record(
-    "6e ambiguous PDF choices, notices above input, paused resume time and signed-out built-in statement submission",
+    "6e ambiguous PDF choices, notices below the input, paused resume time and signed-out built-in statement submission",
   );
   await resetWorkflow();
   config = await control("scenario", { mode: "ready", attachment: "Fictional-receipt" });

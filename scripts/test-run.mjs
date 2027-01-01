@@ -8,7 +8,7 @@ import {
   copyFileSync,
   rmSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -40,7 +40,7 @@ const originalSync = fs.rmSync,
 const archive = (path) => {
   if (process.env.KEEP_ARTIFACTS !== "1") return;
   const target = String(path),
-    base = process.env.AGENTEXPENSE_TEST_ROOT,
+    base = root,
     kept = join(base, "kept");
   if (
     !target.startsWith(base + "/") ||
@@ -51,7 +51,7 @@ const archive = (path) => {
     return;
   mkdirSync(kept, { recursive: true });
   const destination = fs.mkdtempSync(join(kept, "node-"));
-  fs.cpSync(target, join(destination, target.split("/").at(-1)), {
+  fs.cpSync(target, join(destination, basename(target)), {
     recursive: true,
     dereference: false,
     verbatimSymlinks: true,
@@ -94,11 +94,11 @@ if (owned) {
     rmSync(root, { recursive: true, force: true });
   });
   // A browser launcher installs an asynchronous trace/close handler of its own.
-  for (const [name, code] of [
+  for (const [name, code] of /** @type {const} */ ([
     ["SIGINT", 130],
     ["SIGTERM", 143],
     ["SIGHUP", 129],
-  ])
+  ]))
     process.once(name, () => {
       if (process.listenerCount(name) === 0) process.exit(code);
     });

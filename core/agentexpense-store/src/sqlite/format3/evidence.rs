@@ -328,9 +328,32 @@ impl Prepared {
                 continue;
             }
             if let Some(path) = &op.new
-                && checked_path(root, path)?.exists()
+                && let file = checked_path(root, path)?
+                && file.exists()
             {
-                return Err(invalid("Evidence destination already exists"));
+                // On a disk that ignores case, the new name can be a file this save removes.
+                for old in intents.iter().filter_map(|other| other.old.as_ref()) {
+                    if owns_install(&checked_path(root, old)?, &file)? {
+                        return Err(invalid("Evidence destination already exists"));
+                    }
+                }
+                // A running backup still reads this retired file; recovery then removes it.
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM evidence_operations WHERE old_path=? AND state='switched')",
+                    [path],
+                    |r| r.get::<_, bool>(0),
+                )? {
+                    return Err(Box::new(EvidenceBusy));
+                }
+                // A file someone put there with the same bytes becomes the evidence.
+                let recorded = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM evidence_files WHERE path=? AND lifecycle!='retired')",
+                    [path],
+                    |r| r.get::<_, bool>(0),
+                )?;
+                if recorded || verify(&file, &op.digest, op.size).is_err() {
+                    return Err(invalid("Evidence destination already exists"));
+                }
             }
             tx.execute(
                 "INSERT INTO evidence_operations(id,old_path,new_path,anticipated_sha256,byte_size,state)
@@ -349,7 +372,10 @@ impl Prepared {
             let stage = checked_path(root, &format!("{PRIVATE}/{}", op.id))?;
             let final_path = checked_path(root, new)?;
             if final_path.exists() {
-                check_install(&stage, &final_path, &op.digest, op.size)?;
+                if verify(&final_path, &op.digest, op.size).is_err() {
+                    return Err(invalid("Evidence destination is occupied by another file"));
+                }
+                File::open(&final_path)?.sync_all()?;
                 File::open(final_path.parent().expect("evidence parent"))?.sync_all()?;
                 continue;
             }
@@ -449,13 +475,6 @@ fn unlink(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_install(stage: &Path, path: &Path, digest: &str, size: u64) -> Result<()> {
-    if !owns_install(stage, path)? {
-        return Err(invalid("Evidence destination is occupied by another file"));
-    }
-    verify(path, digest, size)
-}
-
 fn owns_install(stage: &Path, path: &Path) -> Result<bool> {
     let origin = match fs::metadata(stage) {
         Ok(origin) => origin,
@@ -552,7 +571,7 @@ pub(super) fn copy_export(
     for (path, digest, size) in files {
         let source = checked_path(root, &path)?;
         let output = checked_path(target, &path)?;
-        dirs_mode(output.parent().expect("evidence path has parent"), !share)?;
+        dirs_mode(output.parent().expect("evidence path has parent"), false)?;
         if !share || !link_export(&source, &output)? {
             fs::copy(source, &output)?;
         }
@@ -779,6 +798,86 @@ pub(super) mod tests {
         recover(&db, &version, &root, &host, None).unwrap();
         assert!(root.join(old).exists());
         assert!(!root.join(new).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_copy_adopts_an_identical_file_but_never_one_waiting_for_removal() {
+        let root = std::env::temp_dir().join(format!("format3-adopt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let _guard = guard(&root).unwrap();
+        let (upload, target) = ("drafts/upload.pdf", "Bills/filed.pdf");
+        fs::create_dir(root.join("Bills")).unwrap();
+        fs::write(root.join(upload), b"abc").unwrap();
+        let db = Connection::open(root.join("test.sqlite")).unwrap();
+        db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        let version = Cell::new(schema_version(&db).unwrap());
+        let host = Host(Cell::new(""));
+        let copy = [EvidenceOperation::Copy {
+            upload: upload.into(),
+            target: target.into(),
+        }];
+        let run = |id| Prepared::copy(&db, &version, &root, id, &copy, &host);
+
+        fs::write(root.join(target), b"abd").unwrap();
+        assert!(run("other").is_err());
+        assert_eq!(fs::read(root.join(target)).unwrap(), b"abd");
+
+        fs::write(root.join(target), b"abc").unwrap();
+        let before = fs::metadata(root.join(target)).unwrap().ino();
+        run("same").unwrap();
+        run("same").unwrap();
+        // Giving up the save leaves the person's own file in place.
+        recover(&db, &version, &root, &host, None).unwrap();
+        assert_eq!(fs::metadata(root.join(target)).unwrap().ino(), before);
+
+        db.execute(
+            "INSERT INTO evidence_operations(id,old_path,anticipated_sha256,byte_size,state)
+             VALUES ('removed-0',?,?,3,'switched')",
+            params![target, sha256_bytes(b"abc")],
+        )
+        .unwrap();
+        assert!(run("later").err().unwrap().is::<EvidenceBusy>());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_move_to_another_name_of_the_same_file_keeps_the_file() {
+        // A disk that ignores case gives one file both names. A hard link does so on any disk.
+        let root = std::env::temp_dir().join(format!("format3-alias-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let _guard = guard(&root).unwrap();
+        let (old, new) = ("Bills/receipt.PDF", "Bills/filed.pdf");
+        fs::create_dir(root.join("Bills")).unwrap();
+        fs::write(root.join(old), b"abc").unwrap();
+        fs::hard_link(root.join(old), root.join(new)).unwrap();
+        let db = Connection::open(root.join("test.sqlite")).unwrap();
+        db.execute_batch(super::super::CREATE_SCHEMA).unwrap();
+        let version = Cell::new(schema_version(&db).unwrap());
+        let host = Host(Cell::new(""));
+        let operation = [EvidenceOperation::Move {
+            source: old.into(),
+            target: new.into(),
+        }];
+        assert!(Prepared::copy(&db, &version, &root, "rename", &operation, &host).is_err());
+        // Files with the same bytes can swap partners, so another operation removes the file.
+        let twin = "Bills/twin.pdf";
+        fs::write(root.join(twin), b"abc").unwrap();
+        let swapped = [
+            EvidenceOperation::Move {
+                source: twin.into(),
+                target: new.into(),
+            },
+            EvidenceOperation::Move {
+                source: old.into(),
+                target: "Bills/copy.pdf".into(),
+            },
+        ];
+        assert!(Prepared::copy(&db, &version, &root, "swap", &swapped, &host).is_err());
+        recover(&db, &version, &root, &host, None).unwrap();
+        for name in [old, new, twin] {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"abc");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

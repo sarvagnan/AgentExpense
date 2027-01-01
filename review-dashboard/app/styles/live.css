@@ -199,6 +199,9 @@
   color: var(--warning);
   font-weight: 600;
 }
+.draft-status.state-stopped {
+  font-weight: 600;
+}
 .draft-status.state-added {
   color: var(--positive);
 }
@@ -224,6 +227,10 @@
 .draft-question label > strong,
 .just-added-row .result-note {
   white-space: pre-line;
+}
+.draft-question label > strong {
+  display: block;
+  margin-block-end: var(--space-1);
 }
 .draft-question .button {
   justify-self: start;
@@ -398,8 +405,17 @@
   .drafts-page .page-header {
     flex-wrap: wrap;
   }
+  /* The longest usual subtitle, unseen, keeps its height: Apply changes the words, never the
+     place of what is below. It takes a second line only where that subtitle would. */
   .drafts-page .page-heading p {
-    min-block-size: 2lh;
+    display: flow-root;
+  }
+  .drafts-page .page-heading p::before {
+    content: "Expenses and statements the agent is helping with.";
+    float: left;
+    width: 100%;
+    margin-right: -100%;
+    visibility: hidden;
   }
   .draft-toolbar {
     width: 100%;
@@ -680,6 +696,49 @@
   padding-top: 16px;
   border-top: 1px solid var(--separator);
 }
+.effect-action {
+  display: inline-grid;
+  justify-items: start;
+  align-content: start;
+  gap: var(--space-1);
+  min-inline-size: 0;
+}
+.effect-action > small {
+  max-inline-size: 28ch;
+  overflow-wrap: anywhere;
+}
+.detail-footer .effect-action > small {
+  max-inline-size: 22ch;
+}
+.live-page :is(.effect-action > small, .queue-next > .live-hint) {
+  font: var(--text-callout);
+}
+.queue-next > p {
+  margin-block-end: var(--space-1);
+}
+@media (max-width: 760px) {
+  .effect-action {
+    inline-size: 100%;
+  }
+  .effect-action > small,
+  .detail-footer .effect-action > small {
+    max-inline-size: none;
+  }
+  /* The actions stack here, so the one that throws the item away comes last. */
+  .queue-next .detail-footer > .effect-action:has(> .destructive) {
+    order: 1;
+  }
+}
+.edit-review-question {
+  margin-block-end: var(--space-3);
+}
+.queue-next .detail-footer,
+.detail-footer:has(.effect-action) .footer-actions {
+  align-items: flex-start;
+}
+.hand-more-details > .hand-attachments {
+  padding-block-start: var(--space-2);
+}
 .footer-actions {
   display: flex;
   flex-wrap: wrap;
@@ -912,14 +971,90 @@
   font: var(--text-callout);
   font-weight: 600;
 }
-.account-path-field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.account-picker,
+.account-create-fields {
+  display: grid;
+  gap: 6px;
   min-width: 0;
 }
-.account-path-field .field {
-  flex: 1;
+@media (max-width: 760px), (pointer: coarse) {
+  .account-picker-input,
+  .account-create-fields .field,
+  .account-create-actions .button {
+    min-height: 44px;
+  }
+}
+.account-picker-input {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.account-picker-input[role="combobox"] {
+  padding-inline-end: 26px;
+  background-image: var(--popup-chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 9px 13px;
+}
+.account-picker-popup {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  overscroll-behavior: contain;
+  overflow-y: auto;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow-popover);
+}
+.account-picker-popup button {
+  display: grid;
+  align-content: center;
+  min-height: 44px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  font: var(--text-callout);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.account-picker-popup button[aria-selected="true"],
+.account-picker-popup button:hover {
+  background: var(--control-fill);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.account-picker-heading,
+.account-picker-popup p,
+.account-picker-popup [role="option"] small {
+  color: var(--text-secondary);
+  font: var(--text-caption);
+}
+.account-picker-heading {
+  display: block;
+  padding: 6px 8px 2px;
+}
+.account-picker-popup p {
+  margin: 4px 8px;
+}
+.account-create-fields {
+  padding: 8px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+}
+.account-create-fields p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.account-create-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .hand-finish .hand-cost-toggle,
 .rule-postings .hand-cost-toggle {
@@ -933,7 +1068,7 @@
   .hand-posting {
     grid-template-columns: minmax(0, 1fr) 88px 44px;
   }
-  .hand-posting > label:first-of-type,
+  .hand-posting > .account-picker,
   .hand-posting .hand-cost-per {
     grid-column: 1 / -1;
   }
@@ -1054,7 +1189,7 @@
 @media (min-width: 1001px) {
   .add-page .add-layout:has(.rule-guess-slot:not([hidden]) > .rule-guess) > .composer-panel {
     align-self: start;
-    min-height: 320px;
+    min-height: var(--add-panels-height);
   }
 }
 .rule-summary {
@@ -1118,8 +1253,7 @@
 .rule-saved {
   max-width: 1130px;
 }
-.rule-saved header,
-.rule-row header {
+.rule-saved header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -1127,6 +1261,8 @@
 }
 .rule-row h2 {
   font-size: 18px;
+}
+.rule-row :is(h2, h3) {
   overflow-wrap: anywhere;
 }
 .rules-page {
@@ -1138,10 +1274,129 @@
   gap: 8px;
   margin-bottom: 20px;
 }
-.rules-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+/* Rules: cards, each a table row group, up to the width where the columns fit. */
+@media (max-width: 1100px) {
+  .rules-table {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .rules-table > :is(colgroup, thead) {
+    display: none;
+  }
+  .rule-row,
+  .rule-more,
+  .rule-more > td {
+    display: block;
+  }
+  .rules-table .rule-row :is(th, td) {
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    white-space: normal;
+  }
+  .rule-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    margin-bottom: 16px;
+    font-size: 14px;
+  }
+  /* The dates start a line of their own. */
+  .rule-facts::after {
+    content: "";
+    flex-basis: 100%;
+    order: 1;
+    margin-top: -4px;
+  }
+  .rule-facts > .rule-name {
+    flex: 1 0 100%;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .rule-facts > .rule-accounts {
+    display: contents;
+  }
+  /* A card names what is paid for before the paying account. */
+  .rule-accounts > :first-child {
+    order: 1;
+  }
+  .rules-table .rule-facts > .rule-date {
+    order: 2;
+    flex: 0 0 calc((100% - 36px) / 3);
+    min-width: 0;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .rule-label {
+    display: block;
+    margin-bottom: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+}
+@media (min-width: 1101px) {
+  /* The headings sort the table. */
+  .rules-toolbar > .rules-sort {
+    display: none;
+  }
+  .rules-list:has(> .rules-table) {
+    overflow: auto;
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-panel);
+    background: var(--surface);
+  }
+  .rules-table {
+    table-layout: fixed;
+  }
+  .rules-table .rule-facts > * {
+    padding-top: 12px;
+    border-bottom: 0;
+    vertical-align: top;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .rule-facts > .rule-name {
+    color: inherit;
+  }
+  .rule-facts h2 {
+    margin-bottom: 6px;
+    font: var(--text-body-strong);
+  }
+  .rule-facts > .rule-amount {
+    text-align: right;
+  }
+  .rule-accounts > span {
+    display: block;
+  }
+  .rule-accounts > span:last-child {
+    color: var(--text-secondary);
+  }
+  .rule-label {
+    display: none;
+  }
+  .rules-table .rule-more > td {
+    height: auto;
+    padding: 0 var(--space-4) var(--space-2);
+  }
+  .rules-table .rule-row:not(:last-child) > .rule-more > td {
+    border-bottom: 1px solid var(--separator);
+  }
+  .rule-more .rule-actions {
+    margin-top: 8px;
+  }
+  /* One line is kept for a result, so saving one rule does not move the buttons of the next. */
+  .rule-more .action-feedback {
+    block-size: auto;
+    min-block-size: 1lh;
+    max-block-size: none;
+    padding-block: 0;
+  }
 }
 .rule-row {
   padding: 20px;
@@ -1164,21 +1419,6 @@
 .rule-status.overdue {
   color: var(--negative);
 }
-.rule-dates {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 16px 0;
-}
-.rule-dates dt {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-.rule-dates dd {
-  margin: 6px 0 0;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
 .rule-origin p {
   margin: 8px 0;
 }
@@ -1191,6 +1431,11 @@
 }
 .rules-suggestions > .panel {
   margin-top: 14px;
+}
+.rule-changes {
+  margin: 6px 0;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
 }
 .rule-editor .settings-body {
   gap: 16px;
@@ -1222,14 +1467,14 @@
   min-width: 0;
 }
 @media (max-width: 760px) {
-  .rules-list {
-    grid-template-columns: 1fr;
+  .rules-table {
+    grid-template-columns: minmax(0, 1fr);
   }
   .rule-row {
     padding: 16px;
   }
-  .rule-dates {
-    grid-template-columns: 1fr 1fr;
+  .rules-table .rule-facts > .rule-date {
+    flex-basis: calc((100% - 18px) / 2);
   }
   .rule-guess {
     padding: 14px;
@@ -1275,8 +1520,11 @@
   }
 }
 .add-page .add-layout {
+  /* Room for one attached file, which then takes its height from the words box: attaching a
+     statement and starting to read it leave Continue where it is. */
+  --add-panels-height: 404px;
   align-items: stretch;
-  min-height: 320px;
+  min-height: var(--add-panels-height);
   gap: 16px;
 }
 .add-page .composer-panel {
@@ -1382,8 +1630,28 @@
   background: var(--bg);
   border-bottom: 1px solid var(--separator);
 }
-.add-savebar p {
+.add-savebar :is(p, .live-hint) {
+  display: block;
   margin: 4px 0 0;
+}
+/* The text keeps its place; only its press area grows. */
+.needed-control {
+  display: block;
+  inline-size: 100%;
+  margin-block: -8px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+.needed-control strong {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.usual-action {
+  display: contents;
 }
 .just-added {
   margin-top: 20px;
@@ -1733,12 +2001,15 @@ html:has(.add-page) {
   gap: var(--space-1);
 }
 .queue-pieces small {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary);
 }
 .piece-conflict {
   color: var(--warning);
   border-color: var(--warning);
+}
+.answer-note[role="alert"] {
+  color: var(--negative);
 }
 .queue-next {
   padding-bottom: var(--space-4);
@@ -1912,12 +2183,35 @@ html:has(.add-page) {
 .ledger-check-note:empty {
   display: none;
 }
-/* One reserved slot under Apply: the ledger check's wait or the applying status arrives in it, moving nothing below. */
-.statement-apply-note {
-  min-height: calc(3 * 18px + 8px);
-}
+/* Under Apply: the ledger check's wait, the applying status or an error, each only while it applies. */
 .statement-apply-note > p {
   margin: 8px 0 0;
+}
+/* In Apply's dialog the save's progress takes the place of the last sentence, so no button moves. */
+.statement-apply-message {
+  display: grid;
+}
+.statement-apply-message > * {
+  grid-area: 1 / 1;
+}
+.statement-apply-message:has(> .action-feedback:not(:empty)) > p {
+  visibility: hidden;
+}
+/* In a Queue item and its cards a message comes after the buttons, and takes room only while it shows. */
+:is(.queue-next, .receipt-inline, .rule-saved, .statements-page)
+  :is(.action-feedback, .action-error-slot) {
+  block-size: auto;
+  min-block-size: 0;
+  max-block-size: none;
+  padding-block: 0;
+}
+:is(.queue-next, .receipt-inline, .rule-saved, .statements-page)
+  :is(.action-feedback, .action-error-slot):empty {
+  display: none;
+}
+:is(.queue-next, .receipt-inline, .rule-saved) :is(.action-feedback, .action-error-slot),
+.statement-messages > * {
+  margin-block-start: var(--space-2);
 }
 .ledger-check-detail .queue-next > p {
   margin: 0 0 8px;
@@ -1946,10 +2240,6 @@ html:has(.add-page) {
   min-inline-size: 16ch;
 }
 
-.trash-error-slot {
-  block-size: 5rem;
-  overflow: auto;
-}
 .dialog-footer .destructive-filled,
 .review-action-row .primary {
   min-inline-size: 16ch;
@@ -1958,12 +2248,19 @@ html:has(.add-page) {
 .settings-form > .action-feedback {
   padding-inline: var(--space-4);
 }
+.settings-form > .action-feedback:empty {
+  display: none;
+}
 
 .trash-actions .button {
   min-inline-size: 12ch;
 }
 .trash-outcome {
-  min-block-size: 2lh;
+  min-block-size: calc(2lh + var(--space-2));
+}
+.trash-outcome > .action-feedback {
+  min-block-size: 0;
+  padding-block: var(--space-2) 0;
 }
 
 /* Feedback uses its own row, so a longer refusal cannot wrap the actions. */
@@ -1971,9 +2268,12 @@ html:has(.add-page) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
 }
-.statement-session-heading > .action-feedback {
+.statement-session-heading > .statement-messages {
   grid-column: 1 / -1;
   grid-row: 2;
+}
+.statement-session-heading > .statement-messages:not(:has(> :not(:empty))) {
+  display: none;
 }
 .statement-session-heading > .statement-actions {
   grid-column: 2;
@@ -1988,7 +2288,7 @@ html:has(.add-page) {
     grid-column: 1;
     grid-row: 2;
   }
-  .statement-session-heading > .action-feedback {
+  .statement-session-heading > .statement-messages {
     grid-row: 3;
   }
 }
@@ -2027,9 +2327,29 @@ html:has(.add-page) {
   flex-wrap: wrap;
 }
 
+/* Wide enough for "Stopping…", so the press never resizes it. */
+.stop-agent .button {
+  min-inline-size: 12ch;
+}
+.stop-agent .button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+.stop-agent > .live-error {
+  margin-block-start: var(--space-2);
+}
+/* Alone in its row, so that a refusal under the button cannot move it sideways. */
+.detail-footer > .stop-agent {
+  flex: 1 1 100%;
+  display: grid;
+  justify-items: end;
+}
 .agent-progress {
   margin-block: var(--space-2);
   overflow-wrap: anywhere;
+}
+.statement-current > .agent-progress {
+  margin-inline: 16px;
 }
 .agent-progress p {
   margin-block: 0 var(--space-2);

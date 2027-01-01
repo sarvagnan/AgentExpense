@@ -1,6 +1,7 @@
 """One durable FIFO worker per ledger, independent of HTTP request lifetimes."""
 
 from contextlib import suppress
+from copy import deepcopy
 from datetime import datetime, timedelta
 from decimal import Decimal
 import fcntl
@@ -16,6 +17,7 @@ import agent_timeouts
 from daily_refresh import DailyRefresh
 from outcomes import queue_outcome, OutcomeTransaction
 from agent import now
+from agent_stop import FINISHED, SAVING
 from transactions import (
     BalanceRefusal,
     Transaction,
@@ -72,6 +74,8 @@ def draft_kind(draft):
     )
 
 
+# How often startup looks whether another program's ledger lock holds up recovery.
+OPENING_CHECK = 0.5
 # The page's visible-response limit: a call still waiting then says so.
 ANNOUNCE_AFTER = 0.1
 
@@ -205,6 +209,24 @@ class Wake(threading.Event):
         self.lane.set()
 
 
+def without_repayment_check(draft, answer):
+    """The answer without its repayment doubt: an entry that credits no person repays nothing."""
+    from review import digest
+    from review_checks import REPAYMENT
+
+    checks = draft.pop("review_checks", None)
+    matched = checks and checks["proposal"] == digest(answer)
+    answer = deepcopy(answer)
+    for holder in (answer, *draft["runs"]):
+        if REPAYMENT in holder.get("doubts", ()):
+            holder["doubts"] = [d for d in holder["doubts"] if d != REPAYMENT]
+    if matched:
+        remaining = [c for c in checks["checks"] if c["kind"] != "repayment"]
+        if remaining:
+            draft["review_checks"] = dict(proposal=digest(answer), checks=remaining)
+    return answer
+
+
 class Worker:
     def __init__(self, settings, drafts):
         self.settings, self.drafts = settings, drafts
@@ -307,7 +329,7 @@ class Worker:
             if signal:
                 signal.set()
 
-    def start(self):
+    def start(self, *, wait=True):
         self.lease = (self.drafts.root / ".worker.lock").open("a+b")
         try:
             fcntl.flock(self.lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -337,13 +359,27 @@ class Worker:
                 threading.current_thread() is not self.agent_thread
             )
         self.thread.start()
-        self.sqlite_ready.wait()
+        if wait:
+            self.opened()
+
+    def opened(self, *, while_busy=True):
+        """Wait for recovery and start the agent lane, or raise what recovery raised.
+
+        With `while_busy` False, stop waiting and return False once another program holds
+        the ledger lock: recovery still comes first, and the caller asks again."""
+        assert self.thread and self.agent_thread
+        while not self.sqlite_ready.wait(OPENING_CHECK):
+            if not while_busy and ledger_contended(
+                self.settings.ledger, external_only=True
+            ):
+                return False
         if self.sqlite_error:
             self.thread.join()
             self.lease.close()
             raise self.sqlite_error
         # After recovery: the lane takes queued agent work the loop leaves to it.
         self.agent_thread.start()
+        return True
 
     def recover_queue(self):
         self.drafts.purge()
@@ -352,6 +388,12 @@ class Worker:
         for draft in self.drafts.all():
             if draft.pop("discard_requested", None):
                 self.drafts.put(draft)
+            if draft.get("stop_requested") and (
+                draft["state"] == "working"
+                or draft.get("receipt_reading", {}).get("state") == "reading"
+            ):
+                self.drafts.stopped(draft)
+                continue
             if draft.get("receipt_reading", {}).get("state") == "reading":
                 reading = draft["receipt_reading"]
                 reading.update(state="queued", consecutive_timeouts=0)
@@ -525,6 +567,12 @@ class Worker:
                 except Exception:
                     logging.exception("Update check deferred")
             self.drafts.purge()
+            try:
+                from receipts import recheck_questions
+
+                recheck_questions(self.settings, self.drafts)
+            except Exception:
+                logging.exception("Receipt questions were not compared again")
             # The line thread must not overwrite the agent lane's in-flight model.
             self.pause.tick()
             self.flush_audits()
@@ -712,6 +760,8 @@ class Worker:
                 error=str(exc),
             )
             self.drafts.put(reading)
+        finally:
+            self.drafts.stops.close(reading["id"])
 
     def start_draft(self, draft, lane=None):
         with self.drafts.mutex:
@@ -731,6 +781,10 @@ class Worker:
                 return None, None
             timing = self.drafts.save_requests.pop(draft["id"], None)
             draft.update(state="working", waiting=None)
+            if needs_agent(draft):
+                self.drafts.agent_run(
+                    draft, self.stop_event
+                )  # Stop works from here on.
             self.drafts.put(draft)
             if lane:
                 self.running[lane] = draft["id"]
@@ -758,6 +812,9 @@ class Worker:
                         or draft.get("trashed_at")
                     ):
                         return
+                if self.drafts.stops.stopping(draft["id"]):
+                    self.drafts.stopped(draft)
+                    return
                 if self.stop_event.is_set() and isinstance(exc, agent.AgentFailure):
                     # Cancellation during shutdown is interrupted work, not an
                     # expense failure. Resume this FIFO position after restart.
@@ -807,6 +864,8 @@ class Worker:
                 else:
                     queue_outcome(draft, "failed")
                 self.drafts.put(draft)
+        finally:
+            self.drafts.stops.close(draft["id"])
 
     def agent_loop(self):
         """Model work beside the FIFO line: human operations and ready commits never
@@ -1008,6 +1067,7 @@ class Worker:
                 except Exception:
                     detected = False
                 if detected:
+                    self.drafts.agent_run(draft, self.stop_event).accept({}, FINISHED)
                     draft["statement_file"] = file["id"]
                     self.drafts.completed(
                         draft,
@@ -1033,6 +1093,8 @@ class Worker:
                 for attempt in range(2):
                     selected = self.pause.select()
                     pending = agent.started_run(selected)
+                    cancel = self.drafts.agent_run(draft, self.stop_event)
+                    cancel.begin(pending)
                     draft["runs"].append(pending)
                     self.drafts.put(draft)
                     try:
@@ -1046,7 +1108,7 @@ class Worker:
                                 selected,
                                 {**draft, "_earlier_adds": hints} if hints else draft,
                                 self.drafts.folder(draft["id"]),
-                                cancel=self.stop_event,
+                                cancel=cancel,
                             )
                     except agent.AgentFailure as exc:
                         draft["runs"][-1] = exc.record
@@ -1065,6 +1127,8 @@ class Worker:
                         ):
                             raise
                     else:
+                        draft["runs"][-1] = record
+                        cancel.accept(record, SAVING)
                         agent_timeouts.reset(draft)
                         self.pause.success()
                         draft["answer_failures"] = 0
@@ -1080,7 +1144,6 @@ class Worker:
                             draft["review_checks"] = dict(
                                 proposal=digest(answer), checks=checks
                             )
-                        draft["runs"][-1] = record
                         draft["proposal"] = answer
                         # An approval covers one exact answer; a retry can bring another.
                         if draft.get("account_consent", {}).get(
@@ -1167,6 +1230,14 @@ class Worker:
                         consume=True,
                         documents=held.absolute_documents(),
                     )
+                    from review_checks import REPAYMENT, credits_person
+
+                    if REPAYMENT in answer.get("doubts", ()) and not credits_person(
+                        prepared["entry"], prepared["declarations"]["accounts"]
+                    ):
+                        answer = without_repayment_check(draft, answer)
+                        draft["proposal"] = answer
+                        prepared["proposal_hash"] = proposal_hash(answer)
                     required = prepared["accounts_requiring_consent"]
                     consent = draft.get("account_consent") or {}
                     if required and (

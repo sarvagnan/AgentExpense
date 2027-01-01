@@ -1,9 +1,14 @@
+import { checkUnsettledText, chooseAccount, typeFullPath } from "./account-picker.mjs";
+import { checkUsualBar } from "./usual-bar.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
+import { checkSkips } from "./skip-due-date.mjs";
+import { checkRulesTable, ruleRow } from "./rules-list.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { expectInjectedHttp } from "./expected-errors.mjs";
 import { apiGet, ruleOperation, waitDraft, freshRules, networkIdle } from "./idle.mjs";
 
 export async function runRules(args) {
@@ -56,16 +61,18 @@ async function checkRules({
     await expect(words()).toHaveValue(text);
     await expect(guess()).toBeVisible();
   };
-  // Captures wait for the words check and the live match to settle: the bar's button is enabled then.
+  // Captures wait for the words check and the live match to settle: Continue is enabled then.
   const settled = async () => {
-    await expect(page.locator(".add-savebar .button")).toBeEnabled();
+    await expect(
+      page.getByRole("button", { name: /^(Continue|Send to the agent instead)$/ }),
+    ).toBeEnabled();
     await page.mouse.move(1, 1);
   };
   const add = async (text, configure = async () => {}) => {
     await type(text);
     await configure();
-    await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
-    await guess().getByRole("button", { name: "Add as usual", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+    await page.getByRole("button", { name: "Add as usual", exact: true }).click();
     // Words clear at the committed result: 6-8 s after the click on a loaded 2-vCPU box.
     await expect(words()).toHaveValue("", { timeout: 30000 });
     const draft = await expect
@@ -86,20 +93,69 @@ async function checkRules({
   await type("Birch rent 100 " + seed.currency);
   await expect(guess()).toContainText("Matched ‘birch’, ‘rent’");
   await expect(guess()).toContainText(new RegExp("100"));
-  // A fixed card: Add as usual is the only primary action, and the bar says what to do.
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  // A fixed card: the save bar holds Add as usual, the only primary action, and says what it needs.
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await settled();
-  await expect(page.locator(".add-savebar .button")).toHaveText("Send to the agent instead");
-  await expect(page.locator(".add-savebar .button")).not.toHaveClass(/\bprimary\b/);
-  await expect(page.locator(".add-savebar strong")).toHaveText(
-    "Add as usual above, or send it to the agent",
-  );
+  const bar = page.locator(".add-savebar");
+  await expect(bar.locator(".button")).toHaveText("Add as usual");
+  await expect(bar.locator("strong")).toHaveText("Birch rent");
+  await expect(
+    guess().getByRole("button", { name: "Send to the agent instead", exact: true }),
+  ).not.toHaveClass(/\bprimary\b/);
   assert.deepEqual(
     await page.locator(".add-page .button.primary").filter({ visible: true }).allInnerTexts(),
     ["Add as usual"],
   );
   await overflow("rule guess");
   await snap("rule-guess");
+  // While the suggestions catch up with the ledger, the bar never promises a save.
+  const matchCall = /\/api\/rules\/match\?/;
+  await page.route(matchCall, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), fresh: false } });
+  });
+  await type("Birch rent 100 " + seed.currency + " ");
+  await expect(guess().getByRole("status")).toHaveText("Suggestions are catching up.");
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
+  await expect(bar).toContainText("Not ready yet. The card says why.");
+  // Typing on leaves that text in place instead of switching it on every key.
+  await bar.evaluate((node) => {
+    window.barTexts = new Set();
+    new MutationObserver(() => window.barTexts.add(node.innerText)).observe(node, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
+  await words().pressSequentially("now", { delay: 400 });
+  assert.deepEqual(
+    (await page.evaluate(() => [...window.barTexts])).filter((text) => text.includes("at once")),
+    [],
+  );
+  await page.unroute(matchCall);
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  await expect(bar).toContainText("Added at once, without the agent.");
+  await type("Birch rent 100 " + seed.currency);
+  await settled();
+  if (width <= 760) {
+    const keep = guess().getByLabel("This payment only", { exact: true });
+    await checkUsualBar({
+      page,
+      expect,
+      overflow,
+      submit: page.getByRole("button", { name: "Add as usual", exact: true }),
+      steps: [
+        {
+          text: "Birch rent 105 " + seed.currency,
+          asks: "Choose one option first",
+          control: keep,
+          choose: () => keep.check(),
+        },
+        { text: "Birch rent 100 " + seed.currency },
+      ],
+    });
+    await type("Birch rent 100 " + seed.currency);
+  }
   await guess().getByRole("button", { name: "Not this", exact: true }).click();
   await expect(guess()).toHaveCount(0);
   await expect
@@ -124,11 +180,11 @@ async function checkRules({
   await snap("rule-suggestions");
   await guess().getByRole("button", { name: "Clover lessons", exact: true }).click();
   await expect(guess().getByRole("heading", { name: "Clover lessons", exact: true })).toBeVisible();
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await type("Clover 40 " + seed.currency);
   await guess().getByLabel("Which rule did you mean?").selectOption(seed.rules[1].id);
   await expect(guess()).toContainText("Clover music");
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
   await settled();
   await snap("rule-pick-list");
   record("6c2 live typed guess, ranked pick list and durable Not this without submission");
@@ -137,7 +193,7 @@ async function checkRules({
   const first = await add("Birch rent 105 " + seed.currency, async () => {
     const keep = guess().getByLabel("This payment only", { exact: true }),
       update = guess().getByLabel("Update the rule too", { exact: true });
-    const submit = guess().getByRole("button", { name: "Add as usual", exact: true });
+    const submit = page.getByRole("button", { name: "Add as usual", exact: true });
     await expect(keep).not.toBeChecked();
     await expect(update).not.toBeChecked();
     await expect(submit).toBeDisabled();
@@ -155,6 +211,14 @@ async function checkRules({
   assert.equal((await byName("Birch rent")).postings[0].amount, "100.00");
   await expect(saved()).toContainText("Next due");
   await snap("rule-saved");
+  // Open entry keeps the browser's own new-tab clicks, and the new tab shows the entry.
+  const open = page.locator(".just-added-row").first().getByRole("link", { name: "Open entry" });
+  for (const how of [{ modifiers: ["ControlOrMeta"] }, { button: "middle" }]) {
+    const [tab] = await Promise.all([page.context().waitForEvent("page"), open.click(how)]);
+    await expect(tab.getByRole("dialog")).toContainText("Birch rent");
+    await tab.close();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
   const eligibility = await get("entries/" + first.result.entry_id + "/retention");
   const removed = await fetch(
     base + "api/retention/operations/" + crypto.randomUUID().replaceAll("-", ""),
@@ -187,7 +251,7 @@ async function checkRules({
     "href",
     new RegExp(second.result.entry_id),
   );
-  await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
   await settled();
   await snap("rule-already-added");
   await words().fill("Birch rent 109 " + seed.currency);
@@ -195,7 +259,7 @@ async function checkRules({
   await guess().getByLabel("This payment only", { exact: true }).check();
   const [duplicateResponse] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith("/usual") && r.request().method() === "POST"),
-    guess().getByRole("button", { name: "Add as usual", exact: true }).click(),
+    page.getByRole("button", { name: "Add as usual", exact: true }).click(),
   ]);
   assert.ok(duplicateResponse.ok(), await duplicateResponse.text());
   const duplicate = await duplicateResponse.json();
@@ -207,9 +271,9 @@ async function checkRules({
   await expect(page.locator(".just-added-row").first()).toContainText("Birch rent");
   record("6c2 updating rule amount, duplicate-period disclosure, View entry and explicit override");
   await add("Fable support 15 " + seed.currency, async () => {
-    await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeDisabled();
     await guess().getByLabel("Paying account", { exact: true }).selectOption(seed.pay);
-    await expect(guess().getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Add as usual", exact: true })).toBeEnabled();
     await guess().getByLabel("Use this account from now on", { exact: true }).check();
     await settled();
     await snap("rule-missing-payer");
@@ -243,6 +307,8 @@ async function checkRules({
     .toBe("added");
   await refresh();
   await expect(saved()).toContainText("Made a rule for Pine studio. Monthly");
+  // The rule's save status takes room only while it shows.
+  await expect(saved().locator(".action-feedback")).toBeHidden();
   await expect(saved().getByRole("button", { name: "Edit rule" })).toBeVisible();
   await snap("rule-automatic-made");
   await clickOp(saved().getByRole("button", { name: "Don’t make a rule", exact: true }));
@@ -278,10 +344,10 @@ async function checkRules({
   record("6c2 normal additions offer Edit rule, Don’t make a rule and Resume paused match");
   await go("forecast/?section=rules");
   await expect(page.getByRole("button", { name: "New rule", exact: true })).toBeEnabled();
-  await expect(page.getByRole("article", { name: "Birch rent", exact: true })).toBeVisible();
-  const row = (name) => page.getByRole("article", { name, exact: true });
+  const row = (name) => ruleRow(page, name);
+  await expect(row("Birch rent")).toBeVisible();
   await expect(row("Birch rent").locator(".rule-status")).toHaveText("On track");
-  await expect(row("Fern rent").locator(".rule-status")).toHaveText("Stale");
+  await expect(row("Fern rent").locator(".rule-status")).toHaveText("Already paid");
   await expect(row("Hawthorn dues").locator(".rule-status")).toHaveText("Due");
   await expect(row("Iris cover").locator(".rule-status")).toHaveText("Overdue");
   await expect(row("Juniper ended").locator(".rule-status")).toHaveText("Ended");
@@ -290,6 +356,8 @@ async function checkRules({
   await snap("rules-statuses");
   await clickOp(row("Iris cover").getByRole("button", { name: "Keep", exact: true }));
   await expect(row("Iris cover")).not.toContainText("Weekly review proposes removal");
+  const locale = { asha: "en-IN", empty: "en-US", jordan: "en-US", sam: "en-GB" }[persona];
+  await checkSkips({ page, expect, go, get, reload, snap, record, stage, overflow, locale });
   await clickOp(row("Hawthorn dues").getByRole("button", { name: "Pause", exact: true }));
   await expect(row("Hawthorn dues").locator(".rule-status")).toHaveText("Paused");
   await snap("rules-paused");
@@ -309,7 +377,6 @@ async function checkRules({
     name: "Match saved payment",
     exact: true,
   });
-  const locale = { asha: "en-IN", empty: "en-US", jordan: "en-US", sam: "en-GB" }[persona];
   const shown = (year, month) =>
     new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric" }).format(
       new Date(year, month - 1, 1, 12),
@@ -352,6 +419,18 @@ async function checkRules({
   await clickOp(editor().getByRole("button", { name: "Save rule", exact: true }));
   await expect(editor()).toHaveCount(0);
   await expect(row("Hawthorn annual dues")).toContainText("Yearly");
+  await checkRefusedEdit({
+    page,
+    base,
+    expect,
+    row,
+    editor,
+    clickOp,
+    snap,
+    overflow,
+    record,
+    seed,
+  });
   await row("Lantern journal").getByRole("button", { name: "Edit rule", exact: true }).click();
   const posting = (n) => editor().getByRole("group", { name: "Posting " + n, exact: true });
   await expect(posting(1).getByLabel("Cost covers", { exact: true })).toHaveValue("total");
@@ -359,7 +438,7 @@ async function checkRules({
   for (const n of [1, 2]) {
     const account = posting(n).getByLabel("Account", { exact: true });
     assert.doesNotMatch(
-      await account.evaluate((select) => select.selectedOptions[0].textContent),
+      await account.inputValue(),
       /^(Expenses|Assets|Liabilities|Income|Equity):/,
     );
     assert.match(await account.getAttribute("title"), /:/);
@@ -388,28 +467,21 @@ async function checkRules({
   const newRule = page.getByRole("dialog", { name: "New rule", exact: true });
   await newRule.getByLabel("Description", { exact: true }).fill("Kestrel club");
   await newRule.getByLabel("Amount", { exact: true }).fill("16.25");
-  await newRule.getByLabel("Paying account", { exact: true }).selectOption(seed.pay);
-  await newRule
-    .getByLabel("Category or investment", { exact: true })
-    .selectOption("Expenses:Rule Workflow:Juniper ended");
+  await chooseAccount(newRule.getByLabel("Paying account", { exact: true }), seed.pay);
+  const category = newRule.getByRole("combobox", { name: "Category or investment", exact: true });
+  await chooseAccount(category, "Expenses:Rule Workflow:Clover music");
   await newRule.getByLabel("Next date", { exact: true }).fill("2026-12-03");
-  // The Category shows labels while its value stays the path, and Amount is a plain field group.
-  const category = newRule.getByLabel("Category or investment", { exact: true });
-  await expect(category).toHaveValue("Expenses:Rule Workflow:Juniper ended");
-  assert.equal(
-    await category.evaluate((select) => select.selectedOptions[0].textContent),
-    "Rule Workflow › Juniper ended",
-  );
-  assert.deepEqual(
-    await category.evaluate(
-      (select) =>
-        [...select.options].filter(
-          (option) => option.value && /^Expenses:/.test(option.textContent),
-        ).length,
-    ),
-    0,
-    "No category option shows a raw path",
-  );
+  await checkUnsettledText({
+    field: category,
+    expect,
+    save: newRule.getByRole("button", { name: "Save rule", exact: true }),
+    overflow,
+  });
+  await expect(newRule).toBeVisible();
+  await typeFullPath({ field: category, expect, path: "Expenses:Rule Workflow:Juniper ended" });
+  await newRule.getByLabel("Next date", { exact: true }).fill("2026-12-03");
+  await expect(category).toHaveValue("Rule Workflow › Juniper ended");
+  await expect(category).toHaveAttribute("title", "Expenses:Rule Workflow:Juniper ended");
   assert.equal(
     await newRule
       .locator(".rule-amount-choice")
@@ -443,6 +515,7 @@ async function checkRules({
   await reload();
   await expect(suggestions).not.toContainText("Olive workshop");
   await overflow("Rules");
+  if (width > 1100) await checkRulesTable({ page, expect, reload, overflow, record });
   await page.setViewportSize({ width: 320, height: 915 });
   await overflow("Rules at 320px");
   await page.setViewportSize({ width, height: width > 760 ? 1000 : 915 });
@@ -531,9 +604,9 @@ async function checkRules({
       await guess()
         .getByLabel(/^Paid /)
         .check();
-      await expect(guess().getByRole("button", { name: /^Paid / })).toBeEnabled();
+      await expect(page.getByRole("button", { name: /^Paid / })).toBeEnabled();
       await guess().getByLabel("Bill only. Not paid yet", { exact: true }).check();
-      await expect(guess().getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
+      await expect(page.getByRole("button", { name: "Save bill", exact: true })).toBeEnabled();
     } finally {
       writer.stdin.end();
       await closed;
@@ -541,4 +614,63 @@ async function checkRules({
     await words().fill("");
     record("An unrelated writer leaves Usual and Save bill enabled on a valid cache");
   }
+}
+
+/** Another tab saves a rule while its editor is open: the typing goes on from the new rule. */
+async function checkRefusedEdit({
+  page,
+  base,
+  expect,
+  row,
+  editor,
+  clickOp,
+  snap,
+  overflow,
+  record,
+  seed,
+}) {
+  const amount = (dialog) => dialog.getByLabel(`Amount (${seed.currency})`, { exact: true });
+  const edit = (list) => list.getByRole("button", { name: "Edit rule", exact: true }).click();
+  const open = async () => {
+    await edit(row("Hawthorn annual dues"));
+    await editor().getByLabel("Description", { exact: true }).fill("Hawthorn yearly dues");
+  };
+  await open();
+  const other = await page.context().newPage();
+  await other.clock.install({ time: new Date("2026-11-02T12:00:00Z") });
+  await other.goto(base + "forecast/?section=rules");
+  await edit(ruleRow(other, "Hawthorn annual dues"));
+  const otherEditor = other.getByRole("dialog", { name: "Edit rule", exact: true });
+  await amount(otherEditor).fill("41.00");
+  await ruleOperation(other, otherEditor.getByRole("button", { name: "Save rule" }), 180000);
+  await expect(otherEditor).toHaveCount(0);
+  await other.close();
+  await page.route(
+    "**/api/rules/operations/*",
+    async (route) => {
+      expectInjectedHttp(page, route.request().url(), 409);
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await editor().getByRole("button", { name: "Save rule", exact: true }).click();
+  const notice = editor()
+    .getByRole("status")
+    .filter({ hasText: "This rule changed after you opened it" });
+  await expect(notice).toBeVisible();
+  await expect(notice).toBeFocused();
+  await expect(notice).toContainText("Amount");
+  await expect(notice).toContainText("41");
+  await expect(editor().getByLabel("Description", { exact: true })).toHaveValue(
+    "Hawthorn yearly dues",
+  );
+  await overflow("Changed rule notice");
+  await snap("rules-changed-notice");
+  await notice.getByRole("button", { name: "Keep my edits", exact: true }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(amount(editor())).toHaveValue("41.00");
+  await clickOp(editor().getByRole("button", { name: "Save rule", exact: true }));
+  await expect(editor()).toHaveCount(0);
+  await expect(row("Hawthorn yearly dues")).toContainText("41.00");
+  record("A rule changed elsewhere shows what changed, and the open edit saves on top of it");
 }

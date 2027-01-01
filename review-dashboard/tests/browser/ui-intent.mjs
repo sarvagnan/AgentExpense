@@ -1,5 +1,6 @@
 import { holdWrite } from "./immediate-actions.mjs";
 import { apiGet } from "./idle.mjs";
+import { expectRulesSort, sortRulesBy } from "./rules-list.mjs";
 import assert from "node:assert/strict";
 import { hold } from "./held.mjs";
 import { readFile } from "node:fs/promises";
@@ -232,14 +233,13 @@ export async function runUiIntent({
   await resetDrafts({ persona, empty: true });
   await control("rules", {});
   await go("forecast/?section=rules");
-  await expect(page.getByRole("combobox", { name: "Sort rules", exact: true })).toBeVisible();
+  await expectRulesSort(page, expect, "Next due", "ascending");
   const sortHistory = await page.evaluate(() => history.length);
-  await page.getByRole("combobox", { name: "Sort rules", exact: true }).selectOption("name");
-  await page.getByRole("combobox", { name: "Order", exact: true }).selectOption("desc");
+  await sortRulesBy(page, expect, "Name", "descending");
   assert.equal(
     await page.evaluate(() => history.length),
     sortHistory,
-    "Rules selects replace history",
+    "Sorting rules replaces history",
   );
   let names = await page.locator(".rules-list .rule-row h2").allTextContents();
   assert.deepEqual(
@@ -251,8 +251,7 @@ export async function runUiIntent({
   await snap("intent-rules-sort");
   await overflow("Rules sort control");
   await page.reload();
-  await expect(page.getByRole("combobox", { name: "Sort rules", exact: true })).toHaveValue("name");
-  await expect(page.getByRole("combobox", { name: "Order", exact: true })).toHaveValue("desc");
+  await expectRulesSort(page, expect, "Name", "descending");
   const id = await page.locator(".rules-list .rule-row").first().getAttribute("id");
   await go("forecast/?section=rules&sort=amount#" + id);
   await expect(page.locator("#" + id)).toBeFocused();

@@ -7,7 +7,7 @@ import os
 import time
 
 from ledger_lock import ledger_lock
-from dashboard_data import check_source, local_today, public_data
+from dashboard_data import check_source, ledger_today, public_data
 
 logger = logging.getLogger(__name__)
 
@@ -16,8 +16,9 @@ class DailyRefresh:
     interval = 30
     failure_backoff = 10 * 60
 
-    def __init__(self, settings, *, clock=time.monotonic, today=local_today):
-        self.settings, self.clock, self.today = settings, clock, today
+    def __init__(self, settings, *, clock=time.monotonic, today=None):
+        self.settings, self.clock = settings, clock
+        self.today = today or (lambda: ledger_today(settings.ledger))
         self.next_check = 0
         self.retry_failed = False
         self.failed_version = None

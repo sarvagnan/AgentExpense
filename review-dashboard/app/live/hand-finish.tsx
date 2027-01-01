@@ -10,6 +10,7 @@ import { json, ApiError } from "./api";
 import { dashboard } from "../data";
 import { ErrorText, Dialog, Icon, plural, copyAndAnnounce, dayLabel } from "../ui";
 import { AccountField } from "./account-field";
+import { unsettledAccount } from "../account-picker";
 import { ExtensionFields } from "../extensions";
 import { SuggestionBanner } from "../review/suggestion-diff";
 import {
@@ -25,6 +26,41 @@ import {
 
 const liveEditors = new Map<string, string>();
 type FieldIssue = { field?: string; message: string; unchanged?: boolean };
+const PAYING_KINDS = new Set(["bank", "card", "cash", "wallet", "loan"]);
+const unsigned = (amount: string) => amount.replace(/^-/, "");
+const decimalValue = (amount: string) =>
+  unsigned(amount)
+    .replace(/^0+(?=\d)/, "")
+    .replace(/(\.\d*?)0+$/, "$1")
+    .replace(/\.$/, "");
+
+/** One category and one paying account in one currency: the short form. A blank account may be either. */
+function simplePostings(form: Proposal | null) {
+  if (!form || form.entry.postings.length !== 2) return;
+  const postings = form.entry.postings;
+  let category = postings.findIndex((p) => /^(Expenses|Income):/.test(p.account));
+  if (category < 0) category = postings.findIndex((p) => !p.account);
+  if (category < 0) return;
+  const payer = 1 - category;
+  const expense = postings[category],
+    payment = postings[payer];
+  const kind =
+    dashboard.meta.accounts[payment.account]?.kind ||
+    form["account-metadata"]?.[payment.account]?.kind;
+  if (
+    (payment.account && !PAYING_KINDS.has(kind || "")) ||
+    expense.cost ||
+    payment.cost ||
+    expense.commodity !== payment.commodity ||
+    !expense.commodity ||
+    (expense.amount &&
+      payment.amount &&
+      (expense.amount.startsWith("-") === payment.amount.startsWith("-") ||
+        decimalValue(expense.amount) !== decimalValue(payment.amount)))
+  )
+    return;
+  return { category, payer };
+}
 /** Edit entry opened from Ledger check › Ask the agent to fix it: what hledger found and what the agent proposes. */
 export function LedgerFixNotice({
   fix,
@@ -122,8 +158,8 @@ function ReceiptIdentifiers({
   const update = (ref: string, ids: string[]) =>
     onChange(ref || ids.length ? { reference: ref || null, "order-id": ids } : null);
   return (
-    <details data-references>
-      <summary>Payment and order numbers</summary>
+    <div data-references>
+      <h3>Payment and order numbers</h3>
       <div className="hand-attachments">
         <p className="live-hint">
           Check the printed labels on the receipt. Leave the payment reference blank if only an
@@ -193,7 +229,7 @@ function ReceiptIdentifiers({
           </button>
         )}
       </div>
-    </details>
+    </div>
   );
 }
 
@@ -202,11 +238,15 @@ export default function HandFinish({
   onDone,
   backLabel = "Back to Queue",
   onCorrected,
+  finishReview = false,
+  finishingReview = false,
 }: {
   draft: Draft;
   onDone: () => Promise<void>;
   backLabel?: string;
   onCorrected?: (result: CorrectionResult) => void;
+  finishReview?: boolean;
+  finishingReview?: boolean;
 }) {
   const correction = draft.correction;
   const locks = correction?.balance_locks || [];
@@ -269,6 +309,14 @@ export default function HandFinish({
     [pendingSave, unknownSave],
   );
   const [files, setFiles] = useState(draft.files);
+  const [fullPostings, setFullPostings] = useState(false);
+  // `turnedIn`: an Income category made this money in, so an expense one turns it back.
+  const [shortForm, setShortForm] = useState<{
+    postings: ReturnType<typeof simplePostings>;
+    turnedIn: boolean;
+  }>();
+  const [moreOpen, setMoreOpen] = useState<boolean>();
+  const moreDetails = useRef<HTMLDetailsElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [form, setForm, initializeForm] = useRetainedState<Proposal | null>(
       recovery + "-form",
@@ -281,6 +329,12 @@ export default function HandFinish({
     [busy, setBusy] = useState(false),
     // Back, Cancel and Discard lock the fields, so nothing typed while they wait is lost.
     [leaving, setLeaving] = useState(false);
+  const [createdAccounts, setCreatedAccounts] = useRetainedState<string[]>(
+    recovery + "-created-accounts",
+    [],
+    true,
+  );
+  const consent = new Set([...createdAccounts, ...ticks]);
   const latestTicks = useRef(ticks);
   latestTicks.current = ticks;
   const [issue, setIssue] = useState<FieldIssue | null>(null);
@@ -444,12 +498,56 @@ export default function HandFinish({
       setNewAccounts(
         newAccounts.filter((account) => next.entry.postings.some((p) => p.account === account)),
       );
+    const kept = createdAccounts.filter((account) =>
+      next.entry.postings.some((p) => p.account === account),
+    );
+    if (kept.length !== createdAccounts.length) setCreatedAccounts(kept);
     clearCheck();
+  }
+  function changeAccount(i: number, account: string, detail?: { created: true; kind?: string }) {
+    if (!form) return;
+    const postings = form.entry.postings.slice();
+    postings[i] = { ...postings[i], account };
+    const cameIn = account.startsWith("Income:");
+    if (
+      !correction &&
+      simple?.category === i &&
+      (cameIn ? !moneyIn : shortForm?.turnedIn && moneyIn && account.startsWith("Expenses:"))
+    ) {
+      setShortForm({ ...shortForm!, turnedIn: cameIn });
+      setSimpleAmounts(postings, unsigned(postings[i].amount), cameIn);
+    }
+    const next = { ...form, entry: { ...form.entry, postings } };
+    if (detail?.kind)
+      next["account-metadata"] = {
+        ...next["account-metadata"],
+        [account]: { kind: detail.kind, currency: postings[i].commodity },
+      };
+    change(next);
+    if (detail?.created) {
+      const kept = createdAccounts.filter((name) => postings.some((p) => p.account === name));
+      if (!kept.includes(account)) setCreatedAccounts([...kept, account]);
+    }
+  }
+  /** Both sides of the short form. The minus stays without an amount, so one typed later is right. */
+  function setSimpleAmounts(
+    postings: Proposal["entry"]["postings"],
+    amount: string,
+    cameIn: boolean,
+  ) {
+    for (const side of [simple!.category, simple!.payer])
+      postings[side] = {
+        ...postings[side],
+        amount: (side === simple!.category) === cameIn ? `-${amount}` : amount,
+      };
   }
   const checkControl = (field: string) =>
     editor.current?.querySelector<HTMLElement>(`[data-check-field="${CSS.escape(field)}"]`);
   function showIssue(next: FieldIssue, accounts: string[] = []) {
     let field = next.field;
+    // The short form shows one amount for both sides.
+    if (simple && field === `entry.postings.${simple.payer}.amount`)
+      field = `entry.postings.${simple.category}.amount`;
     if (field === "entry.postings.amount")
       field = Array.from(
         editor.current?.querySelectorAll<HTMLElement>(".hand-amount input:not([readonly])") || [],
@@ -470,6 +568,7 @@ export default function HandFinish({
       ? (issue.field && checkControl(issue.field)) ||
         editor.current?.querySelector<HTMLElement>(".hand-form-error")
       : editor.current?.querySelector<HTMLElement>("[data-consent]:not(:checked)");
+    if (target && moreDetails.current?.contains(target)) moreDetails.current.open = true;
     target?.focus();
   }, [issue, newAccounts]);
   const [checkingSave, setCheckingSave] = useState(false);
@@ -519,9 +618,9 @@ export default function HandFinish({
       const result = (await persist()) as HandChecks | undefined;
       setCheckingSave(false);
       if (!result || !current() || latestTicks.current !== ticks || departing.current) return;
-      const approved = result.new_accounts.filter((account) => ticks.includes(account));
+      const approved = result.new_accounts.filter((account) => consent.has(account));
       setNewAccounts(result.new_accounts);
-      setTicks(approved);
+      setTicks(approved.filter((account) => !createdAccounts.includes(account)));
       setRefusal(result.refusal);
       if (!result.ok) {
         showIssue(
@@ -616,6 +715,7 @@ export default function HandFinish({
     },
   );
   async function back() {
+    if (finishReview && (submitting.current || pendingSave() || finishingReview)) return;
     const names = editRecoveryNames(draft.id);
     if (submitting.current || pendingSave() || saved.current) {
       // A pending Save clears the edits it sent once it succeeds.
@@ -750,7 +850,15 @@ export default function HandFinish({
   const matchesOfferedSave =
     offeredSave.current?.form === latest.current &&
     offeredSave.current.extras === latestExtras.current;
-  const saveLabel = forecastWarning ? "Save anyway" : correction ? "Save" : "Save and add";
+  const saveLabel = finishReview
+    ? forecastWarning
+      ? "Save anyway and finish review"
+      : "Save and finish review"
+    : forecastWarning
+      ? "Save anyway"
+      : correction
+        ? "Save"
+        : "Save and add";
   const fieldErrorId = `hand-error-${draft.id}`;
   function fieldAttrs(field: string, description?: string) {
     const failed = issue?.field === field;
@@ -770,14 +878,42 @@ export default function HandFinish({
   const unknownSaveText =
     "Save’s result is unknown. Check the saved entry or retry Save before cancelling.";
   const entry = form?.entry;
+  // Decided once, when the form opens: typing a new account must not swap the form underneath.
+  if (form && !shortForm) {
+    const postings = simplePostings(form);
+    setShortForm({
+      postings,
+      // A guessed income turns back too; a repayment comes in whatever it was for.
+      turnedIn:
+        !!postings &&
+        form.entry.postings[postings.category].account.startsWith("Income:") &&
+        !["payback", "rewards"].includes(draft.pieces?.pattern || ""),
+    });
+  }
+  const simple = !fullPostings && entry?.postings.length === 2 ? shortForm?.postings : undefined;
+  const moneyIn = !!simple && entry!.postings[simple.category].amount.startsWith("-");
+  const offeredAccounts = [...new Set([...newAccounts, ...createdAccounts])];
+  // Every saved entry has sources and most have a number: the heading names those instead.
+  const detailsFilled = !!(
+    reason.trim() ||
+    Object.values(entry?.extensions || {}).some((values) =>
+      Object.values(values || {}).some((value) => value !== null && value !== ""),
+    )
+  );
+  const orderNumbers = entry?.references?.["order-id"]?.length ?? 0;
+  const detailsInside = [
+    entry?.references?.reference && "payment reference",
+    orderNumbers && plural(orderNumbers, "order number", "order numbers"),
+    correction?.sources.length && plural(correction.sources.length, "source", "sources"),
+  ].filter(Boolean);
   const readyToFocus = !!entry && !!correction;
   useEffect(() => {
     if (!readyToFocus) return;
     const focus = new URLSearchParams(location.search).get("focus");
     if (focus === "references") {
-      const details = editor.current?.querySelector<HTMLDetailsElement>("[data-references]");
+      const details = editor.current?.querySelector<HTMLElement>("[data-references]");
       if (details) {
-        details.open = true;
+        if (moreDetails.current) moreDetails.current.open = true;
         details.querySelector("input")?.focus();
       }
     } else if (focus === "date" || focus === "amount" || focus === "account") {
@@ -791,30 +927,39 @@ export default function HandFinish({
     } else if (focus === "notes")
       editor.current?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')?.focus();
   }, [readyToFocus]);
+  // The save status below the form already gives a failed save's reason.
+  const saveFailure = writeSnapshot().some(
+    (write) => write.path === writePath && write.state === "failed" && error === write.reason,
+  );
   return (
     <article
       className="panel draft-detail hand-finish"
       aria-label={correction ? "Edit entry" : "Finish it yourself"}
     >
       <div className="panel-header">
-        {correction && (
-          <button
-            type="button"
-            className="button"
-            onClick={() => void back()}
-            disabled={busy && !submitting.current}
-          >
-            {backLabel}
-          </button>
-        )}
+        {correction &&
+          (finishReview && (busy || directBusy || finishingReview) ? (
+            <button type="button" className="button" disabled>
+              {backLabel}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="button"
+              onClick={() => void back()}
+              disabled={busy && !submitting.current}
+            >
+              {backLabel}
+            </button>
+          ))}
         <div>
           <h2>
             {correction ? correction.before.description || "Saved entry" : "Finish it yourself"}
           </h2>
           <p>
             {correction
-              ? "The saved entry keeps its identity and statement membership."
-              : "Your form is kept in Queue. Activity renews this page’s 30-minute claim."}
+              ? "Saving updates this entry. It stays on its statement if it has one."
+              : "Your work is kept in Queue. Nothing is recorded until you save."}
           </p>
         </div>
       </div>
@@ -878,6 +1023,7 @@ export default function HandFinish({
                     setSources(correction!.sources);
                     setReason("");
                     setNotesText(null);
+                    setShortForm(undefined);
                     change(remoteForm.current!, correction!.version);
                   }}
                 >
@@ -897,11 +1043,6 @@ export default function HandFinish({
           />
         )}
 
-        {!correction && (
-          <div className="action-error-slot">
-            <ErrorText className="live-error">{error}</ErrorText>
-          </div>
-        )}
         {!form || !entry ? (
           <p role="status">{error ? "The form could not be opened." : "Opening the form…"}</p>
         ) : (
@@ -972,169 +1113,221 @@ export default function HandFinish({
                     Amount and paying account are locked by {balanceSource(l.source)}
                   </p>
                 ))}
-              <h3>Postings</h3>
-              <p className="live-hint">
-                Positive amounts receive money; negative amounts pay. A total cost balances a
-                foreign-currency posting.
-              </p>
-              {entry.postings.map((p, i) => {
-                const editPosting = (patch: Partial<typeof p>) => {
-                  const postings = entry.postings.slice();
-                  postings[i] = { ...p, ...patch };
-                  return { ...form, entry: { ...entry, postings } };
-                };
-                const path = `entry.postings.${i}`;
-                const failed = issue?.field?.startsWith(path + ".") ? issue.field : null;
-                return (
-                  <fieldset
-                    key={i}
-                    className="hand-posting"
-                    data-balance-locked={locks.some((l) => l.posting === i)}
-                  >
-                    <legend className="sr-only">Posting {i + 1}</legend>
-                    <p className="hand-posting-title" aria-hidden="true">
-                      Posting {i + 1}
-                    </p>
-                    <AccountField
-                      attributes={fieldAttrs(path + ".account")}
-                      value={p.account}
-                      readOnly={
-                        (!!correction?.locked && !!dashboard.meta.accounts[p.account]?.kind) ||
-                        locks.some((l) => l.posting === i)
-                      }
-                      onChange={(account) => change(editPosting({ account }))}
+              {simple ? (
+                <>
+                  <label className="hand-amount">
+                    Amount · {entry.postings[simple.payer].commodity}
+                    <input
+                      aria-label="Amount"
+                      {...fieldAttrs(`entry.postings.${simple.category}.amount`)}
+                      className="field"
+                      inputMode="decimal"
+                      readOnly={!!correction?.locked || locks.length > 0}
+                      value={unsigned(entry.postings[simple.category].amount)}
+                      onChange={(event) => {
+                        const postings = entry.postings.slice();
+                        setSimpleAmounts(postings, unsigned(event.target.value), moneyIn);
+                        change({ ...form, entry: { ...entry, postings } });
+                      }}
+                      required
                     />
-                    {(["amount", "commodity"] as const).map((key) => {
-                      const field = path + "." + key,
-                        label = key === "commodity" ? "Currency" : "Amount";
-                      return (
-                        <label key={key} className={`hand-${key}`}>
-                          {label}
-                          <input
-                            aria-label={label}
-                            {...fieldAttrs(field)}
-                            readOnly={!!correction?.locked || locks.some((l) => l.posting === i)}
-                            className="field"
-                            inputMode={key === "amount" ? "decimal" : undefined}
-                            value={p[key]}
-                            onChange={(e) => {
-                              const next = editPosting({ [key]: e.target.value });
-                              const metadata = form["account-metadata"]?.[p.account];
-                              if (key === "commodity" && metadata?.kind === "points")
-                                next["account-metadata"] = {
-                                  ...next["account-metadata"],
-                                  [p.account]: { ...metadata, currency: e.target.value },
-                                };
-                              change(next);
-                            }}
-                            required
-                          />
-                        </label>
-                      );
-                    })}
+                    {fieldError(`entry.postings.${simple.category}.amount`)}
+                  </label>
+                  {(["category", "payer"] as const).map((side) => {
+                    const index = simple[side];
+                    const path = `entry.postings.${index}.account`;
+                    return (
+                      <div key={side}>
+                        <AccountField
+                          label={
+                            side === "category" ? "Category" : moneyIn ? "Paid into" : "Paid from"
+                          }
+                          only={side === "category" ? "category" : "payment"}
+                          hint={entry.description}
+                          attributes={fieldAttrs(path)}
+                          value={entry.postings[index].account}
+                          readOnly={
+                            (side === "payer" && !!correction?.locked) ||
+                            locks.some((lock) => lock.posting === index)
+                          }
+                          onChange={(account, detail) => changeAccount(index, account, detail)}
+                        />
+                        {fieldError(path)}
+                      </div>
+                    );
+                  })}
+                  <div>
                     <button
                       type="button"
-                      className="icon-button hand-remove"
-                      aria-label={`Remove posting ${i + 1}`}
-                      title="Remove posting"
-                      disabled={
-                        !!correction?.locked || locks.length > 0 || entry.postings.length <= 2
-                      }
-                      onClick={() =>
-                        change({
-                          ...form,
-                          entry: { ...entry, postings: entry.postings.filter((_, n) => n !== i) },
-                        })
-                      }
+                      className="button plain"
+                      onClick={() => {
+                        if (!unsettledAccount(editor.current)) setFullPostings(true);
+                      }}
                     >
-                      <Icon name="close" />
+                      Show all postings
                     </button>
-                    {failed && !failed.startsWith(path + ".cost") && fieldError(failed)}
-                    <label className="hand-cost-toggle">
-                      <input
-                        aria-label="Total cost"
-                        {...fieldAttrs(path + ".cost")}
-                        type="checkbox"
-                        disabled={!!correction?.locked || locks.some((l) => l.posting === i)}
-                        checked={!!p.cost}
-                        onChange={(e) =>
-                          change(
-                            editPosting({
-                              cost: e.target.checked ? { amount: "", commodity: "" } : null,
-                            }),
-                          )
-                        }
-                      />
-                      Total cost
-                    </label>
-                    {p.cost &&
-                      (["amount", "commodity"] as const).map((key) => {
-                        const field = path + ".cost." + key,
-                          label = key === "commodity" ? "Cost currency" : "Cost amount";
-                        return (
-                          <label key={key} className={`hand-cost-${key}`}>
-                            {label}
-                            <input
-                              aria-label={label}
-                              {...fieldAttrs(field)}
-                              readOnly={!!correction?.locked || locks.some((l) => l.posting === i)}
-                              className="field"
-                              value={p.cost![key]}
-                              onChange={(e) =>
-                                change(editPosting({ cost: { ...p.cost!, [key]: e.target.value } }))
-                              }
-                              required
-                            />
-                          </label>
-                        );
-                      })}
-                    {failed?.startsWith(path + ".cost") && fieldError(failed)}
-                  </fieldset>
-                );
-              })}
-              <button
-                type="button"
-                className="button plain hand-add-posting"
-                disabled={!!correction?.locked || locks.length > 0}
-                onClick={() =>
-                  change({
-                    ...form,
-                    entry: {
-                      ...entry,
-                      postings: [
-                        ...entry.postings,
-                        {
-                          account: "",
-                          amount: "",
-                          commodity:
-                            entry.postings[0]?.commodity || dashboard.meta.ledger.defaultCurrency,
-                          cost: null,
+                  </div>
+                </>
+              ) : (
+                <>
+                  <h3>Postings</h3>
+                  <p className="live-hint">
+                    Positive amounts receive money; negative amounts pay. A total cost balances a
+                    foreign-currency posting.
+                  </p>
+                  {entry.postings.map((p, i) => {
+                    const editPosting = (patch: Partial<typeof p>) => {
+                      const postings = entry.postings.slice();
+                      postings[i] = { ...p, ...patch };
+                      return { ...form, entry: { ...entry, postings } };
+                    };
+                    const path = `entry.postings.${i}`;
+                    const failed = issue?.field?.startsWith(path + ".") ? issue.field : null;
+                    return (
+                      <fieldset
+                        key={i}
+                        className="hand-posting"
+                        data-balance-locked={locks.some((l) => l.posting === i)}
+                      >
+                        <legend className="sr-only">Posting {i + 1}</legend>
+                        <p className="hand-posting-title" aria-hidden="true">
+                          Posting {i + 1}
+                        </p>
+                        <AccountField
+                          attributes={fieldAttrs(path + ".account")}
+                          hint={entry.description}
+                          value={p.account}
+                          readOnly={
+                            (!!correction?.locked && !!dashboard.meta.accounts[p.account]?.kind) ||
+                            locks.some((l) => l.posting === i)
+                          }
+                          onChange={(account, detail) => changeAccount(i, account, detail)}
+                        />
+                        {(["amount", "commodity"] as const).map((key) => {
+                          const field = path + "." + key,
+                            label = key === "commodity" ? "Currency" : "Amount";
+                          return (
+                            <label key={key} className={`hand-${key}`}>
+                              {label}
+                              <input
+                                aria-label={label}
+                                {...fieldAttrs(field)}
+                                readOnly={
+                                  !!correction?.locked || locks.some((l) => l.posting === i)
+                                }
+                                className="field"
+                                inputMode={key === "amount" ? "decimal" : undefined}
+                                value={p[key]}
+                                onChange={(e) => {
+                                  const next = editPosting({ [key]: e.target.value });
+                                  const metadata = form["account-metadata"]?.[p.account];
+                                  if (key === "commodity" && metadata?.kind === "points")
+                                    next["account-metadata"] = {
+                                      ...next["account-metadata"],
+                                      [p.account]: { ...metadata, currency: e.target.value },
+                                    };
+                                  change(next);
+                                }}
+                                required
+                              />
+                            </label>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          className="icon-button hand-remove"
+                          aria-label={`Remove posting ${i + 1}`}
+                          title="Remove posting"
+                          disabled={
+                            !!correction?.locked || locks.length > 0 || entry.postings.length <= 2
+                          }
+                          onClick={() =>
+                            change({
+                              ...form,
+                              entry: {
+                                ...entry,
+                                postings: entry.postings.filter((_, n) => n !== i),
+                              },
+                            })
+                          }
+                        >
+                          <Icon name="close" />
+                        </button>
+                        {failed && !failed.startsWith(path + ".cost") && fieldError(failed)}
+                        <label className="hand-cost-toggle">
+                          <input
+                            aria-label="Total cost"
+                            {...fieldAttrs(path + ".cost")}
+                            type="checkbox"
+                            disabled={!!correction?.locked || locks.some((l) => l.posting === i)}
+                            checked={!!p.cost}
+                            onChange={(e) =>
+                              change(
+                                editPosting({
+                                  cost: e.target.checked ? { amount: "", commodity: "" } : null,
+                                }),
+                              )
+                            }
+                          />
+                          Total cost
+                        </label>
+                        {p.cost &&
+                          (["amount", "commodity"] as const).map((key) => {
+                            const field = path + ".cost." + key,
+                              label = key === "commodity" ? "Cost currency" : "Cost amount";
+                            return (
+                              <label key={key} className={`hand-cost-${key}`}>
+                                {label}
+                                <input
+                                  aria-label={label}
+                                  {...fieldAttrs(field)}
+                                  readOnly={
+                                    !!correction?.locked || locks.some((l) => l.posting === i)
+                                  }
+                                  className="field"
+                                  value={p.cost![key]}
+                                  onChange={(e) =>
+                                    change(
+                                      editPosting({ cost: { ...p.cost!, [key]: e.target.value } }),
+                                    )
+                                  }
+                                  required
+                                />
+                              </label>
+                            );
+                          })}
+                        {failed?.startsWith(path + ".cost") && fieldError(failed)}
+                      </fieldset>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="button plain hand-add-posting"
+                    disabled={!!correction?.locked || locks.length > 0}
+                    onClick={() =>
+                      change({
+                        ...form,
+                        entry: {
+                          ...entry,
+                          postings: [
+                            ...entry.postings,
+                            {
+                              account: "",
+                              amount: "",
+                              commodity:
+                                entry.postings[0]?.commodity ||
+                                dashboard.meta.ledger.defaultCurrency,
+                              cost: null,
+                            },
+                          ],
                         },
-                      ],
-                    },
-                  })
-                }
-              >
-                <Icon name="plus" />
-                Add posting
-              </button>
-              {entry.extensions && (
-                <ExtensionFields
-                  fieldAttrs={fieldAttrs}
-                  fieldError={fieldError}
-                  idPrefix={`hand-${draft.id}`}
-                  value={entry.extensions}
-                  onChange={(extensions) => change({ ...form, entry: { ...entry, extensions } })}
-                />
-              )}
-              {correction?.original_form && (
-                <ReceiptIdentifiers
-                  value={entry.references}
-                  notes={entry.notes}
-                  original={correction.original_form.entry.references}
-                  hasEvidence={sources.length > 0}
-                  onChange={(references) => change({ ...form, entry: { ...entry, references } })}
-                />
+                      })
+                    }
+                  >
+                    <Icon name="plus" />
+                    Add posting
+                  </button>
+                </>
               )}
               <label>
                 Notes
@@ -1162,49 +1355,6 @@ export default function HandFinish({
                 />
                 {fieldError("entry.notes")}
               </label>
-              {correction && (
-                <>
-                  <label>
-                    Reason (optional)
-                    <textarea
-                      className="field"
-                      maxLength={10000}
-                      value={reason}
-                      onChange={(e) => {
-                        setReason(e.target.value);
-                        setBaseVersion(baseVersion);
-                        clearCheck();
-                      }}
-                    />
-                  </label>
-                  {correction.sources.length > 0 && (
-                    <section aria-label="Saved sources">
-                      <h3>Sources</h3>
-                      {correction.sources.map((source) => (
-                        <label key={source}>
-                          <input
-                            aria-label={source}
-                            {...fieldAttrs("sources." + source)}
-                            type="checkbox"
-                            checked={sources.includes(source)}
-                            onChange={(e) => {
-                              setSources(
-                                e.target.checked
-                                  ? [...sources, source]
-                                  : sources.filter((s) => s !== source),
-                              );
-                              setBaseVersion(baseVersion);
-                              clearCheck();
-                            }}
-                          />
-                          {source}
-                          {fieldError("sources." + source)}
-                        </label>
-                      ))}
-                    </section>
-                  )}
-                </>
-              )}
               <div className="hand-attachments">
                 <span className="field-label" id={`attachments-${draft.id}`}>
                   Attachments
@@ -1298,6 +1448,86 @@ export default function HandFinish({
                   </ul>
                 )}
               </div>
+              {(entry.extensions || correction) && (
+                <details
+                  className="hand-more-details"
+                  ref={moreDetails}
+                  open={moreOpen ?? detailsFilled}
+                  onToggle={(event) => setMoreOpen(event.currentTarget.open)}
+                >
+                  <summary>
+                    <span>More details</span>
+                    {detailsInside.length > 0 && <small> · {detailsInside.join(", ")}</small>}
+                  </summary>
+                  <div className="hand-attachments">
+                    {entry.extensions && (
+                      <ExtensionFields
+                        fieldAttrs={fieldAttrs}
+                        fieldError={fieldError}
+                        idPrefix={`hand-${draft.id}`}
+                        value={entry.extensions}
+                        onChange={(extensions) =>
+                          change({ ...form, entry: { ...entry, extensions } })
+                        }
+                      />
+                    )}
+                    {correction?.original_form && (
+                      <ReceiptIdentifiers
+                        value={entry.references}
+                        notes={entry.notes}
+                        original={correction.original_form.entry.references}
+                        hasEvidence={sources.length > 0}
+                        onChange={(references) =>
+                          change({ ...form, entry: { ...entry, references } })
+                        }
+                      />
+                    )}
+                    {correction && (
+                      <>
+                        <label>
+                          Reason (optional)
+                          <textarea
+                            className="field"
+                            maxLength={10000}
+                            value={reason}
+                            onChange={(e) => {
+                              setReason(e.target.value);
+                              setBaseVersion(baseVersion);
+                              clearCheck();
+                            }}
+                          />
+                        </label>
+                        {correction.sources.length > 0 && (
+                          <section aria-label="Saved sources">
+                            <h3>Sources</h3>
+                            {correction.sources.map((source) => (
+                              <label key={source}>
+                                <input
+                                  aria-label={source}
+                                  {...fieldAttrs("sources." + source)}
+                                  type="checkbox"
+                                  checked={sources.includes(source)}
+                                  onChange={(e) => {
+                                    setSources(
+                                      e.target.checked
+                                        ? [...sources, source]
+                                        : sources.filter((s) => s !== source),
+                                    );
+                                    setBaseVersion(baseVersion);
+                                    clearCheck();
+                                  }}
+                                />
+                                {source}
+                                {fieldError("sources." + source)}
+                              </label>
+                            ))}
+                          </section>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </details>
+              )}
               {correction &&
                 !issue?.unchanged &&
                 !cancelChanged &&
@@ -1314,13 +1544,13 @@ export default function HandFinish({
                   {issue.message}
                 </p>
               )}
-              {!!newAccounts.length && (
+              {!!offeredAccounts.length && (
                 <section
                   className="hand-account-consent"
                   aria-label="These accounts will be created"
                 >
                   <h3>These accounts will be created</h3>
-                  {newAccounts.map((account) => {
+                  {offeredAccounts.map((account) => {
                     const field = `account-metadata.${account}.kind`;
                     return (
                       <div key={account}>
@@ -1363,21 +1593,25 @@ export default function HandFinish({
                             {fieldError(field)}
                           </label>
                         )}
-                        <label className="hand-create-account">
-                          <input
-                            type="checkbox"
-                            data-consent
-                            checked={ticks.includes(account)}
-                            onChange={(e) =>
-                              setTicks(
-                                e.target.checked
-                                  ? [...ticks, account]
-                                  : ticks.filter((value) => value !== account),
-                              )
-                            }
-                          />
-                          Create {account}
-                        </label>
+                        {createdAccounts.includes(account) ? (
+                          <p>{account}</p>
+                        ) : (
+                          <label className="hand-create-account">
+                            <input
+                              type="checkbox"
+                              data-consent
+                              checked={ticks.includes(account)}
+                              onChange={(e) =>
+                                setTicks(
+                                  e.target.checked
+                                    ? [...ticks, account]
+                                    : ticks.filter((value) => value !== account),
+                                )
+                              }
+                            />
+                            Create {account}
+                          </label>
+                        )}
                       </div>
                     );
                   })}
@@ -1458,6 +1692,7 @@ export default function HandFinish({
             <ErrorText className="live-error">{error}</ErrorText>
           </div>
         )}
+        {!correction && !saveFailure && <ErrorText className="live-error">{error}</ErrorText>}
         {refusal && (
           <BalanceNotice refusal={refusal}>
             <button

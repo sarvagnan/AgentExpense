@@ -62,12 +62,28 @@ the due date, planned amount and account with the actual charge. Choose
 **Link payment** only if this was a payment for that rule.
 
 An active rule without a saved bill can match a confirmed payment in the same
-currency that no other rule uses. A shared payee needs a matching
-destination, amount or exact day. Without a shared payee the destination and
-amount must match within three days of the nearest due date. Varying rules also
-need a shared payee and a simple payment. Unresolved duplicates are excluded.
-Forecast and Add suggest only payments nearest to the current due date and
-within 14 days of it.
+currency that no other rule uses. Forecast and Add suggest payments nearest to
+the current due date and within 14 days of it. They ignore words from the paying
+account when comparing payees. A shared payee needs a matching category or amount.
+Otherwise the categories and amount must match within three days of the due
+date. A lone word found in several other payees ranks below more distinctive
+evidence. Varying rules also need a shared payee and a simple payment.
+Unresolved duplicates are excluded. The full dialog can list broader matches
+and ranks stronger evidence first.
+
+Choose **Not this payment** to dismiss a suggestion for that rule across all
+due dates. Forecast shows the next match when there is one. **Undo** restores
+the suggestion. A change to the payment’s payee, amount or category lets it be
+suggested again. Editing notes keeps the dismissal. Dismissed payments remain
+at the end of **Match saved payment**. Linking one clears the dismissal.
+A dismissed payment counts nowhere for that rule: not in its amounts, its estimate,
+**Move past last payment**, or whether a period is already paid.
+
+The payment-match summary includes the suggested `candidate` and its version.
+Send that version and `selection: {payment, action: "dismiss"}` to
+`POST /api/payment-matches` with the rule as `target`, an empty `issue` and
+a new operation ID. Undo uses `action: "undo"` and the version returned by the
+dismissal, which stays valid until that dismissal is undone, cleared or replaced.
 
 ### Choose which due date a payment covered
 
@@ -89,8 +105,52 @@ settled a saved bill, or two rules at once, keeps its due date.
 A linked payment counts for the due date it names, however late it was paid. It
 does not make the rule stale, or hold back the next payment. Editing the payment's
 date keeps a due date you chose. Delete, or an edit that removes the link, returns
-the rule to where it was before the match; if later payments have moved the rule
-on, Delete makes the payment's own due date due again, as for any payment.
+the rule to where it was before the match.
+
+The same holds for a payment linked when it was added: the rule returns to the due
+date and day it had just before the payment. `released_schedule`
+(`server/rules_service.py`) reads them from the audit. If the schedule has changed
+since, or the audit does not have them, the payment's own due date becomes due again.
+
+A rule never returns to a due date that later payments have passed. Those are the
+payments linked to it, and confirmed payments without a link that have its accounts and
+payee, except those turned down with **Not this payment**. Each counts for its nearest
+due date; one without a link for the removed payment's own due date does not hold the
+rule there. The rule returns to the first due date after them at the earliest, and never
+moves forward. A date that nothing paid after them is still due. `settle` in the core
+(`rules/payments.rs`) decides this for corrections, Delete and changes to several entries.
+
+- A change of category alone keeps the link when the rule has the new category too, even if
+  the amount differs from a fixed rule. A changed amount, payee or paying account is
+  checked against the rule.
+- When a change to several entries takes payments away from their rule, the rule returns to
+  the earliest of their due dates that is after the last payment still counting. The order
+  in which they were selected makes no difference.
+
+### Skip a due date that was not paid
+
+**Skip this due date** says a payment never happened: a missed month, a waived
+charge. It is offered on an active rule without a saved bill, and under a payment
+in the Forecast list once that payment is due. A rule with a payment for its due
+date offers **Move past last payment** instead.
+
+- The rule moves to the next date of its schedule, one at a time. A rule two
+  dates behind then shows the next overdue date with the same button.
+- Nothing is recorded as paid. Last paid, the estimate, the amount range and
+  `origin` stay the same, and the amount leaves the forecast for that date.
+- A skip stands until it is undone, until the date becomes due again in another way
+  than by removing a payment (for example an edit of the rule), or until a payment is
+  linked to the date. `skipped_dates` (`server/rules_service.py`) decides this for
+  Undo, corrections and new payments.
+- **Undo** makes the skipped date due again. It is offered, also after a reload,
+  while the skip stands and the rule still has the date and schedule it left.
+  Several skips undo newest first.
+- A late payment can still be matched to the skipped date with **Match saved
+  payment**. The next due date stays.
+- Correcting, deleting, adding or matching another payment, and **Move past last
+  payment**, do not make a date due again while its skip stands. Restore from Trash
+  does not either, in whatever order payments come back. A payment linked to the date
+  ends the skip, so removing that payment does not bring Undo back.
 
 If two eligible fixed rules have the same due date and the amounts add up
 exactly, choose whether the charge covered both or just the selected rule.
@@ -173,6 +233,10 @@ Operation bodies:
   `version`. Paused resumes; ended/removed restores. Removing retains all actuals
   and records every covered payment as suppression evidence. Keep records the
   owner's separate answer and settles the latest review proposal.
+- `skipped` and `unskipped`: `rule_id` and `version`. `skipped` moves an active rule
+  without a bill one due date on. `unskipped` undoes the last skip that stands; the
+  snapshot's `skipped` names its date while that is possible. Both are refused for a
+  rule with a saved bill or one that is not active.
 - `{"action":"catch-up","rule_id":"…","version":"…"}` moves one stale rule past its latest
   payment. Omit `rule_id` (and `version`) to catch up all rules in one commit.
 - `{"action":"backfill"}` makes all qualifying historical rules in one commit
@@ -185,7 +249,8 @@ is missing; reload it" and a stale one with "The rule changed; reload it", befor
 anything changes.
 
 Page operations may carry `client_time` and `client_zone`; their local calendar
-date supplies creation/removal dates. Browserless commands use the server date.
+date supplies creation/removal dates. Browserless commands use the date in the
+ledger's home time zone (`timeZone` in `ledger.json`, else the server's).
 
 ## CLI
 
@@ -223,7 +288,8 @@ in `questions`. This captures the addition and rule changes in
 one line and one commit. Standalone `kind: rule` events require `rule_action`,
 `request_id`, `request_hash`, `rule_changes`; they may include `rule_id`, `undoes`,
 `reversal_id` and local save context. Actions are made, edited, paused, resumed,
-ended, restored, removed, kept, catch-up, backfill.
+ended, restored, removed, kept, catch-up, backfill, skipped, unskipped. A skip's
+`rule_changes` keep the skipped date; Undo is derived from them, not stored on the rule.
 
 `kind: rule-review` events require `rule_id`, `rule_verdict` (confirm or
 propose-removal), `reason` and `reviewer`. They never authorize an edit. The owner's
@@ -255,16 +321,17 @@ with the rule's amount (within 10%). The paying account only ranks guesses; most
 payments share it. One distinctive word alone is only a quiet suggestion ("Is this
 your …?", `suggestions` in `/api/rules/match`) that opens the card when chosen;
 shared words alone suggest nothing. A rule whose name has no distinctive word but two
-or more shared ones counts its whole name as one word: typed in full it is a
-suggestion, and with its amount a guess. While a
-fixed-amount card shows, Add as usual is the one primary action and Continue
-becomes "Send to the agent instead". Not this only records `declined_rules` on the
-editing draft and hides that guess. It never submits a payment or invokes an
-agent. Live matching owns the choice; the built snapshot mirrors matching for
-instant display. Add as usual supports a payment date, changed amount with either
-scope, missing payer, remembering that payer, duplicate-period override, receipts
-and planned conversion. Completed draft receipts supply next due, automatic-rule removal/editing and paused-match choices. These cards are
-independent of Add's current two-panel layout.
+or more shared ones is a guess when its whole name is typed. While a card shows, its one primary action
+takes Continue's place in the save bar. The bar names the payment or says what is
+still missing; pressing that text goes to the missing control. On a fixed-amount card
+Continue moves to the card as "Send to the agent instead"; a varying card needs Not
+this first. Not this only records `declined_rules` on the editing draft and hides that
+guess. It never submits a payment or invokes an agent. Live matching owns the choice;
+the built snapshot mirrors matching for instant display. Add as usual supports a
+payment date, changed amount with either scope, missing payer, remembering that payer,
+duplicate-period override, receipts and planned conversion. Completed draft receipts
+supply next due, automatic-rule removal/editing and paused-match choices. These cards
+are independent of Add's current two-panel layout.
 
 Weekly review shows rule-removal proposals under **Queue › Needs you**. Open the
 linked rule and choose **Remove** or **Keep**. See [weekly review help](../review-dashboard/server/WEEKLY-REVIEW.md#needs-you).
@@ -364,7 +431,8 @@ addition audit. Rule changes retain complete before/after snapshots. Existing
 audit lines remain valid.
 
 Add shows about/estimate values and requires Paid or Bill only, neither selected
-by default; no-amount estimates cannot be added. Saved bills offer one payment
+by default; no-amount estimates cannot be added. That choice names the one action:
+Save bill, or Paid with the amount. Saved bills offer one payment
 action. Rules shows bill status/pay-by or the estimate and recent range. Its
 editor switches fixed/varying mode and charts up to 12 payments, highlighting the
 three used for the estimate with existing chart tokens. Forecast badges exact
@@ -380,17 +448,25 @@ not a confirmed balance on its closing date; see [statement readers](READERS.md)
 
 Payment removal uses the shared retention service (`make retention`), with the
 ordinary FIFO, ledger lock and strict checks.
-A deleted linked payment makes that occurrence due again. A paid saved bill
-returns with its evidence. Restore pays the same occurrence and clears that bill.
+A deleted linked payment returns the rule to the due date it had before the payment, unless
+later payments have passed it ([details](#choose-which-due-date-a-payment-covered)). A paid
+saved bill returns with its evidence, unless the rule stays past its due date. Restore pays
+the same occurrence and clears that bill. If another payment is linked to that due date by
+then, Restore brings the payment back without its link; the Trash page, the result
+(`covered_dates`) and the saved message say so.
 Both call `recurring.recompute_estimate` on the final actual entries, excluding
 entries in Trash. Historical reversal audit records remain valid and continue to
 exclude their original/reversing entries from payment history. There is no current
 reversal operation or reversing-entry command.
 
-Rules can be sorted by Next due (default), Name, Amount or Paying account, in
-ascending or descending order. `sort=due|name|amount|account` and
-`direction=asc|desc` preserve the choice in the URL. Changing either select
-replaces the current history entry, so keyboard selection does not add Back steps. Amount orders currency groups
+Above 1100 px Rules is a table with resizable columns, and its headings sort it. Below
+that each rule is a card, and two selects sort them. Rules can be sorted by Next due
+(default), Name, Amount, Paying account, Schedule or Last paid, in ascending or
+descending order. `sort=due|name|amount|account|schedule|paid` and
+`direction=asc|desc` preserve the choice in the URL. Changing the order
+replaces the current history entry, so keyboard selection does not add Back steps. Schedule
+orders by how often a rule repeats, then its day of the month. Rules with no payment come
+last under Last paid. Amount orders currency groups
 first, then native amounts within each group; saved bills use their exact amount
 and varying rules use the stored median. Multi-currency rules compare their sorted
 currency lists before their respective amounts. Suggested rules retain their own
@@ -424,12 +500,12 @@ Ambiguous bills or a payment that does not fit remain unlinked with the rules
 unchanged; they never prevent filing the statement.
 The agent answer and prompt are unchanged: the server owns the rule link.
 
-The Rules editor offers expense categories and investment destinations labelled
-“Invest in”. Simple contributions in the paying currency support fixed amounts,
+The Rules editor offers expense categories and investment destinations; the field
+reads “Invest in” once an investment is chosen. Simple contributions in the paying currency support fixed amounts,
 Varies, the median estimate and unpaid bills. An investment in units or another
 currency is edited as full postings with a cost. Rules displays and sorts costed unit contributions
-by their money cost; Add as usual scales from that same money amount. Incompatible investment currencies are disabled
-when choosing a simple destination.
+by their money cost; Add as usual scales from that same money amount. Investments in another currency are
+not offered as a simple destination.
 
 Rules labels contributions as money set aside. Rules and Forecast keep showing
 contributions when the optional holdings view is disabled: cash still leaves the

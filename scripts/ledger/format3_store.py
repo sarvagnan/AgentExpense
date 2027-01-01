@@ -31,6 +31,16 @@ def sync(path):
         os.close(fd)
 
 
+def flush_drive(path):
+    """On macOS fsync can leave data in the drive's own cache; one full flush empties it."""
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        finally:
+            os.close(fd)
+
+
 def sync_tree(path):
     for current, _, files in os.walk(path, topdown=False):
         for name in files:

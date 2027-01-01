@@ -2,17 +2,19 @@ import { hasExtension } from "../scripts/ledger-modules.mjs";
 import { setCurrentAccounts } from "../scripts/account-metadata.mjs";
 import { unpackDashboard } from "../scripts/dashboard-wire.mjs";
 import { setMoneySettings } from "../scripts/formatting.mjs";
-import { setDateLocale } from "./date-time";
+import { homeDate, setDateLocale } from "./date-time";
 import { waitForDataProgress } from "./live/api";
 // Ledger data is fetched at runtime from public/data/*.json.gz, outside the JS bundle.
 import type { DashboardData, FuelData } from "./data-types";
-export type { DashboardData, FuelData, Provenance } from "./data-types";
+export type { DashboardData, FuelData } from "./data-types";
 
 const emptyFuel = (): FuelData => ({ meta: {}, entries: [] });
 
 export let dashboard: DashboardData;
 export let fuel: FuelData = emptyFuel();
 const listeners = new Set<() => void>();
+/** Today where the ledger is at home: it decides which rules are due. */
+export const homeToday = () => homeDate(dashboard.meta.ledger.timeZone);
 export const subscribeData = (listener: () => void) => {
   listeners.add(listener);
   return () => {

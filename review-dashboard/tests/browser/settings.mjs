@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkUnsettledText, typeFullPath } from "./account-picker.mjs";
 import { forward, fullBodyRequestHeaders, replacementHeaders } from "./held.mjs";
 
 export async function settingsArea(page, area) {
@@ -12,8 +13,35 @@ export async function openPanel(page, area = "ledger") {
   if (area !== "ledger" || page.viewportSize().width <= 760) await settingsArea(page, area);
 }
 
-export async function runOwnerSettings({ page, persona, expect, go, snap, record }) {
+async function homeTimeZone({ page, base, expect, snap }) {
+  const zone = page.getByRole("combobox", { name: "Home time zone" });
+  let before = "";
+  for (const next of ["Asia/Tokyo", ""]) {
+    await openPanel(page);
+    await expect(zone).toHaveValue(before);
+    // Opening a section moves the focus to its first field, a moment later on a phone.
+    if (page.viewportSize().width <= 760)
+      await expect(page.locator("#settings-name")).toBeFocused();
+    await zone.focus();
+    await page.keyboard.type(next || "Same");
+    await expect(zone).toHaveValue(next);
+    await zone.scrollIntoViewIfNeeded();
+    await snap("settings-time-zone-" + (next ? "set" : "server"));
+    const saved = page.waitForResponse((res) => res.url().endsWith("/api/settings/time-zone"));
+    await page.keyboard.press("Tab");
+    await page.getByRole("button", { name: "Save changes", exact: true }).press("Enter");
+    assert.equal((await saved).status(), 200, await (await saved).text());
+    await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 30000 });
+    const settings = await (await page.request.get(base + "api/settings")).json();
+    assert.equal(settings.timeZone, next || null);
+    before = next;
+  }
+}
+
+export async function runOwnerSettings({ page, base, persona, expect, go, snap, record }) {
   await go("explorer/");
+  await homeTimeZone({ page, base, expect, snap });
+  record("The home time zone saves, and goes back to the server’s");
   await openPanel(page);
   const form = page.locator(".owner-settings");
   const nav = page.locator("#settings-navigation");
@@ -79,6 +107,31 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
     );
     await snap("owner-" + area);
   }
+  if (persona === "asha") {
+    await selectTask("exclude");
+    const filter = form.getByRole("searchbox", { name: "Filter categories" });
+    await filter.fill("groceries");
+    const box = form.getByRole("checkbox", { name: "Groceries", exact: true });
+    await box.check();
+    await filter.fill("no account matches these words");
+    await expect(box).toBeHidden();
+    await filter.clear();
+    await expect(box).toBeChecked();
+    await box.uncheck();
+    await settingsArea(page, "account");
+    await page.locator(".settings-guard").getByText("Discard changes").click();
+    await page.locator('[data-task="create"]').click();
+    await form.locator('select[name="kind"]').selectOption({ label: "Category" });
+    await form.getByLabel("Name", { exact: true }).fill("Spring picnic");
+    await form.getByLabel("Inside", { exact: true }).fill("Expenses:Food");
+    await expect(form.locator('input[name="account"]')).toHaveValue("Expenses:Food:Spring picnic");
+    await form.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(form.getByLabel("Name", { exact: true })).toBeDisabled();
+    await expect(form.getByRole("button", { name: "Confirm changes" })).toBeVisible();
+    await settingsArea(page, "ledger");
+    await page.locator(".settings-guard").getByText("Discard changes").click();
+    record("Category creation previews its parent and filtering preserves checked settings");
+  }
   await selectTask("locale");
   const field = form.locator('input[name="locale"]');
   const before = await field.inputValue();
@@ -109,16 +162,37 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
   await expect(form.getByText(/Entries needing an empty fuel group/)).toBeVisible();
   await settingsArea(page, "ledger");
   await expect(page.locator("#settings-name")).toBeVisible();
+  // The new page takes the focus one frame after it appears, and would take Enter with it.
+  await expect(page.locator("#setting-heading")).toBeFocused();
   if (await nav.isHidden()) await page.locator(".settings-menu").click();
   await search.fill("starting balances");
   await search.press("Enter");
   await expect(page.locator('[data-task="opening"]')).toHaveAttribute("aria-current", "page");
   await settingsArea(page, "account");
   if (persona === "asha") {
-    const picker = form.locator('select[name="account"]');
-    await picker.selectOption({ index: 1 });
+    const picker = form.getByRole("combobox", { name: "Account", exact: true });
+    await picker.click();
+    const choices = form.getByRole("listbox");
+    await choices.getByRole("option", { name: /^Accounts \(/ }).click();
+    const original = await picker.getAttribute("title");
+    const other = choices
+      .locator("[data-account]:not([data-account=" + JSON.stringify(original) + "])")
+      .first();
+    await other.click();
+    await expect(picker).not.toHaveAttribute("title", original);
     await expect(form.getByRole("button", { name: "Reload" })).toBeVisible();
+    await checkUnsettledText({
+      field: picker,
+      expect,
+      save: form.getByRole("button", { name: "Preview", exact: true }),
+    });
+    await typeFullPath({ field: picker, expect, path: original });
+    // Unsettled text stays correctable after the details below it change.
+    await picker.fill("Zinnia nowhere");
     await form.getByLabel("Display name").fill("Fixture account");
+    await expect(picker).toHaveValue("Zinnia nowhere");
+    await picker.press("Escape");
+    await expect(picker).toHaveAttribute("title", original);
     await expect(picker).toBeDisabled();
     await page.locator('[data-task="currency"]').click();
     await page.locator(".settings-guard").getByText("Discard changes").click();
@@ -130,6 +204,7 @@ export async function runOwnerSettings({ page, persona, expect, go, snap, record
     ).toHaveCount(1);
   }
   await page.locator(".settings-return").click();
+  if (persona !== "empty") await monthKeys(page, expect, go); // It has no earlier month.
   await modelSelection(page, expect, snap);
   record("Owner settings and reversible preview");
 }
@@ -336,4 +411,26 @@ export async function modelSelection(page, expect, snap) {
     await page.unroute(path, route);
     await page.unroute(agentPath, status);
   }
+}
+
+/** The [ and ] keys change the month until the owner turns them off in this browser. */
+async function monthKeys(page, expect, go) {
+  const month = () => new URL(page.url()).searchParams.get("month");
+  const toggle = async (on) => {
+    await openPanel(page);
+    await page.getByRole("checkbox", { name: /Use the \[ and \] keys/ }).setChecked(on);
+    await page.locator(".settings-return").click();
+  };
+  await go("explorer/?month=2026-10");
+  await page.keyboard.press("[");
+  await expect.poll(month).toBe("2026-09");
+  await toggle(false);
+  await page.reload();
+  await expect(page.locator("h1").first()).toBeVisible();
+  await page.keyboard.press("[");
+  await page.waitForTimeout(300);
+  expect(month()).toBe("2026-09");
+  await toggle(true);
+  await page.keyboard.press("]");
+  await expect.poll(month).toBe("2026-10");
 }

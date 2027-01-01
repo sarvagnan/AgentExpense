@@ -22,11 +22,12 @@ from store import load, entries, dump
 from drafts import Drafts
 from corrections import apply, open_form, wire_entry
 from replacements import entry_hash, enforce_statement, move_evidence, safe_evidence
+from retention_service import Retention
 from transactions import Transaction, payment
-from rules_service import addition_effects, queue_usual
+from rules_service import addition_effects, queue_usual, released_schedule
 from ledger_lock import ledger_lock
 from audit import records
-from receipts import read, choose, validate_reading
+from receipts import digest, read, choose, validate_reading
 import agent
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -782,6 +783,50 @@ class CorrectionTests(Fixture):
         ]
         self.assertEqual(move_evidence(docs, self.ledger, e, deepcopy(after)), [])
 
+    def test_date_change_files_both_receipts_when_their_names_match(self):
+        for name in ("Willow", "willow"):
+            with self.subTest(name=name):
+                self.fresh_ledger()
+                entry = self.seed()
+                old_path = self.ledger / entry["evidence"][0]
+                original = old_path.read_bytes()
+                upload = original + b"Fictional second receipt"
+                with (
+                    self.client(worker=False) as client,
+                    patch("transactions.compress"),
+                ):
+                    url = f"/api/entries/{entry['id']}"
+                    draft = client.post(url + "/correction-form").json()
+                    draft_url = f"/api/drafts/{draft['id']}"
+                    claimed = client.post(draft_url + "/claim", json={}).json()
+                    response = client.post(
+                        draft_url + "/files",
+                        data=dict(claim_token=claimed["claim_token"]),
+                        files=[("files", (f"{name}.png", upload, "image/png"))],
+                    )
+                    self.assertEqual(response.status_code, 201, response.text)
+                    form = claimed["form"]
+                    form["entry"]["date"] = "2027-01-02"
+                    form["attachment-names"] = [name]
+                    body = dict(self.body(entry), proposal=form, draft_id=draft["id"])
+                    result = client.post(
+                        f"{url}/corrections/{secrets.token_hex(16)}", json=body
+                    )
+                    self.assertEqual(result.status_code, 200, result.text)
+                saved = entries(self.load())[0]["evidence"]
+                self.assertEqual(
+                    saved,
+                    [
+                        f"Bills/2027-01-02/{part}.png"
+                        for part in ("Willow", name + "-2")
+                    ],
+                )
+                self.assertFalse(old_path.exists())
+                self.assertEqual(
+                    [(self.ledger / path).read_bytes() for path in saved],
+                    [original, upload],
+                )
+
     def test_statement_financial_fields_lock_and_metadata_retention(self):
         e = self.seed()
         docs = self.load()
@@ -860,6 +905,132 @@ class CorrectionTests(Fixture):
         result = self.save(e, body)
         self.assertEqual(result["rule"]["status"], "dropped")
         self.assertIsNone(entries(self.load())[0]["rule"])
+
+    def test_removed_payment_reopens_the_due_date_the_rule_held_before_it(self):
+        for every, interval, previous, due, paid, advanced, anchor in (
+            ("year", 1, "2026-06-15", "2027-06-15", "2027-05-20", "2028-05-20", 15),
+            ("year", 1, "2026-10-15", "2027-10-15", "2027-10-25", "2028-10-25", 15),
+            ("month", 3, "2026-08-05", "2026-11-05", "2026-11-28", "2027-02-28", 5),
+            ("month", 3, "2026-07-05", "2026-10-05", "2026-09-30", "2026-12-30", 5),
+            ("month", 1, "2026-10-15", "2026-11-15", "2026-11-25", "2026-12-25", 15),
+            ("month", 1, "2026-01-05", "2026-02-05", "2026-01-31", "2026-02-28", 5),
+            ("year", 1, "2026-02-28", "2027-02-28", "2027-01-31", "2028-01-31", 31),
+            # Nothing was paid in October: that date stays skipped.
+            ("month", 1, "2026-09-15", "2026-11-15", "2026-11-16", "2026-12-15", 15),
+            # November is still unpaid when December is paid.
+            ("month", 1, "2026-10-15", "2026-11-15", "2026-12-15", "2027-01-15", 15),
+        ):
+            with self.subTest(every=every, interval=interval, due=due):
+                self.fresh_ledger()
+                earlier = self.seed(day=previous, evidence=False, rule=True)
+                path = self.ledger / "data/forecast.json"
+                rule = self.stored("data/forecast.json")[0]
+                original = dict(
+                    every=every,
+                    interval=interval,
+                    **{"from": due, "anchor-day": anchor},
+                )
+                rule.update(date=due, schedule=original)
+                dump(path, [rule])
+                self.activate_format3()
+                drafts = Drafts(self.ledger)
+                draft = drafts.create("Usual payment")
+                queue_usual(
+                    self.settings,
+                    drafts,
+                    draft,
+                    dict(rule_id=rule["id"], date=paid, amount="125", update_rule=True),
+                )
+                result = self.save_add(drafts, draft, draft["proposal"])
+                target = next(
+                    e for e in entries(self.load()) if e["id"] == result["entry_id"]
+                )
+                moved = self.load()[path][0]
+                self.assertEqual(moved["date"], advanced)
+
+                retention = Retention(self.settings, drafts)
+                deleted = retention.operate(
+                    secrets.token_hex(16),
+                    dict(
+                        action="delete",
+                        entry_id=target["id"],
+                        version=entry_hash(target),
+                    ),
+                )
+                reopened = self.load()[path][0]["schedule"]
+                retention.operate(
+                    secrets.token_hex(16),
+                    dict(action="restore", item_id=deleted["item_id"]),
+                )
+                with self.subTest(action="delete and restore"):
+                    self.assertEqual(reopened, original)
+                    self.assertEqual(self.load()[path][0], moved)
+                    self.assertIn(target, entries(self.load()))
+
+                with self.client(worker=False) as client:
+                    opened = client.post(
+                        f"/api/entries/{target['id']}/correction-form"
+                    ).json()
+                    url = f"/api/drafts/{opened['id']}"
+                    claimed = client.post(url + "/claim", json={}).json()
+                    form = claimed["form"]
+                    for item, amount in zip(
+                        form["entry"]["postings"], ("90.00", "-90.00"), strict=True
+                    ):
+                        item["amount"] = amount
+                    preview = client.post(
+                        url + "/hand-form",
+                        json=dict(claim_token=claimed["claim_token"], proposal=form),
+                    ).json()
+                    notice = preview["forecast_warning"]
+                    self.assertEqual(notice["previous"], advanced)
+                    self.assertEqual(notice["next_due"], due)
+                    saved = self.save(target, dict(self.body(target), proposal=form))
+                self.assertEqual(saved["rule"]["status"], "dropped")
+                self.assertEqual(saved["rule"]["next_due"], notice["next_due"])
+                self.assertEqual(self.load()[path][0]["schedule"], original)
+                self.assertIn(earlier, entries(self.load()))
+
+    def test_released_schedule_follows_the_saves_that_moved_the_rule(self):
+        def schedule(due):
+            return {"every": "month", "from": due, "interval": 1, "anchor-day": 6}
+
+        def line(kind, *moved):
+            changes = [
+                dict(
+                    id="rule",
+                    before=dict(schedule=schedule(before)),
+                    after=dict(schedule=schedule(after)),
+                )
+                for before, after in moved
+            ]
+            return dict(
+                kind=kind, outcome="added", entry_id="payment", rule_changes=changes
+            )
+
+        def due_after(current, lines, *paid):
+            result = released_schedule(
+                dict(id="payment"),
+                dict(id="rule", schedule=schedule(current)),
+                lines,
+                [dict(rule=dict(id="rule", occurrence=day)) for day in paid],
+            )
+            return result and result["from"]
+
+        october, november = "2026-10-06", "2026-11-06"
+        december, january = "2026-12-06", "2027-01-06"
+        added = line("draft", (november, december))
+        self.assertEqual(due_after(december, [added]), november)
+        # A date correction moved the rule again.
+        later = line("correction", (december, january))
+        self.assertEqual(due_after(january, [added, later]), november)
+        # It paid a date the rule had already passed.
+        self.assertEqual(due_after(december, [line("draft")]), december)
+        # The payment's own due date is used when its save is unknown, when the rule
+        # changed since, or when the date the rule held has been paid.
+        self.assertIsNone(due_after(december, []))
+        self.assertIsNone(due_after(january, [added]))
+        self.assertIsNone(due_after(december, [added], october, november))
 
     def test_new_account_consent_and_cli_same_service(self):
         e = self.seed()
@@ -1280,7 +1451,7 @@ class ReceiptTests(Fixture):
     body = CorrectionTests.body
     save = CorrectionTests.save
 
-    def receipt(self, e, **values):
+    def receipt(self, e, *, before_read=None, **values):
         answer = dict(
             read_ok=True,
             payment_references=["receipt-reference"],
@@ -1310,10 +1481,13 @@ class ReceiptTests(Fixture):
                 queued_at=agent.now(),
                 entry_id=e["id"],
                 sources=e["evidence"],
+                digests=[digest(self.ledger / source) for source in e["evidence"]],
             ),
         )
         drafts.put(draft)
         worker = self.app_worker(drafts)
+        if before_read:
+            before_read(drafts, draft)
         read(worker, draft)
         return drafts, drafts.get(draft["id"]), worker
 
@@ -1535,6 +1709,19 @@ class ReceiptTests(Fixture):
             entries(self.load())[0]["notes"],
         )
 
+    def test_receipt_date_with_two_readings_follows_the_ledger(self):
+        # The same day, as this ledger's country prints it and as another one does.
+        for locale, printed in (("en-IN", "02/03/2026"), ("en-US", "03/02/2026")):
+            with self.subTest(locale=locale):
+                self.fresh_ledger()
+                entry = self.seed(day="2026-03-02")
+                manifest = self.stored("ledger.json")
+                dump(self.ledger / "ledger.json", {**manifest, "locale": locale})
+                _, draft, _ = self.receipt(entry, date=printed)
+                reading = draft["receipt_reading"]
+                self.assertEqual(reading["answer"]["date"], "2026-03-02")
+                self.assertEqual(reading["state"], "done")
+
     def test_receipt_payment_uses_the_offsets_at_the_payment_instant(self):
         for timestamp in (
             "2026-03-08T06:30:00Z",
@@ -1647,6 +1834,117 @@ class ReceiptTests(Fixture):
         self.assertIn("Printed receipt detail", receipt_edit["after"]["notes"])
         self.assertEqual(receipt_edit["after"]["evidence"], current["evidence"])
         self.assertTrue((self.ledger / current["evidence"][0]).is_file())
+
+    def test_a_queued_reading_follows_its_receipt_to_the_new_date(self):
+        entry = self.seed()
+        body = self.body(entry)
+        body["proposal"]["entry"]["date"] = "2026-10-28"
+        moved = "Bills/2026-10-28/Willow.png"
+
+        def move(drafts, draft):
+            self.save(entry, body)
+            self.assertFalse((self.ledger / entry["evidence"][0]).exists())
+
+        _, draft, _ = self.receipt(entry, before_read=move, date="2026-10-28")
+        self.assertEqual(draft["receipt_reading"]["state"], "done")
+        self.assertEqual(draft["receipt_reading"]["sources"], [moved])
+        after = entries(self.load())[0]
+        self.assertEqual(after["evidence"], [moved])
+        self.assertIn("Printed receipt detail", after["notes"])
+
+    def test_a_queued_reading_ends_when_its_receipt_was_removed(self):
+        entry = self.seed()
+
+        def remove(drafts, draft):
+            self.save(entry, dict(self.body(entry), sources=[]))
+
+        with patch("agent.run", side_effect=AssertionError("Nothing to read")):
+            _, draft, _ = self.receipt(entry, before_read=remove)
+        self.assertEqual(draft["receipt_reading"]["state"], "dismissed")
+        self.assertEqual(
+            draft["receipt_reading"]["message"],
+            "The receipt is no longer attached to this entry.",
+        )
+
+    def test_a_waiting_question_ends_when_an_edit_settles_it(self):
+        entry = self.seed()
+        self.activate_format3()
+        _, draft, _ = self.receipt(entry, amount="120.00")
+        self.assertEqual(draft["receipt_reading"]["state"], "question")
+        with (
+            patch("daily_refresh.DailyRefresh.tick"),
+            patch("agent.run", side_effect=AssertionError("Receipt was read twice")),
+            self.client() as client,
+        ):
+            drafts = client.app.state.drafts
+
+            def correct(entry, amount):
+                body = self.body(entry)
+                rows = body["proposal"]["entry"]["postings"]
+                rows[0]["amount"], rows[1]["amount"] = amount, "-" + amount
+                response = client.post(
+                    f"/api/entries/{entry['id']}/corrections/{secrets.token_hex(16)}",
+                    json=body,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                return entries(load(self.view))[0]
+
+            def settled(ready):
+                with drafts.changed:
+                    self.assertTrue(
+                        drafts.changed.wait_for(
+                            lambda: ready(drafts.get(draft["id"])["receipt_reading"]),
+                            timeout=30,
+                        )
+                    )
+                return drafts.get(draft["id"])["receipt_reading"]
+
+            current = correct(entry, "110.00")
+            reading = settled(lambda r: r["version"] == entry_hash(current))
+            self.assertEqual(reading["state"], "question")
+            self.assertEqual(reading["entry_totals"], {self.currency: "110.00"})
+            self.assertEqual(
+                reading["reask"], "The entry changed. Check the updated details."
+            )
+            correct(current, "120.00")
+            settled(lambda r: r["state"] == "done")
+        after = entries(load(self.view))[0]
+        self.assertEqual(after["postings"][0]["amount"], "120.00")
+        self.assertIn("Printed receipt detail", after["notes"])
+        self.assertEqual(records(self.view)[-1]["receipt"]["choice"], "agree")
+
+    def test_files_cannot_change_while_their_correction_is_saving(self):
+        entry = self.seed()
+        with self.client(worker=False) as client:
+            drafts = client.app.state.drafts
+            identity = client.post(
+                "/api/entries/" + entry["id"] + "/correction-form"
+            ).json()["id"]
+            url = "/api/drafts/" + identity
+            token = client.post(url + "/claim", json={}).json()["claim_token"]
+
+            def upload():
+                return client.post(
+                    url + "/files",
+                    files={"files": ("Receipt.png", png(), "image/png")},
+                    data={"claim_token": token},
+                )
+
+            first = upload()
+            self.assertEqual(first.status_code, 201, first.text)
+            file = first.json()["files"][0]["id"]
+            draft = drafts.get(identity)
+            draft["correction_save"] = "e" * 32
+            drafts.put(draft)
+            remove = f"{url}/files/{file}?claim_token={token}"
+            for response in (upload(), client.delete(remove)):
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertIn("Save has started", response.json()["detail"])
+            self.assertEqual([f["id"] for f in drafts.get(identity)["files"]], [file])
+            draft = drafts.get(identity)
+            del draft["correction_save"]
+            drafts.put(draft)
+            self.assertEqual(client.delete(remove).status_code, 200)
 
     def test_unreadable_and_unsafe_evidence_change_nothing(self):
         e = self.seed()

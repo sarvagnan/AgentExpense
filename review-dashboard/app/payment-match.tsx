@@ -1,11 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { MatchSkip, SkipUndo, useSkippedHere } from "./skip-due-date";
 import { request } from "./live/api";
 import { requestId } from "./review/api";
 import { reviewPost } from "./review/weekly-api";
 import { refreshSavedViews } from "./data";
 import { accountFieldLabel } from "./account-labels";
-import { dayLabel, money } from "./ui";
+import { dayLabel, ErrorText, money } from "./ui";
 import "./styles/payment-match.css";
 
 type Part = { index: number; account: string; amount: string };
@@ -22,6 +23,7 @@ type Payment = {
   due_dates?: { date: string; next_due: string; skipped: string[] }[];
   linked?: string | null;
   suggested?: string | null;
+  dismissed?: boolean;
 };
 type Match = {
   kind: "rule" | "repayment";
@@ -269,6 +271,7 @@ function MatchDialog({
                 ) : (
                   !!c.changes?.length && <small>Different {c.changes.join(", ")}</small>
                 )}
+                {c.dismissed && <small>You said this isn’t the payment</small>}
               </span>
             );
             return (
@@ -482,25 +485,42 @@ function MatchDialog({
   );
 }
 
+type Offer = Pick<Match, "target" | "description" | "date" | "amount" | "currency"> & {
+  candidate: Pick<Payment, "id" | "description" | "date" | "amount"> & { version: string };
+};
+
+const samePair = (one: Offer, two: Offer) =>
+  one.target === two.target && one.candidate.id === two.candidate.id;
+
 export function ForecastMatches({ payment }: { payment?: string }) {
-  const [rules, setRules] = useState<Match[]>([]);
+  const [rules, setRules] = useState<Offer[]>([]);
+  const [dismissed, setDismissed] = useState<Offer[]>([]);
+  // Rules keep their place, so Undo and the next payment appear where the last one was.
+  const [targets, setTargets] = useState<string[]>([]);
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [refusal, setRefusal] = useState("");
   const [error, setError] = useState(false);
+  const retries = useRef(new Map<string, string>());
+  const refocus = useRef("");
+  const skippedHere = useSkippedHere();
   useEffect(() => {
     let current = true,
       token = 0;
     const load = () => {
       const attempt = ++token;
-      void request<{ rules: Match[] }>(
+      void request<{ rules: Offer[] }>(
         "payment-matches" + (payment ? "?" + new URLSearchParams({ payment }) : ""),
       )
         .then((result) => {
-          if (current && token === attempt) {
-            setRules(result.rules);
-            setError(false);
-          }
+          if (!current || attempt !== token) return;
+          setRules(result.rules);
+          setTargets((known) => [...new Set([...known, ...result.rules.map((r) => r.target)])]);
+          // An edited payment can be offered again after it was dismissed.
+          setDismissed((known) => known.filter((d) => !result.rules.some((r) => samePair(r, d))));
+          setError(false);
         })
         .catch(() => {
-          if (current && token === attempt) setError(true);
+          if (current && attempt === token) setError(true);
         });
     };
     load();
@@ -510,26 +530,141 @@ export function ForecastMatches({ payment }: { payment?: string }) {
       window.removeEventListener("drafts-changed", load);
     };
   }, [payment]);
-  if (error && !payment)
+  async function decide(offer: Offer, action: "dismiss" | "undo") {
+    const { target, candidate } = offer;
+    if (pending[target]) return;
+    const key = action + candidate.version;
+    const operation = retries.current.get(key) ?? requestId();
+    retries.current.set(key, operation);
+    setPending((current) => ({ ...current, [target]: true }));
+    setRefusal("");
+    try {
+      const result = await reviewPost<{ commit_id: string; version: string }>("payment-matches", {
+        target,
+        issue: "",
+        selection: { payment: candidate.id, action },
+        version: candidate.version,
+        operation,
+      });
+      retries.current.delete(key);
+      const saved = { ...offer, candidate: { ...candidate, version: result.version } };
+      refocus.current = result.version;
+      if (action === "dismiss") {
+        setRules((current) => current.filter((r) => !samePair(r, offer)));
+        setDismissed((current) => [...current, saved]);
+      } else {
+        setDismissed((current) => current.filter((r) => !samePair(r, offer)));
+        setRules((current) => [...current.filter((r) => r.target !== target), saved]);
+      }
+      refreshSavedViews(result);
+      window.dispatchEvent(new Event("drafts-changed"));
+    } catch (e) {
+      setRefusal(e instanceof Error ? e.message : "Couldn’t save your choice.");
+      // Load the current offers, so the next try isn’t refused for the same reason.
+      window.dispatchEvent(new Event("drafts-changed"));
+    } finally {
+      setPending((current) => ({ ...current, [target]: false }));
+    }
+  }
+  // The pressed button is gone after a save. Its replacement takes focus unless the person moved on.
+  const takeFocus = (version: string) => (node: HTMLButtonElement | null) => {
+    if (!node || node.disabled || refocus.current !== version) return;
+    refocus.current = "";
+    if (!document.activeElement || document.activeElement === document.body) node.focus();
+  };
+  if (error && !payment && !rules.length && !dismissed.length)
     return (
       <p role="status">
         Couldn’t check for saved payments. Open Rules to check an individual payment.
       </p>
     );
-  if (!rules.length) return null;
+  const skipped = new Map(targets.map((target) => [target, skippedHere(target)]));
+  // A payment offered for a due date that has just been skipped goes before the list reloads.
+  const offers = rules.filter((r) => skipped.get(r.target)?.rule.skipped !== r.date);
+  if (!offers.length && !dismissed.length && ![...skipped.values()].some(Boolean)) return null;
   return (
     <section className="panel forecast-matches">
       <strong>
         {payment ? "Does this payment cover a rule?" : "Possible payments already recorded"}
       </strong>
-      {rules.map((r) => (
-        <div key={r.target}>
-          <span>
-            {r.description} · due {dayLabel(r.date)} · {money(Number(r.amount), r.currency)}
-          </span>
-          <MatchButton target={r.target} label="Check payment" payment={payment} />
-        </div>
-      ))}
+      {targets.map((target) => {
+        const skip = skipped.get(target);
+        return (
+          <Fragment key={target}>
+            {skip && (
+              <div>
+                <span>{skip.rule.description}</span>
+                <SkipUndo
+                  rule={skip.rule}
+                  disabled={skip.disabled}
+                  buttonRef={takeFocus("skipped" + target)}
+                  act={(action) => {
+                    refocus.current = "unskipped" + target;
+                    skip.act(action);
+                  }}
+                />
+                {skip.error && <ErrorText>{skip.error}</ErrorText>}
+              </div>
+            )}
+            {dismissed
+              .filter((r) => r.target === target)
+              .map((r) => (
+                <div key={r.candidate.id}>
+                  <span role="status">
+                    “{r.candidate.description}” on {dayLabel(r.candidate.date)} won’t be suggested
+                    for “{r.description}” again.
+                  </span>
+                  <button
+                    type="button"
+                    className="button"
+                    ref={takeFocus(r.candidate.version)}
+                    disabled={pending[target]}
+                    onClick={() => void decide(r, "undo")}
+                  >
+                    Undo
+                  </button>
+                </div>
+              ))}
+            {offers
+              .filter((r) => r.target === target)
+              .map((r) => (
+                <div key={r.candidate.id}>
+                  <span>
+                    {r.description} · due {dayLabel(r.date)} · {money(Number(r.amount), r.currency)}
+                    <small>
+                      Could be {r.candidate.description} · {dayLabel(r.candidate.date)} ·{" "}
+                      {money(Number(r.candidate.amount), r.currency)}
+                    </small>
+                  </span>
+                  <div className="forecast-match-actions">
+                    <MatchButton
+                      target={target}
+                      label="Match saved payment"
+                      payment={r.candidate.id}
+                      disabled={pending[target]}
+                    />
+                    <button
+                      type="button"
+                      className="button"
+                      ref={takeFocus(r.candidate.version)}
+                      disabled={pending[target]}
+                      onClick={() => void decide(r, "dismiss")}
+                    >
+                      Not this payment
+                    </button>
+                  </div>
+                  <MatchSkip
+                    target={target}
+                    due={r.date}
+                    buttonRef={takeFocus("unskipped" + target)}
+                    onSkip={() => (refocus.current = "skipped" + target)}
+                  />
+                </div>
+              ))}
+          </Fragment>
+        );
+      })}
+      {refusal && <p role="alert">{refusal}</p>}
     </section>
   );
 }

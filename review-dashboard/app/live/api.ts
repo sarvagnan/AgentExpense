@@ -8,7 +8,9 @@ import {
 import type { BalanceRefusal, BalanceLock } from "./balance-refusal";
 import type { Piece } from "./builder";
 import type { ReviewLink, ReviewQueue } from "../review/weekly-api";
-import { clientTime } from "../date-time";
+import { clientTime, localDate } from "../date-time";
+/** Who changes an unfinished item: this open page, and the item's time when it last read it. */
+export type AddPage = { tab: string; seen?: string };
 export type Attachment = { id: string; original_name: string; media_type: string; size: number };
 /** The hand form (and Edit entry): the agent's answer shape, kebab-case, with every extension's fields (docs/STORE.md). */
 export type Proposal = {
@@ -90,6 +92,9 @@ export type Draft = {
   receipt_reading?: {
     refusal?: BalanceRefusal;
     state: string;
+    queued_at?: string;
+    /** With `failed`: the owner stopped the agent. */
+    stopped?: boolean;
     message?: string;
     version?: string;
     reask?: string;
@@ -130,7 +135,13 @@ export type Draft = {
   id: string;
   description?: string;
   client_updated_at?: number;
+  /** The open page that last changed the words or files here. */
+  edited_by?: string;
   state: "editing" | "queued" | "working" | "question" | "failed" | "added";
+  /** With `failed`: the owner stopped the agent, so nothing went wrong. */
+  stopped?: boolean;
+  /** With `working`: the owner's Stop is ending the agent's work. */
+  stop_requested?: boolean;
   text: string;
   pieces: {
     pattern: string;
@@ -160,6 +171,9 @@ export type Draft = {
   unsent_answer?: { question_index: number; answer: string; updated_at?: number };
   error: string | null;
   waiting: string | null;
+  /** Add as usual and Save bill: the server saves these itself, without the agent. */
+  usual_payment?: object | null;
+  bill_request?: object | null;
   result: null | {
     rule?: { id: string; occurrence: string };
     rule_id?: string;
@@ -200,12 +214,15 @@ const staleRuleCardMessages = new Set([
   "Choose an active rule that has not been declined",
   "Choose an active varying rule without a saved bill",
 ]);
+export const DAY_CHANGED = "The day has changed. Check the payment date, then add it again.";
 export const staleRuleCard = (message: string) => staleRuleCardMessages.has(message);
 export class ApiError extends Error {
   readonly status: number;
   readonly refusal?: BalanceRefusal;
   readonly retryable?: boolean;
   readonly receiptPasswordsNeeded?: string[];
+  /** Another page changed or sent this item first. */
+  readonly otherPage?: boolean;
   constructor(status: number, message: string, body?: unknown) {
     super(message);
     const detail = (
@@ -213,14 +230,21 @@ export class ApiError extends Error {
         detail?:
           | BalanceRefusal
           | { kind: "receipt_edit_required" }
+          | { kind: "other_page" }
           | { kind: "receipt_passwords_needed"; file_ids: string[] };
       } | null
     )?.detail;
     this.refusal = detail?.kind === "confirmed_balance" ? detail : undefined;
     if (detail?.kind === "receipt_edit_required") this.retryable = false;
+    if (detail?.kind === "other_page") {
+      this.otherPage = true;
+      this.retryable = false;
+    }
     if (
       status === 409 &&
-      (staleRuleCard(message) || message === "This page is out of date. Reload it to save.")
+      (staleRuleCard(message) ||
+        message === DAY_CHANGED ||
+        message === "This page is out of date. Reload it to save.")
     )
       this.retryable = false;
     if (detail?.kind === "receipt_passwords_needed") this.receiptPasswordsNeeded = detail.file_ids;
@@ -238,7 +262,7 @@ export function errorMessage(status: number, body: unknown) {
   if (kind === "amount_check")
     return "The recent payment range changed. Check the amount and explicitly add it anyway.";
   if (
-    (kind === "receipt_edit_required" || kind === "receipt_passwords_needed") &&
+    ["receipt_edit_required", "receipt_passwords_needed", "other_page"].includes(String(kind)) &&
     typeof message === "string"
   )
     return message;
@@ -357,7 +381,13 @@ export async function request<T>(
       headers.set("X-Retention-Operation", id.replaceAll("-", ""));
       options = { ...options, headers };
     }
-    return resumeWrite<T>(path, options, timeout, retry, accepted, waiting);
+    const { onAccepted } = options;
+    const took = (value?: unknown) => {
+      accepted?.();
+      const { state, refusal } = Object(value) as { state?: string; refusal?: unknown };
+      if (!refusal && ["queued", "working", "added"].includes(state || "")) onAccepted?.();
+    };
+    return resumeWrite<T>(path, options, timeout, retry, took, waiting);
   });
 }
 /** A request outside the page FIFO that reports the server's stage while it waits
@@ -381,7 +411,7 @@ export async function resumeWrite<T>(
   options: RequestInit,
   timeout = 120000,
   recover = false,
-  accepted?: () => void,
+  accepted?: (value?: unknown) => void,
   waiting?: (stage?: string) => void,
 ): Promise<T> {
   if (recover && ["accounts", "setup/accounts"].includes(path)) {
@@ -427,16 +457,23 @@ export async function resumeWrite<T>(
   }
   if (
     recover &&
-    ["settings/name", "settings/default-currency", "accounts/currency"].includes(path)
+    [
+      "settings/name",
+      "settings/default-currency",
+      "settings/time-zone",
+      "accounts/currency",
+    ].includes(path)
   ) {
     const wanted = JSON.parse(String(options.body || "{}")) as {
       name?: string;
       currency?: string;
+      timeZone?: string | null;
       account?: string;
     };
     const current = await transport<{
       name: string;
       currency: string;
+      timeZone: string | null;
       account_currency?: string;
       commit_id: string;
     }>(
@@ -447,10 +484,23 @@ export async function resumeWrite<T>(
     const matches =
       path === "settings/name"
         ? current.name === wanted.name
-        : path === "accounts/currency"
-          ? current.account_currency === wanted.currency
-          : current.currency === wanted.currency;
+        : path === "settings/time-zone"
+          ? current.timeZone === wanted.timeZone
+          : path === "accounts/currency"
+            ? current.account_currency === wanted.currency
+            : current.currency === wanted.currency;
     if (matches) return { ...wanted, commit_id: current.commit_id, replayed: true } as T;
+  }
+  // A payment dated "today" that the server never got must not keep that date tomorrow.
+  if (recover && /^drafts\/[^/]+\/(usual|bill)$/.test(path)) {
+    const { date, client_time } = JSON.parse(String(options.body)) as {
+      date?: string;
+      client_time?: string;
+    };
+    if (date && date === client_time?.slice(0, 10) && date !== localDate()) {
+      const { state } = await transport<Draft>(path.replace(/\/[^/]+$/, ""), {}, timeout);
+      if (state === "editing") throw new ApiError(409, DAY_CHANGED);
+    }
   }
   // Usual and bill endpoints already validate their frozen request hash/body
   // on replay, including queued and completed drafts. Let that check run.
@@ -810,7 +860,13 @@ export const api = {
     if (value.trashed_at && !isRemovalPending(id)) rememberRemoved(value);
     return removedItem<Draft>(id) || keepPendingItems("drafts", [value])[0];
   },
-  create: (text: string, pieces: unknown, client_updated_at = 0, declined_rules?: string[]) =>
+  create: (
+    text: string,
+    pieces: unknown,
+    client_updated_at = 0,
+    declined_rules?: string[],
+    page?: AddPage,
+  ) =>
     request<Draft>(
       "drafts",
       json("POST", {
@@ -818,6 +874,7 @@ export const api = {
         pieces,
         client_updated_at,
         ...(declined_rules?.length ? { declined_rules } : {}),
+        page,
         ...clientTime(),
       }),
     ),
@@ -828,6 +885,7 @@ export const api = {
     client_updated_at?: number,
     declined_rules?: string[],
     file_choices?: Draft["file_choices"],
+    page?: AddPage,
   ) =>
     request<Draft>(
       `drafts/${id}`,
@@ -837,10 +895,12 @@ export const api = {
         ...(client_updated_at !== undefined ? { client_updated_at } : {}),
         ...(declined_rules !== undefined ? { declined_rules } : {}),
         ...(file_choices !== undefined ? { file_choices } : {}),
+        page,
         ...clientTime(),
       }),
     ),
-  save: (id: string) => request<Draft>(`drafts/${id}/save`, json("POST", clientTime())),
+  save: (id: string, page?: AddPage) =>
+    request<Draft>(`drafts/${id}/save`, json("POST", { page, ...clientTime() })),
   answer: (id: string, answer: string, rule_choice?: string) =>
     request<Draft>(`drafts/${id}/answer`, json("POST", { answer, rule_choice })),
   chooseAdd: (id: string, key: string) =>
@@ -901,6 +961,8 @@ export const api = {
       `drafts/${id}/retry`,
       json("POST", passwords ? { passwords } : replace_edits ? { replace_edits } : undefined),
     ),
+  stop: (id: string, attempt: string) =>
+    request<Draft>(`drafts/${id}/stop`, json("POST", { attempt })),
   keepAnswer: (id: string, question_index: number, answer: string, updated_at = 0) =>
     request<Draft>(
       `drafts/${id}/unsent-answer`,
@@ -913,12 +975,19 @@ export const api = {
       `drafts/${id}`,
       json("DELETE", claim_token ? { claim_token } : undefined),
     ),
-  remove: (id: string, file: string, claimToken?: string) =>
-    request<Draft>(
-      `drafts/${id}/files/${file}${claimToken ? "?claim_token=" + encodeURIComponent(claimToken) : ""}`,
-      json("DELETE"),
-    ),
+  remove: (id: string, file: string, claimToken?: string, page?: AddPage) => {
+    const query = new URLSearchParams({
+      ...(claimToken ? { claim_token: claimToken } : {}),
+      ...(page ? { tab: page.tab, seen: page.seen || "" } : {}),
+    }).toString();
+    return request<Draft>(`drafts/${id}/files/${file}${query ? "?" + query : ""}`, json("DELETE"));
+  },
 };
+/** The owner stopped the agent on this item, or on its receipt. */
+export const isStopped = (d: Draft) =>
+  d.receipt_reading
+    ? d.receipt_reading.state === "failed" && !!d.receipt_reading.stopped
+    : d.state === "failed" && !!d.stopped;
 export const fileUrl = (id: string, file: string) =>
   apiUrl(`drafts/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}`);
 /** XHR exposes upload progress; the browser supplies the multipart boundary. */
@@ -929,6 +998,7 @@ export function upload(
   signal?: AbortSignal,
   token?: string,
   claimToken?: string,
+  page?: AddPage,
 ): Promise<Draft> {
   return new Promise((resolve, reject) => {
     // Receipts can be large and take longer to transfer over a slow connection.
@@ -960,12 +1030,13 @@ export function upload(
         return;
       }
       if (xhr.status >= 200 && xhr.status < 300) resolve(body);
-      else reject(new Error(errorMessage(xhr.status, body)));
+      else reject(new ApiError(xhr.status, errorMessage(xhr.status, body), body));
     };
     const data = new FormData();
     data.append("files", file);
     if (token) data.append("upload_id", token);
     if (claimToken) data.append("claim_token", claimToken);
+    for (const [key, value] of Object.entries(page || {})) if (value) data.append(key, value);
     xhr.send(data);
   });
 }

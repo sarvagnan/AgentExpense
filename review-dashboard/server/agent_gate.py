@@ -16,7 +16,7 @@ from adapters.base import AdapterError, AdapterPolicyError
 from agent import command_for, lookup_names
 from agent_programs import PROGRAMS, ProgramUnavailable, identity, version_in
 
-SIGNED_OUT = "The agent isn't signed in. Run: make agent-login"
+SIGNED_OUT = "The agent isn’t signed in. Run: make agent-login"
 # Snapshot policy source once; Python upgrades must not change the key.
 POLICY_HASH = hashlib.sha256(Path(check.__file__).read_bytes()).hexdigest()
 ADAPTER_HASH = hashlib.sha256(
@@ -31,7 +31,9 @@ ADAPTER_HASH = hashlib.sha256(
 class ReviewCheckBudget:
     def __init__(self, stop, cancel, timeout):
         self.stop, self.cancel = stop, cancel
-        self.deadline = time.monotonic() + min(timeout, 180)
+        self.deadline = (
+            float("inf") if timeout is None else time.monotonic() + min(timeout, 180)
+        )
 
     def is_set(self):
         return (
@@ -214,7 +216,10 @@ class AgentGate:
         # run, even after a cached pass, so replacing the binary needs no restart.
         with self.status_lock:
             generation = self.generation
-        with self.lock:
+        while not self.lock.acquire(timeout=0.1):
+            if cancel is not None and cancel.is_set():
+                raise check.CheckCancelled()
+        try:
             if self.stop.is_set():
                 reason = str(check.CheckCancelled())
                 self.set_state("unavailable", reason)
@@ -231,14 +236,21 @@ class AgentGate:
                     )
                 raise ValueError(status["reason"])
             self.limited = None
+            before = self.status()
             if not force:  # A recheck keeps the reason on screen until it settles.
                 self.set_state("checking")
             try:
                 self._check(
                     force=force,
-                    stop=ReviewCheckBudget(self.stop, cancel, self.settings.timeout)
-                    if cancel is not None and self.settings.role == "review"
-                    else self.stop,
+                    stop=self.stop
+                    if cancel is None
+                    else ReviewCheckBudget(
+                        self.stop,
+                        cancel,
+                        self.settings.timeout
+                        if self.settings.role == "review"
+                        else None,
+                    ),
                 )
             except check.OfflineFailure as exc:
                 if exc.signed_out:
@@ -259,6 +271,11 @@ class AgentGate:
                 self.set_state("paused", str(exc))
                 raise ValueError(str(exc)) from None
             except Exception as exc:
+                if cancel is not None and cancel.is_set() and not self.stop.is_set():
+                    # One item was stopped or deleted, which says nothing about the agent.
+                    self.set_state(**before)
+                    generation = None
+                    raise check.CheckCancelled() from None
                 # No process stderr, prompt contents, paths or schema values escape.
                 if isinstance(exc, AdapterError) and exc.kind == "usage_limit":
                     reason = (
@@ -280,8 +297,11 @@ class AgentGate:
                 self.set_state("unavailable", reason)
                 raise ValueError(reason) from None
             finally:
-                with self.status_lock:
-                    self.generation += 1
+                if generation is not None:  # Others waiting run their own check.
+                    with self.status_lock:
+                        self.generation += 1
+        finally:
+            self.lock.release()
 
     def _check(self, *, force=False, stop):
         settings = self.settings
@@ -289,7 +309,6 @@ class AgentGate:
 
         adapter = get_adapter(settings)
         require_isolation(adapter, settings)
-        checked.pop(settings, None)
         with tempfile.TemporaryDirectory(
             dir=os.environ.get("EXPENSES_TEST_TMP", "/tmp"),
             prefix="expense-agent-gate-",
@@ -349,8 +368,12 @@ class AgentGate:
             except check.OfflineFailure as exc:
                 if exc.signed_out:
                     raise
+                if stop.is_set():
+                    raise check.CheckCancelled() from None
                 self.pause(key, values, changed, str(exc))
             except (check.PolicyFailure, AdapterPolicyError) as exc:
+                if stop.is_set():
+                    raise check.CheckCancelled() from None
                 self.pause(key, values, changed, str(exc))
             if stop.is_set():
                 raise check.CheckCancelled()

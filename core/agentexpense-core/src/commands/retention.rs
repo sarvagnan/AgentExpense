@@ -1,6 +1,6 @@
 //! W4 retention commands.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ use super::{
 };
 
 use super::add_edit::expense_path;
+use super::rules::payments::{Ledger, restore_schedule};
 use super::rules::truth;
 use crate::ledger::{FORECAST, TRASH};
 
@@ -103,8 +104,9 @@ pub struct DeleteFacts {
     files: FileChecks,
     paired_rule: Option<Value>,
     paid_bill: Option<Value>,
-    /// Where the rule returns when the owner chose this payment's due date.
-    due: Option<String>,
+    /// The schedule of each linked rule without this payment.
+    #[serde(default)]
+    released: BTreeMap<String, Value>,
     estimate: Option<Estimate>,
     receipt_readings: Vec<Reading>,
 }
@@ -116,6 +118,12 @@ pub struct RestoreFacts {
     paired_rule: Option<Value>,
     paid_bill: Option<Value>,
     estimate: Option<Estimate>,
+    /// Links whose due date another payment covers now.
+    #[serde(default)]
+    covered: Vec<Value>,
+    /// Due dates of each rule whose skip still stands.
+    #[serde(default)]
+    skipped: HashMap<String, BTreeSet<String>>,
 }
 
 type FileChecks = BTreeMap<String, Option<String>>;
@@ -567,36 +575,26 @@ fn delete(
     for (link, bill, estimate) in std::iter::once((link, facts.paid_bill, facts.estimate))
         .chain(facts.paired_rule.as_ref().map(|other| (other, None, None)))
     {
-        let other_payment = entries(documents).any(|row| row["rule"] == *link);
         let Some(rule) = rule_mut(documents, link)? else {
             continue;
         };
         let before = rule.clone();
-        if !other_payment {
-            let next = match &facts.due {
-                Some(due) if link == &entry["rule"] => due.clone(),
-                _ => text(&rule["date"])?
-                    .min(text(&link["occurrence"])?)
-                    .to_owned(),
-            };
-            set_rule_date(rule, &next);
-            let next = occurrence(rule, 0)?;
-            set_rule_date(rule, &next);
-            if let Some(bill) = bill {
-                if !rule["bill"].is_null() && rule["bill"] != bill {
-                    return Err(Refusal::new(
-                        "newer_bill",
-                        "A newer bill is saved; remove it before deleting this payment",
-                    ));
-                }
-                let due = text(&bill["occurrence"])?;
-                set_rule_date(rule, due);
-                if occurrence(rule, 0)? != due {
-                    let (_, _, day) = date_parts(due)?;
-                    rule["schedule"]["anchor-day"] = json!(day);
-                }
-                rule["bill"] = bill;
+        let schedule = facts.released.get(text(&rule["id"])?);
+        restore_schedule(rule, schedule.ok_or_else(missing_facts)?.clone());
+        if let Some(bill) = bill {
+            if !rule["bill"].is_null() && rule["bill"] != bill {
+                return Err(Refusal::new(
+                    "newer_bill",
+                    "A newer bill is saved; remove it before deleting this payment",
+                ));
             }
+            let due = text(&bill["occurrence"])?;
+            set_rule_date(rule, due);
+            if occurrence(rule, 0)? != due {
+                let (_, _, day) = date_parts(due)?;
+                rule["schedule"]["anchor-day"] = json!(day);
+            }
+            rule["bill"] = bill;
         }
         apply_estimate(rule, estimate)?;
         if link == &entry["rule"] {
@@ -790,14 +788,27 @@ fn restore(
 
     // A rule can be deleted while its payment is in Trash. The entry keeps a link to a rule
     // that still exists: its own, or the second one of a combined payment.
-    let (mut links, mut unlinked) = (vec![], vec![]);
+    // It also loses the link to a due date that another payment covers by now.
+    let (mut links, mut unlinked, mut covered) = (vec![], vec![], vec![]);
+    let mut covered_dates = vec![];
     for link in std::iter::once(link).chain(&facts.paired_rule) {
         if link.is_null() {
-        } else if rules(documents)?
+            continue;
+        }
+        let rule = rules(documents)?
             .iter()
-            .any(|rule| rule["id"] == link["id"])
-        {
-            links.push(link.clone());
+            .find(|rule| rule["id"] == link["id"]);
+        if let Some(rule) = rule {
+            if facts.covered.contains(link) {
+                covered.push(link.clone());
+                covered_dates.push(json!({
+                    "id": link["id"],
+                    "description": rule["description"],
+                    "occurrence": link["occurrence"],
+                }));
+            } else {
+                links.push(link.clone());
+            }
         } else {
             unlinked.push(text(&link["id"])?);
         }
@@ -845,8 +856,14 @@ fn restore(
         .iter()
         .map(|id| format!("unlinked missing rule {id}"))
         .collect();
+    for link in &covered {
+        let (id, due) = (text(&link["id"])?, text(&link["occurrence"])?);
+        rule_dates.push(format!("unlinked rule {id}, {due} is already paid"));
+    }
+    let mut ledger = Ledger::default();
+    ledger.skipped = facts.skipped;
     let (mut paid_bill, mut estimate) = (facts.paid_bill, facts.estimate);
-    for link in &links {
+    for link in links.iter().chain(&covered) {
         let (bill, estimate) = if link == &entry["rule"] {
             (paid_bill.take(), estimate.take())
         } else {
@@ -861,24 +878,29 @@ fn restore(
             .to_owned();
         let rule = rule_mut(documents, link)?.ok_or_else(missing_facts)?;
         let before = rule.clone();
-        if bill.as_ref() == Some(&rule["bill"]) {
-            rule["bill"] = Value::Null;
-        }
-        let restore_schedule = item
-            .rule_changes
-            .iter()
-            .find(|change| change.id == rule["id"])
-            .filter(|change| {
-                !change.before.is_null()
-                    && !change.after.is_null()
-                    && rule["bill"].is_null()
-                    && rule["schedule"] == change.after["schedule"]
-            });
-        if let Some(change) = restore_schedule {
-            rule["date"] = change.before["date"].clone();
-            rule["schedule"] = change.before["schedule"].clone();
-        } else if text(&rule["date"])? <= through.as_str() {
-            advance(rule, &through)?;
+        if !covered.contains(link) {
+            if bill.as_ref() == Some(&rule["bill"]) {
+                rule["bill"] = Value::Null;
+            }
+            let restore_schedule = item
+                .rule_changes
+                .iter()
+                .find(|change| change.id == rule["id"])
+                .filter(|change| {
+                    !change.before.is_null()
+                        && !change.after.is_null()
+                        && rule["bill"].is_null()
+                        && rule["schedule"] == change.after["schedule"]
+                });
+            if let Some(change) = restore_schedule {
+                rule["date"] = change.before["date"].clone();
+                rule["schedule"] = change.before["schedule"].clone();
+            } else if text(&rule["date"])? <= through.as_str() {
+                advance(rule, &through)?;
+            }
+            if rule["date"] != before["date"] {
+                ledger.step_past_skips(rule)?;
+            }
         }
         apply_estimate(rule, estimate)?;
         if link == &restored_entry["rule"] {
@@ -908,6 +930,9 @@ fn restore(
     );
     if !unlinked.is_empty() {
         outcome.result["unlinked_rules"] = json!(unlinked);
+    }
+    if !covered_dates.is_empty() {
+        outcome.result["covered_dates"] = json!(covered_dates);
     }
     outcome.trailer = vec![
         format!("Rule: {}", or_none(&rule_dates.join("; "))),

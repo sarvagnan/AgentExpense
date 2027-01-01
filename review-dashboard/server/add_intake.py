@@ -78,6 +78,36 @@ def word_statement(text, metadata, locale="en"):
     return dict(kind=kind, account=candidates[0] if len(candidates) == 1 else None)
 
 
+def words_have_amount(text, metadata):
+    """Whether words beside a statement file can be a payment of their own.
+
+    Account names and numbers, years, dates and lengths of time are about the file.
+    """
+    low = text.casefold()
+    for account, meta in metadata.items():
+        if meta.get("kind") not in ("bank", "card"):
+            continue
+        for name in (
+            meta.get("label"),
+            account.split(":")[-1],
+            (meta.get("statement") or {}).get("identifier"),
+            *(meta.get("aliases") or []),
+        ):
+            if name:
+                low = re.sub(
+                    r"(?<!\w)" + re.escape(name.casefold()) + r"(?!\w)", " ", low
+                )
+    for about_time in (
+        r"(?<!\w)\d{4}-\d{2}(?:-\d{2})?(?!\w)",
+        r"(?<!\w)\d{1,2}([/.-])\d{1,2}\1(?:\d{2}|\d{4})(?!\w)",
+        r"(?<!\w)\d{1,2}(?:st|nd|rd|th)(?!\w)",
+        r"(?<!\w)\d{1,2} (?:days?|weeks?|months?|quarters?|years?)(?!\w)",
+        r"(?<!\w)(?:q[1-4]|(?:fy ?)?(?:19|20)\d{2}(?:-\d{2})?)(?!\w)",
+    ):
+        low = re.sub(about_time, " ", low)
+    return bool(re.search(r"\d", low))
+
+
 def validate_payment_files(settings, drafts, draft, body=None):
     hashes = {}
     files = (
@@ -121,7 +151,7 @@ def unlock_receipts(drafts, draft, passwords):
                 )
             reader = PdfReader(unlocked.parent / file["name"])
             if not reader.decrypt(password):
-                raise ValueError("That password didn't open the file. Try again.")
+                raise ValueError("That password didn’t open the file. Try again.")
             unlocked.mkdir(mode=0o700, exist_ok=True)
             target = unlocked / file["name"]
             write_unlocked_pdf(reader, target)
@@ -205,7 +235,7 @@ def interpret(
                             raise ValueError("Enter the file password")
                         if not reader.decrypt(password):
                             result.update(
-                                error="That password didn't open the file. Try again.",
+                                error="That password didn’t open the file. Try again.",
                                 password_error=True,
                             )
                         else:
@@ -424,10 +454,13 @@ def interpret(
                 *(meta.get("aliases") or []),
             ]
         )
+    # With only statements attached, words without an amount are about them.
+    statements_only = bool(results) and all(f["kind"] == "statement" for f in results)
     return dict(
         words=words,
         files=results,
         expense_words=bool(text)
         and words["kind"] == "expense"
-        and not statement_context,
+        and not statement_context
+        and (not statements_only or words_have_amount(draft["text"], metadata)),
     )

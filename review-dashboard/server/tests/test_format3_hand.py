@@ -8,7 +8,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from support import Fixture, entry, posting
+from support import Fixture, entry, metadata, posting
 from format3_store import pinned_export
 from store import dump, read_json
 import extension_update
@@ -375,7 +375,8 @@ class Format3HandTests(Fixture):
 
         with patch.object(hand_commit, "finish", save_after_apply):
             output = self.run_hand("commit", message="Fix", actor="user")
-        self.assertIn("with the earlier version of data/expenses/2026.json", output)
+        self.assertIn("data/expenses/2026.json changed again meanwhile", output)
+        self.assertIn("delete that folder", output)
         self.assertEqual(
             self.export()["2026"][0]["description"], "Fictional lunch, during checks"
         )
@@ -474,6 +475,64 @@ class Format3HandTests(Fixture):
             self.run_hand("commit", message="Note", actor="user")
         self.assertEqual(self.head(), before)
         self.assertEqual(hand_commit.find(self.ledger), tree)
+
+    def test_files_that_editors_leave_never_stop_a_commit(self):
+        self.activate_format3()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, in an editor"))
+        for name in (".2026.json.swp", "2026.json~", "4913"):
+            (tree / "data/expenses" / name).write_text("What an editor left\n")
+        output = self.run_hand("commit", message="Fix", actor="user")
+        self.assertIn("Committed the hand edit", output)
+        saved = self.export()
+        self.assertEqual(
+            saved["2026"][0]["description"], "Fictional lunch, in an editor"
+        )
+        self.assertEqual(
+            [row["path"] for row in saved["audit"][-1]["paths"]],
+            ["data/expenses/2026.json"],
+        )
+
+    def test_a_file_that_is_not_canonical_names_the_command_for_the_folder(self):
+        self.activate_format3()
+        tree = self.open()
+        self.edit(tree, "2026", self.describe("Fictional lunch, retyped"))
+        path = tree / "data/expenses/2026.json"
+        path.write_text(json.dumps(json.loads(path.read_text())))
+        with self.assertRaisesRegex(ValueError, f"make format LEDGER_DIR={tree}"):
+            self.run_hand("commit", message="Fix", actor="user")
+
+    def test_settings_accounts_and_text_files_are_saved_byte_for_byte(self):
+        self.activate_format3()
+        tree = self.open()
+        manifest = read_json(tree / "ledger.json")
+        manifest["name"] = "River Ledger"
+        dump(tree / "ledger.json", manifest)
+        accounts = read_json(tree / "data/accounts.json")
+        accounts["accounts"]["Expenses:Fictional Hobby"] = metadata(
+            "Expenses:Fictional Hobby"
+        )
+        dump(tree / "data/accounts.json", accounts)
+        prices = tree / "data/prices/mutual-funds.prices"
+        typed = prices.read_bytes() + b"; typed on another system\r\n"
+        prices.write_bytes(typed)
+        self.run_hand("commit", message="Settings", actor="user")
+        with pinned_export(self.ledger) as export:
+            self.assertEqual(read_json(export / "ledger.json"), manifest)
+            self.assertEqual(read_json(export / "data/accounts.json"), accounts)
+            self.assertEqual(
+                (export / "data/prices/mutual-funds.prices").read_bytes(), typed
+            )
+
+    def test_a_filed_reconciliation_is_never_changed(self):
+        self.activate_format3()
+        before = self.head()
+        name = "data/statements/fictional.json"
+        with self.assertRaisesRegex(ValueError, "filed reconciliation"):
+            hand_commit.plan_changes(
+                self.ledger, self.ledger, {name: "1" * 64}, {name: "0" * 64}
+            )
+        self.assertEqual(self.head(), before)
 
     def extend(self, tree, name="project", fields=("client",), listed=True):
         """List (or unlist) an extension in a hand edit, typed in an editor's layout."""

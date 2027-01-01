@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkUnsettledText, typeFullPath } from "./account-picker.mjs";
 import { expectInjectedHttp } from "./expected-errors.mjs";
 import { refuseWordsAfterEscape } from "./fix-in-words.mjs";
 
@@ -49,7 +50,7 @@ export async function runChangeSets({
 
     await bar.getByRole("button", { name: "Change…" }).click();
     await expect(dialog.getByRole("heading")).toHaveText("Change 2 entries");
-    await expect(dialog.getByLabel("Category", { exact: true })).toBeFocused();
+    await expect(dialog.getByLabel("New category", { exact: true })).toBeFocused();
     await snap("change-set-form");
     const field = dialog.getByLabel("What to change");
     await field.selectOption("words");
@@ -58,9 +59,27 @@ export async function runChangeSets({
     record("change-set: repeated Escape keeps a failed words request visible");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await bar.getByRole("button", { name: "Change…" }).click();
-    await dialog
-      .getByLabel("Category", { exact: true })
-      .selectOption("Expenses:Learning:Willow Library");
+    const category = dialog.getByRole("combobox", { name: "New category" });
+    await category.fill("Líbrary willow");
+    const choices = dialog.getByRole("listbox");
+    await expect(choices.getByRole("option", { name: /Willow Library/ })).toBeVisible();
+    await expect(choices.getByRole("option", { name: /^Create/ })).toHaveCount(0);
+    await snap("change-set-picker");
+    await category.press("Escape");
+    await expect(dialog).toBeVisible();
+    await expect(category).toHaveValue("");
+    await category.fill("Líbrary willow");
+    await category.press("Home");
+    await category.press("Enter");
+    await expect(category).toHaveAttribute("title", "Expenses:Learning:Willow Library");
+    await checkUnsettledText({
+      field: category,
+      expect,
+      save: dialog.getByRole("button", { name: "Preview changes" }),
+      overflow,
+    });
+    await typeFullPath({ field: category, expect, path: "Expenses:Learning:Willow Library" });
+    record("Account picker searches any word order and accent, and Escape leaves the dialog open");
     await dialog.getByRole("button", { name: "Preview changes" }).click();
     await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("Check 3 changes");
     await expect(dialog.getByRole("heading", { level: 2 })).toBeFocused();
@@ -70,6 +89,16 @@ export async function runChangeSets({
     await expect(dialog.getByText("Recurring rule, future payments")).toBeVisible();
     await expect(dialog.getByText("Amounts stay the same.")).toBeVisible();
     assert.equal(saves.length, 0, "A preview saves nothing");
+    const inset = await dialog
+      .locator(".weekly-suggestion")
+      .first()
+      .evaluate((card) => {
+        const [title, edge] = [card.querySelector("h4"), card].map((n) =>
+          n.getBoundingClientRect(),
+        );
+        return title.left - edge.left;
+      });
+    assert.ok(inset >= 12, `A previewed change keeps clear of its card's edge: ${inset}`);
     await snap("change-set-preview");
     // Escape during a save, even twice, keeps the dialog for the save's refusal.
     let refuse;

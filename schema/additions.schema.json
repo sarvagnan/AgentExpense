@@ -413,6 +413,7 @@
         "followup",
         "acknowledge",
         "separate",
+        "check-again",
         "undo-separate",
         "merge",
         "import",
@@ -683,8 +684,23 @@
         "backfill",
         "bill-saved",
         "bill-removed",
-        "bill-paid"
+        "bill-paid",
+        "match-dismissed",
+        "match-undone",
+        "skipped",
+        "unskipped"
       ]
+    },
+    "payment_facts": {
+      "type": "object",
+      "required": ["description", "amount", "currency", "categories"],
+      "properties": {
+        "description": {"type": "string"},
+        "amount": {"type": ["string", "null"]},
+        "currency": {"type": ["string", "null"]},
+        "categories": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
     },
     "undoes": {
       "type": "string",
@@ -1520,6 +1536,13 @@
     },
     {
       "if": {
+        "required": ["rule_action"],
+        "properties": {"kind": {"const": "rule"}, "rule_action": {"enum": ["match-dismissed", "match-undone"]}}
+      },
+      "then": {"required": ["entry_id", "rule_id", "payment_facts", "actor", "note"]}
+    },
+    {
+      "if": {
         "properties": {
           "kind": {
             "const": "rule-review"
@@ -1703,6 +1726,7 @@
             "rule_changes",
             "rule_id",
             "rule_action",
+            "payment_facts",
             "undoes",
             "reversal_id",
             "rule_verdict",

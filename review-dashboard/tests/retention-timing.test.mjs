@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deferred, hookHarness, jsx, nodes, stubImports } from "./hook-harness.mjs";
 
-function component(file, name, dependencies) {
+function component(file, name, dependencies, globals) {
   const imports = stubImports(file);
   for (const key of Object.keys(imports))
     if (
@@ -12,11 +12,15 @@ function component(file, name, dependencies) {
       )
     )
       delete imports[key];
-  const h = hookHarness(file, {
-    ...imports,
-    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
-    ...dependencies,
-  });
+  const h = hookHarness(
+    file,
+    {
+      ...imports,
+      "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: "fragment" },
+      ...dependencies,
+    },
+    globals,
+  );
   return {
     ...h,
     render: (props) => h.render((m) => m[name](props)),
@@ -183,6 +187,7 @@ test("Settings submits every edited field into the FIFO before a later action ca
     },
     "./live/interaction": "actual",
     "../../schema/currencies.json": ["INR", "EUR"],
+    "./home-zone": { homeZones: () => ["Asia/Kolkata", "Asia/Tokyo"], zoneLabel: (zone) => zone },
     "./live/agent-status": { AgentNotice: "notice", agentIdentity: () => "" },
   });
   try {
@@ -200,6 +205,9 @@ test("Settings submits every edited field into the FIFO before a later action ca
     h.all()
       .find((n) => n.type === "select" && n.props["aria-labelledby"] === "settings-currency-label")
       .props.onChange({ target: { value: "EUR" } });
+    h.all()
+      .find((n) => n.type === "select" && n.props.id === "settings-zone")
+      .props.onChange({ target: { value: "Asia/Tokyo" } });
     await h.settle();
     const form = h.all().find((n) => n.type === "form");
     form.props.onChange();
@@ -207,8 +215,8 @@ test("Settings submits every edited field into the FIFO before a later action ca
     await h.settle();
     assert.deepEqual(
       sent,
-      ["settings/name", "settings/default-currency"],
-      "Both requests must enter the shared FIFO while the first reply is held",
+      ["settings/name", "settings/default-currency", "settings/time-zone"],
+      "Every request must enter the shared FIFO while the first reply is held",
     );
     h.document.dispatchEvent(new Event("pointerdown"));
     held.resolve({});
@@ -219,5 +227,115 @@ test("Settings submits every edited field into the FIFO before a later action ca
     held.resolve({});
     await h.settle();
     h.close();
+  }
+});
+test("Settings offers the weekly schedule only once the ledger's own value is read", async () => {
+  const read = deferred(),
+    sent = [];
+  const h = component("../app/settings-dialog.tsx", "BasicSettings", {
+    "./data": {
+      dashboard: {
+        meta: {
+          // Published before the last save: the ledger already has the schedule on.
+          ledger: { id: "fictional", name: "Willow", defaultCurrency: "INR", modules: {} },
+          accounts: {},
+        },
+      },
+    },
+    "./live/api": {
+      json,
+      request: async (path, options) => {
+        if (path === "review/weekly?limit=1") return read.promise;
+        sent.push([path, JSON.parse(options.body).enabled]);
+        return {};
+      },
+    },
+    "./ui": { announce() {}, plural: (n, word) => `${n} ${word}` },
+    "./live/interaction": "actual",
+    "../../schema/currencies.json": ["INR"],
+    "./live/agent-status": { agentIdentity: () => "" },
+  });
+  const props = { area: "schedule", onDirty() {}, onClose() {}, agent: { state: "ready" } };
+  const weekly = () => h.all().find((n) => n.type === "input" && n.props.type === "checkbox");
+  const save = () => h.all().find((n) => n.type === "button" && n.props.type === "submit");
+  try {
+    h.render(props);
+    await h.settle();
+    assert.deepEqual([weekly().props.disabled, save().props.disabled], [true, true]);
+    read.resolve({ enabled: true, day: "Friday" });
+    await h.settle();
+    assert.deepEqual([weekly().props.disabled, weekly().props.checked], [false, true]);
+    weekly().props.onChange({ target: { checked: false } });
+    await h.settle();
+    h.all()
+      .find((n) => n.type === "form")
+      .props.onSubmit({ preventDefault() {} });
+    await h.settle();
+    assert.deepEqual(sent, [["settings/weekly-review", false]]);
+  } finally {
+    h.close();
+  }
+});
+const covered = {
+  item_id: item.id,
+  covered_dates: [{ id: "f".repeat(16), description: "Willow club", occurrence: "2026-10-15" }],
+};
+const coveredText =
+  "Restored. Another payment already covers Willow club due 15 Oct 2026, so this one is no longer linked to that rule.";
+const shown = (h) =>
+  h
+    .all()
+    .filter((n) => n.type === "p")
+    .map((n) => n.props.children);
+test("Trash says when a restored payment is no longer linked to its rule", async () => {
+  const h = component("../app/live/retention.tsx", "default", {
+    "./interaction": "actual",
+    "./api": {
+      json,
+      request: async (path) => (path === "trash" ? { items: [item] } : covered),
+    },
+    "../date-time": { clientTime: () => ({}), formatTimestamp: (x) => x },
+    "../data": { reloadData: async () => {} },
+    "../ui": { ...ui, dayLabel: () => "15 Oct 2026" },
+  });
+  h.render();
+  await h.settle();
+  button(h, "Restore").props.onClick();
+  await h.settle();
+  assert.ok(shown(h).includes(coveredText), JSON.stringify(shown(h)));
+});
+test("Restore from the notice says it too, and closes the notice otherwise", async () => {
+  for (const [result, text] of [
+    [covered, coveredText],
+    [{ item_id: item.id }, null],
+  ]) {
+    const h = component(
+      "../app/live/retention-notice.tsx",
+      "RetentionNotice",
+      {
+        "./api": { json, request: async () => result },
+        "../date-time": { clientTime: () => ({}) },
+        "../ui": { ...ui, ErrorText: "error", dayLabel: () => "15 Oct 2026" },
+      },
+      { location: { pathname: "/journal/", search: "" } },
+    );
+    h.render();
+    await h.settle();
+    h.events.dispatchEvent(
+      Object.assign(new Event("entry-trashed"), {
+        detail: { item_id: item.id, description: item.description },
+      }),
+    );
+    await h.settle();
+    button(h, "Restore").props.onClick();
+    await h.settle();
+    if (!text) {
+      assert.equal(h.all().length, 0);
+      continue;
+    }
+    assert.ok(shown(h).includes(text), JSON.stringify(shown(h)));
+    button(h, "Dismiss").props.onClick();
+    await h.settle();
+    assert.equal(h.all().length, 0);
   }
 });

@@ -3,7 +3,7 @@ export PYTHONDONTWRITEBYTECODE = 1
 export npm_config_update_notifier = false
 # Only development uses Node: these targets test, lint or build the page's source, and get
 # the installed project Node. Helpers never install or download it.
-NODE_TARGETS := lint node-modules $(addsuffix -inside,test test-ledger test-scanner dashboard personas browser-tests browser-capture)
+NODE_TARGETS := lint node-modules score-suggestions $(addsuffix -inside,test test-ledger test-scanner dashboard personas browser-tests browser-capture)
 ifneq ($(filter $(NODE_TARGETS),$(MAKECMDGOALS)),)
 NODE_BIN := $(shell python3 "$(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/node_toolchain.py")
 ifeq ($(strip $(NODE_BIN)),)
@@ -349,6 +349,11 @@ bench-save:
 	@scripts/test-run.sh $(MAKE) --no-print-directory bench-save-inside
 bench-save-inside:
 	uv run --locked --directory review-dashboard/server python bench_save.py
+
+# What Add suggests for unseen words on a fictional ledger: right, wrong or nothing. Reports only.
+.PHONY: score-suggestions
+score-suggestions:
+	@node --disable-warning=ExperimentalWarning review-dashboard/tests/suggestion-scores.mjs
 
 # After listing, changing or removing an extension: bring every entry in line, in one save.
 .PHONY: extension-update

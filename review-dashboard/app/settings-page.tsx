@@ -21,7 +21,7 @@ const sections: Group[] = [
     title: "Ledger & display",
     icon: "journal",
     tasks: { ledger: "Ledger details", locale: "Numbers and dates" },
-    keywords: "name main currency appearance light dark language region",
+    keywords: "name main currency home time zone appearance light dark language region",
   },
   {
     category: "General",

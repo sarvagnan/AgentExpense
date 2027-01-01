@@ -102,7 +102,7 @@ explanation, choose **It was for something else** and send an answer.
 
 If only an invoice number needs moving, **Move to invoice numbers and close**
 preserves existing numbers and clears the payment reference. Choose **This is
-a payment reference** to confirm the existing number, or **Edit numbers myself**
+a payment reference** to confirm the existing number, or **Edit entry**
 to check both fields. Each action is independent of another reviewer call.
 
 While a preview is being repaired or refreshed, the saved record stays unchanged.
@@ -146,6 +146,9 @@ Waiting is saved with the weekly review state in the ledger’s drafts folder.
 supplied the reference. Check the printed label. If it identifies an order or
 invoice, move it under **Payment and order numbers**. You can restore the saved
 numbers before saving. This manual edit leaves the finding open.
+
+Each finding shows up to three actions, the recommended one first, with a line
+saying what each does. The rest are under **Other ways to settle this**.
 
 - **Approve and save** saves the displayed changes and closes that finding.
   Review a date, account or payment split in the editor. A note or reference

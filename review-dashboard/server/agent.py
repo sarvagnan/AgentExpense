@@ -12,7 +12,7 @@ import time
 from draft_time import saved_local
 from bookkeeping_policy import add_policy, personal_rules
 import settings as _settings  # noqa: F401 - sets the import path of the ledger code
-from ledger_manifest import old_ledger_path
+from ledger_manifest import old_ledger_path, read_manifest
 from lookups import read as guarded_json
 from pdf_text import printed_textpage
 
@@ -249,6 +249,22 @@ class AgentFailure(Exception):
         self.retryable = retryable
         self.kind = record.get("failure_kind", "bad_answer")
         self.reset_at = record.get("reset_at")
+
+
+def stopped(record):
+    """The owner stopped this run: its record says so, and the item keeps no failure."""
+    record.update(
+        end=record.get("end") or now(),
+        outcome="stopped",
+        error="Stopped by the owner",
+        question=None,
+        doubts=[],
+    )
+    for key in ("failure_kind", "_checks"):
+        record.pop(key, None)
+    failure = AgentFailure("Stopped by the owner", record)
+    failure.kind = "stopped"
+    return failure
 
 
 def now():
@@ -625,7 +641,7 @@ def run(settings, draft, folder, *, cancel=None):
         # Shared by Add and Statements; never construct a real prompt before the gate.
         from agent_gate import get_gate
 
-        get_gate(settings).require_ready()
+        get_gate(settings).require_ready(cancel=cancel)
         gate_passed = True
         from format3_store import pinned_export
 
@@ -716,7 +732,11 @@ def run(settings, draft, folder, *, cancel=None):
             if draft.get("receipt_task"):
                 from receipts import validate_reading
 
-                validate_reading(answer)
+                validate_reading(
+                    answer,
+                    draft.get("client_zone"),
+                    read_manifest(view).get("locale"),
+                )
                 record.update(outcome="receipt")
                 return answer, record
             if draft.get("words"):
@@ -776,6 +796,8 @@ def run(settings, draft, folder, *, cancel=None):
                 failure_kind=exc.kind,
                 reset_at=exc.reset_at,
             )
+        if getattr(cancel, "stopping", False):
+            raise stopped(record) from None
         # jsonschema and JSON errors may echo provider/private values.
         message = (
             str(exc)

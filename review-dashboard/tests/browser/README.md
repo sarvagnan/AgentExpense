@@ -292,6 +292,12 @@ the FIFO worker, and seeding controls save one raw plan through the store's chec
 
 ### Suite and server timing
 
+`BROWSER_TIMING=1` prints, after each case, how long every press, click or key took to show
+something (Chromium's Event Timing entries, against 100 ms), and after each persona the p50 and
+p95 of every server request. Both only report; they never fail a suite. Measure on a quiet
+machine, once with `PERSONA=asha` and once with `BROWSER_LARGE=1 BROWSER_FOCUS=add` as well
+(suites that count the small fixture’s rows, such as `explorer-search`, fail on the large one).
+
 Use `BROWSER_PROFILE=1` to log elapsed time and ledger commits for profiled suites,
 including fixture setup and reset commits. `EXPENSES_ROUTE_TIMING=1` enables server
 route timing in each persona's `server.log`. Use `KEEP_ARTIFACTS=1` to retain the
@@ -492,6 +498,11 @@ the default remains `light,dark`. `BROWSER_CASE` can still select one size/theme
 Set `BROWSER_SHOTS` to a separate directory under `/tmp` to keep captures
 after staging cleanup.
 
+`BROWSER_FOCUS=queue-stop` runs `queue-stop.mjs`: Stop on an expense, a receipt and a
+statement while a fake agent hangs, a refused Stop, Send answer without an answer, a held
+answer, and the place of each button before and after its press. The full run includes it for
+asha at 1440 px.
+
 `BROWSER_FOCUS=ledger-check` runs hledger's background second check (`ledger-check.mjs`),
 also in the default matrix. `serve.py`'s `__test/ledger-check` control feeds the check a
 canned hledger result on the real snapshot (never a broken fixture): `hold` keeps a check
@@ -549,6 +560,11 @@ and 30-second Trash poll; a server clock double checks Saved/Trash expiry bounda
 `BROWSER_FOCUS=view-timing` exercises a stale initial month bookmark, keyboard
 movement through Explorer and Journal rows across sorting, filtering and data
 replacement, and Explorer search focus and typing through a held data reload.
+
+`BROWSER_FOCUS=explorer-search` puts a long fictional history before the persona's entries
+in the page's data. It searches every month by words, notes, references and exact amounts,
+limits by account and date, and checks reload, Back, and the rows and scroll position after
+Edit. It then opens entries in a long account history and counts the rows drawn again.
 
 `BROWSER_FOCUS=first-run` runs the same setup scenarios as the default matrix.
 `/__test/first-run` installs a fresh SQLite ledger in the persona's own currency and
@@ -677,32 +693,6 @@ A container without plotting space must omit its SVG and tooltip. Positive plots
 recover with finite nonnegative dimensions, working Home/End/Escape inspection
 and unchanged financial table values. The focused and full runs exercise this regression on populated fixtures.
 Both check console and page errors.
-
-## Flow stability
-
-Run `make browser-flows` for the main tasks at 390 × 844, 720 × 450 and 1440 × 900,
-in Light and Dark. The runner prints the path under `/tmp` containing
-`index.html`, `measurements.json` and `summary.md`. Each stability finding names
-the measured row and the screenshots that show the change. Flow failures and
-incomplete runs return a failing exit status. Responsiveness timings are reported
-in the summary.
-
-Use `PERSONA`, `ENGINES` and `THEMES` as for the browser suite. `FLOWS` accepts
-comma-separated task names: `first-run`, `time-limits`, `add-expense`,
-`add-as-usual`, `receipt-question`, `queue-question`, `finish-by-hand`,
-`statement`, `review-duplicate`, `edit-entry`, `delete-restore`, `explorer`,
-`new-rule` and `opening-balances`. Use `BROWSER_CASE=light-390` to debug one
-viewport. Chromium records five undelayed desktop samples per selected task and
-appearance. `FLOW_TIMING=0` skips those repeats during focused debugging and
-`FLOW_TIMING=only` runs the timing samples by themselves.
-`FLOW_ARTIFACT_DIR` sets the parent folder for retained evidence. For a secondary
-checkout with dependencies already installed elsewhere, `BROWSER_NODE_MODULES`
-and `BROWSER_VENV` point the shared runner at those read-only inputs.
-
-```sh
-ENGINES=chromium PERSONA=asha THEMES=light FLOWS=add-expense make browser-flows
-```
-
 
 ### Weekly review dashboard
 

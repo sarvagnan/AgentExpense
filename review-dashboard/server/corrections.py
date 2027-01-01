@@ -396,9 +396,10 @@ def apply(
         if set(approved_accounts) != set(new_accounts):
             raise ValueError("Tick every new account before correcting")
         docs, before, after, rule_result = prepared["replacement"]
-        targets = evidence_paths(body["proposal"], draft, root)
+        used = set()
+        moves = move_evidence(docs, root, before, after, used)
+        targets = evidence_paths(body["proposal"], draft, root, used)
         after["evidence"].extend(str(t.relative_to(root)) for t in targets)
-        moves = move_evidence(docs, root, before, after)
         copies = [
             (drafts.folder(body["draft_id"]) / "files" / file["name"], target)
             for file, target in zip(draft["files"], targets)

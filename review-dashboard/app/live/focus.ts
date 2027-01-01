@@ -8,11 +8,10 @@ export function useLiveFocus(view: string) {
       const active = document.activeElement as HTMLElement | null;
       if (!active?.closest(".live-page") || active.closest(".add-savebar")) return;
       const nav = document.querySelector<HTMLElement>(".phone-live-nav"),
-        bar = document.querySelector<HTMLElement>(".add-savebar,.statement-review-action"),
-        banner = document.querySelector<HTMLElement>(".ledger-check-banner");
+        bar = document.querySelector<HTMLElement>(".add-savebar,.statement-review-action");
       const bottom = Math.min(
         window.visualViewport?.height || innerHeight,
-        ...[nav, bar, banner]
+        ...[nav, bar]
           .filter(
             (e): e is HTMLElement =>
               !!e &&
@@ -40,11 +39,7 @@ export function useLiveFocus(view: string) {
         `${window.visualViewport?.height || innerHeight}px`,
       );
       root.style.setProperty("--live-visible-top", `${window.visualViewport?.offsetTop || 0}px`);
-      // The ledger check's banner is fixed above them: keep focus and the page's end clear of it too.
-      const banner = document.querySelector<HTMLElement>(".ledger-check-banner"),
-        bannerHeight = banner ? banner.getBoundingClientRect().height + 8 : 0;
-      root.style.setProperty("--ledger-banner-height", `${bannerHeight}px`);
-      root.style.setProperty("--live-bottom-space", `${height + saveHeight + bannerHeight + 24}px`);
+      root.style.setProperty("--live-bottom-space", `${height + saveHeight + 24}px`);
     };
     // Background publication may change measured bars without a new focus.
     // Only an explicit focus or viewport resize should reveal the old caret.
@@ -53,7 +48,7 @@ export function useLiveFocus(view: string) {
     const observeBars = () => {
       const next = new Set(
         document.querySelectorAll(
-          '.phone-live-nav,.add-savebar,.statement-review-action,.ledger-check-banner,.data-refresh-notice,[role="dialog"]',
+          '.phone-live-nav,.add-savebar,.statement-review-action,.data-refresh-notice,[role="dialog"]',
         ),
       );
       if (next.size === bars.size && [...next].every((e) => bars.has(e))) return;
@@ -115,7 +110,6 @@ export function useLiveFocus(view: string) {
       window.visualViewport?.removeEventListener("resize", viewport);
       window.visualViewport?.removeEventListener("scroll", measure);
       root.style.removeProperty("--live-bottom-space");
-      root.style.removeProperty("--ledger-banner-height");
     };
   }, [view]);
 }

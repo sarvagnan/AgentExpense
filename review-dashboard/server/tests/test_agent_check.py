@@ -683,7 +683,7 @@ class AgentIsolationTests(unittest.TestCase):
             ):
                 with self.subTest(kind=kind):
                     with self.assertRaisesRegex(
-                        AgentFailure, "The agent isn't signed in. Run: make agent-login"
+                        AgentFailure, "The agent isn’t signed in. Run: make agent-login"
                     ) as failure:
                         run(settings, draft, work)
                     self.assertIs(failure.exception.retryable, False)

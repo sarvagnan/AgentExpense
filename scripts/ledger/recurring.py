@@ -36,7 +36,6 @@ GENERIC = {
     "on",
     "for",
 }
-_GENERIC_FROZEN = frozenset(GENERIC)
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 _TENTH = Decimal(".1")
 # Words that name a kind of account (and its group) never identify one usual payment.
@@ -59,6 +58,9 @@ KIND_WORDS = {
     "account",
     "accounts",
 }
+# How a payment was made never identifies who was paid.
+METHOD_WORDS = {"upi", "debit", "transfer", "autopay"}
+_NOT_PAYEE = frozenset(GENERIC | KIND_WORDS | METHOD_WORDS)
 _PASS = ContextVar("recurring_pass", default=None)
 
 
@@ -126,11 +128,6 @@ def _words_frozen(text):
     return frozenset(_WORD_RE.findall(text.casefold()))
 
 
-@lru_cache(maxsize=8192)
-def _payee_words(text):
-    return _words_frozen(text) - _GENERIC_FROZEN
-
-
 def words(text):
     return set(_words_frozen(text))
 
@@ -163,6 +160,35 @@ def _account_sets(accounts):
         name for name, meta in accounts.items() if meta.get("kind") == "points"
     )
     return points, investments, payers, points_accts
+
+
+def _payer_words(accounts):
+    """For each paying account, the words that only name it."""
+    return {
+        name: _words_frozen(
+            " ".join([name, meta.get("label") or "", *(meta.get("aliases") or ())])
+        )
+        for name, meta in (accounts or {}).items()
+        if meta.get("kind") in PAYING_KINDS
+    }
+
+
+def payee_words(item, accounts):
+    """The words of a description that can say who was paid. The paying account's own
+    name often ends a description, so an unrelated payment from it would match. A name
+    made only of such words, like "Loan", keeps them."""
+    accounts = accounts or {}
+    return _reused("payee", item, accounts, partial(_payee_words, item, accounts))
+
+
+def _payee_words(item, accounts):
+    _, _, payers, points_accts = _acct_info(accounts)
+    payer = _paying_fast(item, payers, points_accts)
+    named = _reused(
+        "payer_words", accounts, accounts, partial(_payer_words, accounts)
+    ).get(payer["account"] if payer else None, frozenset())
+    named_words = _words_frozen(item["description"]) - GENERIC
+    return named_words - _NOT_PAYEE - named or named_words
 
 
 def _main_postings_fast(entry, points, investments):
@@ -345,8 +371,8 @@ def _within_ten_amounts(a, b):
     )
 
 
-def payee_match(one, two):
-    return bool(_payee_words(one["description"]) & _payee_words(two["description"]))
+def payee_match(one, two, accounts):
+    return bool(payee_words(one, accounts) & payee_words(two, accounts))
 
 
 def simple_payment(rule, accounts):
@@ -386,8 +412,9 @@ def _payment_history_index(actual, accounts, memo):
     return index
 
 
-def payment_history(rule, actual, accounts):
+def payment_history(rule, actual, accounts, dismissed=None):
     """Linked payments plus compatible, unlinked payee history, newest first.
+    `dismissed` holds, for each rule, the payments the owner said are not its own.
 
     No amount tolerance here: outliers are still payments. Automatic detection
     and the typed-word ranking keep their existing tolerance.
@@ -397,7 +424,7 @@ def payment_history(rule, actual, accounts):
     rule_main_postings = _main_postings_fast(rule, points, investments)
     currency = rule_main_postings[0]["commodity"]
     rule_id = rule["id"]
-    rule_words = _payee_words(rule["description"])
+    rule_words = payee_words(rule, accounts)
     rule_ident = _identity_fast(rule, points, investments, payers, points_accts)
     rule_main_tuple = (
         tuple(sorted({p["account"] for p in rule_main_postings}))
@@ -417,8 +444,13 @@ def payment_history(rule, actual, accounts):
         else ()
     )
     if rule_words:
+        not_this = (dismissed or {}).get(rule_id, ())
         for i, e, c in pool:
-            if c == currency and (_payee_words(e["description"]) & rule_words):
+            if (
+                c == currency
+                and e["id"] not in not_this
+                and payee_words(e, accounts) & rule_words
+            ):
                 matched.append((i, e))
 
     # Stable reverse order also respects ledger ordering for same-day payments.
@@ -431,7 +463,7 @@ def history_amount(entry, accounts):
     return paying(entry, accounts)["amount"].removeprefix("-")
 
 
-def recompute_estimate(rule, actual, accounts):
+def recompute_estimate(rule, actual, accounts, dismissed=None):
     """Shared mutation for link/correction/switch and future Delete/Restore callers.
 
     The store postings are the estimate's sole financial source of truth.
@@ -441,7 +473,7 @@ def recompute_estimate(rule, actual, accounts):
         return
     if not simple_payment(rule, accounts):
         raise ValueError("Only simple two-posting payments in one currency can vary")
-    history = payment_history(rule, actual, accounts)[:3]
+    history = payment_history(rule, actual, accounts, dismissed)[:3]
     if not history:
         return
     value = median([Decimal(history_amount(e, accounts)) for e in history])
@@ -679,7 +711,7 @@ def match_index(rules, accounts):
     for rule, names in current:
         names = names - payment_words
         distinctive = {w for w in names if named[w] <= 2 and w not in common}
-        # A rule named only by shared words (two or more) is found by its whole name, which counts as one word.
+        # A rule named only by shared words (two or more) is proposed when its whole name is typed.
         whole = not distinctive and len(names) > 1
         if whole:
             distinctive = names
@@ -756,9 +788,7 @@ def match_text(rules, text, accounts, today, currency=None, locale=None, *, inde
         )
         # One distinctive word alone is a quiet suggestion, never a proposal: a proposal needs
         # two distinctive words, or one with the rule's amount. The paying account only ranks.
-        (
-            ranked if len(matched_words) > 1 and not whole or matched_amounts else weak
-        ).append(found)
+        (ranked if len(matched_words) > 1 or matched_amounts else weak).append(found)
     ranked.sort(key=lambda r: (-r["score"], r["id"]))
     weak.sort(key=lambda r: (-r["score"], r["id"]))
     pick_list = len(ranked) > 1 and ranked[0]["score"] - ranked[1]["score"] < 2
@@ -879,7 +909,17 @@ def _build_ident_index(actual, accounts):
     return entry_idents, by_ident, by_main
 
 
-def detect(actual, rules, accounts, settings, today):
+def _known_rules(known, payee, entry_id, dismissed):
+    """The rules with this payee, unless the owner said this payment is not theirs."""
+    return [
+        rule
+        for rule, rule_words in known
+        if payee & rule_words and entry_id not in dismissed.get(rule["id"], ())
+    ]
+
+
+def detect(actual, rules, accounts, settings, today, dismissed=None):
+    not_these = dismissed or {}
     points, investments, payers, points_accts = _acct_info(accounts)
     entry_idents, by_ident, _ = _ident_index(actual, accounts)
 
@@ -904,7 +944,7 @@ def detect(actual, rules, accounts, settings, today):
         life = r["lifecycle"]
         if life not in ("paused", "ended", "removed"):
             continue
-        r_words = _payee_words(r["description"])
+        r_words = payee_words(r, accounts)
         if not r_words:
             continue
         r_ident = _identity_fast(r, points, investments, payers, points_accts)
@@ -912,7 +952,7 @@ def detect(actual, rules, accounts, settings, today):
             if life == "removed":
                 removed_by_ident.setdefault(r_ident, []).append((r, r_words))
             else:
-                paused_by_ident.setdefault(r_ident, []).append(r_words)
+                paused_by_ident.setdefault(r_ident, []).append((r, r_words))
         else:
             r_main = _main_postings_fast(r, points, investments)
             if r_main:
@@ -920,7 +960,7 @@ def detect(actual, rules, accounts, settings, today):
                 if life == "removed":
                     removed_by_main.setdefault(mt, []).append((r, r_words))
                 else:
-                    paused_by_main.setdefault(mt, []).append(r_words)
+                    paused_by_main.setdefault(mt, []).append((r, r_words))
 
     never_prefixes = tuple(settings.get("never-automatic", ()))
     confirmed_by_ident = {}
@@ -965,22 +1005,22 @@ def detect(actual, rules, accounts, settings, today):
         bucket = confirmed_by_ident.get(ident)
         if not bucket or len(bucket) < 2:
             continue
-        e_words = _payee_words(entry["description"])
+        e_words = payee_words(entry, accounts)
         if not e_words:
             continue
-        if any(e_words & rw for rw in paused_by_ident.get(ident, ())) or any(
-            e_words & rw for rw in paused_by_main.get(main_tuple, ())
-        ):
+        paused = (
+            *paused_by_ident.get(ident, ()),
+            *paused_by_main.get(main_tuple, ()),
+        )
+        if _known_rules(paused, e_words, entry_id, not_these):
             continue
         removal = None
         if removed_by_ident or removed_by_main:
-            matched_removed = [
-                r for r, rw in removed_by_ident.get(ident, ()) if e_words & rw
-            ]
-            if main_tuple in removed_by_main:
-                matched_removed.extend(
-                    r for r, rw in removed_by_main[main_tuple] if e_words & rw
-                )
+            known = (
+                *removed_by_ident.get(ident, ()),
+                *removed_by_main.get(main_tuple, ()),
+            )
+            matched_removed = _known_rules(known, e_words, entry_id, not_these)
             if matched_removed:
                 removal = max(matched_removed, key=lambda r: r["removal"]["date"])
                 if entry_date <= removal["removal"]["date"]:
@@ -1001,7 +1041,7 @@ def detect(actual, rules, accounts, settings, today):
                 other["date"] <= removal_date or other["id"] in removal_ids
             ):
                 continue
-            if not (e_words & _payee_words(other["description"])):
+            if not (e_words & payee_words(other, accounts)):
                 continue
             oid = id(other)
             o_amt = amounts_cache.get(oid)
@@ -1029,7 +1069,10 @@ def detect(actual, rules, accounts, settings, today):
     return made, suggestions
 
 
-def stale_rules(actual, rules, accounts):
+def stale_rules(actual, rules, accounts, dismissed=None):
+    """Rules whose payment is already recorded. `dismissed` holds, for each rule, the payments
+    the owner said are not its own."""
+    dismissed = dismissed or {}
     active_rules = [rule for rule in rules if active(rule)]
     if not active_rules:
         return []
@@ -1051,7 +1094,10 @@ def stale_rules(actual, rules, accounts):
         rule_date = rule["date"]
         best = None
         best_date = None
+        not_this = dismissed.get(rule_id, ())
         for entry in pool:
+            if entry["id"] in not_this:
+                continue
             link = entry["rule"]
             # A linked payment counts for the due date it names, however late it was paid.
             pd = link["occurrence"] if link and link["id"] == rule_id else entry["date"]

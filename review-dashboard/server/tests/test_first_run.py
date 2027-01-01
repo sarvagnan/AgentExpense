@@ -116,6 +116,16 @@ class FirstRun(Fixture):
                 "/api/setup/about", json=dict(name="Jordan Lee", currency="USD")
             ).json()
             self.assertTrue(unchanged["unchanged"])
+            # The browser's zone becomes the home zone once; another device keeps it.
+            for zone in ("Asia/Calcutta", "Europe/Lisbon"):
+                saved = client.post(
+                    "/api/setup/about",
+                    json=dict(name="Jordan Lee", currency="USD", timeZone=zone),
+                )
+                self.assertEqual(saved.status_code, 200, saved.text)
+                self.assertEqual(
+                    read_json(self.view / "ledger.json")["timeZone"], "Asia/Kolkata"
+                )
             today = date.today().isoformat()
             rows = [
                 dict(

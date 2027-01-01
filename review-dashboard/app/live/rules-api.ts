@@ -47,6 +47,10 @@ export type Rule = {
   payments?: { id: string; date: string; rule?: { id: string; occurrence: string } }[];
   paid_periods?: string[];
   rule_status?: string;
+  /** The due date passed over by the last skip, while Undo can still return to it. */
+  skipped?: string;
+  /** Every due date passed over by a skip that still stands. */
+  skips?: string[];
   review_state?: string;
   review?: { id: string; rule_verdict: string; reason: string } | null;
 };
@@ -276,6 +280,7 @@ export function useRuleOperation(
     operate,
     busy,
     error,
+    clearError: () => setError(""),
     owner,
   };
 }

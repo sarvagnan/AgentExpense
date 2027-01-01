@@ -171,7 +171,7 @@ test("instant matching agrees on distinctive words: category groups, account kin
     "clubs 18",
     "Hawthorn pool 18 EUR",
   ];
-  // A rule named only by category words is found by its whole name.
+  // A rule named only by category words is proposed for its whole name.
   const wholeGroups = { ...groups, "Expenses:Car:Fuel": {}, "Expenses:Car:Parking": {} };
   const wholeRules = [
     usual("f000000000000016", "Car insurance", "Expenses:Insurance:Car", "90.00"),
@@ -204,8 +204,8 @@ test("instant matching agrees on distinctive words: category groups, account kin
   );
   const whole = matchRules(wholeRules, "car insurance", wholeGroups, "2026-11-02", "EUR", "en-GB");
   assert.deepEqual(
-    [whole.matches.length, whole.suggestions.map((m) => m.matched_words)],
-    [0, [["car", "insurance"]]],
+    [whole.matches.map((m) => m.matched_words), whole.suggestions.length],
+    [[["car", "insurance"]], 0],
   );
   assert.equal(
     matchRules(
@@ -255,7 +255,7 @@ test("calendar quantities, anchored periods, paid choices and statuses stay per 
     [{ date: "2026-11-03" }, "On track"],
     [{ date: "2026-11-02" }, "Due"],
     [{ date: "2026-11-01" }, "Overdue"],
-    [{ last_payment: { date: "2026-11-15" } }, "Stale"],
+    [{ last_payment: { date: "2026-11-15" } }, "Already paid"],
     [{ lifecycle: "paused" }, "Paused"],
     [{ lifecycle: "ended" }, "Ended"],
     [{ lifecycle: "removed" }, "Removed"],
@@ -545,6 +545,7 @@ test("Rules rows render lifecycle controls, native facts, review proposals and o
           operate: async () => true,
         }),
       );
+    const monthEnd = { every: "month", interval: 1, from: "2020-01-31", "anchor-day": 31 };
     const active = render(
       rule({
         date: "2999-01-01",
@@ -571,6 +572,26 @@ test("Rules rows render lifecycle controls, native facts, review proposals and o
     assert.match(proposal, /Made automatically/);
     assert.match(proposal, /Already covered/);
     assert.match(proposal, />Keep</);
+    // A due date that has passed is offered first, a later one last, and never when it has
+    // a payment, a bill or a rule that is not active.
+    const skip = "Skip this due date",
+      labels = (html) => [...html.matchAll(/<button[^>]*>([^<]*)</g)].map((match) => match[1]);
+    const overdue = render(rule({ date: "2020-01-31", schedule: monthEnd }));
+    assert.equal(labels(overdue)[0], skip);
+    assert.match(overdue, /Not paid on 31 January\? Skip it and wait for 29 February\./);
+    assert.equal(labels(active).at(-1), skip);
+    assert.match(active, /Not paying on 1 January\? Skip it and wait for 1 February\./);
+    const yearly = render(rule({ date: "2020-02-29", schedule: { ...monthEnd, every: "year" } }));
+    assert.match(yearly, /Not paid on 29 February 2020\? Skip it and wait for 28 February 2021\./);
+    for (const other of [
+      { lifecycle: "paused" },
+      { rule_status: "stale" },
+      { bill: { amount: "20.00", occurrence: rule().date, evidence: [] } },
+    ])
+      assert.ok(!labels(render(rule(other))).includes(skip));
+    const skipped = render(rule({ date: "2999-02-01", skipped: "2999-01-01" }));
+    assert.match(skipped, /Skipped 1 January\. Next due 1 February\./);
+    assert.ok(labels(skipped).includes("Undo"));
     const offline = render(rule(), true);
     const buttons = [...offline.matchAll(/<button([^>]*)>/g)];
     assert.ok(buttons.length > 0);
@@ -586,6 +607,8 @@ test("chosen payment date owns the cadence and older payments keep the current n
   assert.equal(paymentInPeriod(r, ""), undefined);
   assert.equal(nextDueForPayment(r, "2026-11-02"), "2026-12-15");
   assert.equal(nextDueForPayment(r, "2026-12-16"), "2027-01-15");
+  const skips = ["2026-12-15", "2027-01-15"];
+  assert.equal(nextDueForPayment({ ...r, skips }, "2026-11-02"), "2027-02-15");
   assert.equal(
     nextDueForPayment(
       {

@@ -63,6 +63,14 @@ export async function runFirstRun({
     const currency = await page.locator("#setup-currency").inputValue(),
       foreign = currency === "EUR" ? "GBP" : "EUR";
     await expect(heading("A little about you")).toBeVisible();
+    const zone = {
+      asha: "Asia/Kolkata",
+      jordan: "America/Chicago",
+      sam: "Europe/Berlin",
+      empty: "America/Chicago",
+    }[persona];
+    assert.equal((await get("settings")).timeZone, null);
+    await expect(page.getByText(`Home time zone: ${zone.replace("_", " ")}.`)).toBeVisible();
     const name = page.locator("#setup-name"),
       next = page.getByRole("button", { name: "Continue", exact: true });
     await expect(name).toHaveValue("New ledger");
@@ -82,6 +90,7 @@ export async function runFirstRun({
     assert.equal((await about).status(), 200);
     await expect(heading("How would you like to start?")).toBeFocused();
     assert.equal((await get("setup")).fresh, true);
+    assert.equal((await get("settings")).timeZone, zone);
     await overflow("first-start");
     await snap("first-start");
     record("first run: About you needs a name, saves name and currency in one verified commit");
@@ -233,6 +242,7 @@ export async function runFirstRun({
     // The confirmation belongs to this first visit; Accounts holds the balances.
     await notice.getByRole("link", { name: "Accounts" }).click();
     await expect(page.locator(".content h1").first()).toBeVisible();
+    await expect(page).toHaveTitle("Accounts — Ledger");
     await expect(page.locator(".setup-content")).toHaveCount(0);
     assert.equal((await control("data-refresh", { mode: "status" })).held, true);
     await control("data-refresh", { mode: "release" });
@@ -291,7 +301,7 @@ export async function runFirstRun({
     await expect(row(badName).locator(".setup-tag")).toHaveText("Couldn’t be read");
     // One plain sentence; the checker's figures are behind Details.
     await expect(row(badName).locator(".file-detail")).toHaveText(
-      "The printed totals don't add up, so nothing was saved.",
+      "The printed totals don’t add up, so nothing was saved.",
     );
     await expect(row(badName).locator(".file-more summary")).toHaveText("Details");
     await row(cardName)

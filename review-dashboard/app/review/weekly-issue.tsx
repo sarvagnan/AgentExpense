@@ -1,3 +1,4 @@
+import { EffectAction } from "./effect-action";
 import { MatchButton } from "../payment-match";
 import { ChangeTogetherButton, RecordChanges, useChangeSet } from "../change-set";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -21,6 +22,7 @@ import {
   type Suggestion,
 } from "./weekly-api";
 import { findingParts } from "./finding-text";
+import { readableDates } from "../live/plain-text";
 import "../styles/server-review.css";
 
 const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
@@ -32,7 +34,7 @@ const titles = {
   "missing-actor": "Who made this change?",
 };
 export const reviewItemTitle = (item: ReviewItem) => item.title || titles[item.kind];
-export const REVIEW_REPLY_FAILED = "The reviewer's reply couldn't be used.";
+export const REVIEW_REPLY_FAILED = "The reviewer’s reply couldn’t be used.";
 
 export const reviewItemKey = (item: ReviewItem) => item.target || item.id;
 export function reviewStep(item: ReviewItem) {
@@ -137,11 +139,13 @@ function ReviewerReply({ item, text, label }: { item: ReviewItem; text: string; 
 
 const headingText = (text: string) => text.trim().replace(/\s+/g, " ").replace(/\.$/, "");
 function findingHeading(item: ReviewItem, firstPoint: string) {
-  if (item.finding_title) return item.finding_title;
-  const text = headingText(
-    findingParts(firstPoint, item)
-      .map((part) => part.text)
-      .join(""),
+  if (item.finding_title) return readableDates(item.finding_title);
+  const text = readableDates(
+    headingText(
+      findingParts(firstPoint, item)
+        .map((part) => part.text)
+        .join(""),
+    ),
   );
   const letters = Array.from(text);
   if (letters.length <= 60) return text || "Finding";
@@ -293,13 +297,14 @@ export function ReviewIssue({
       {(group || bulkBusy || bulkError || completion) && (
         <div className="panel-body weekly-group-actions">
           {(group || bulk.current.length > 0) && (
-            <button
+            <EffectAction
               className="button"
+              effect="Closes every finding here and changes nothing."
               disabled={bulkBusy || working.size > 0}
               onClick={() => void keepAll()}
             >
               {bulkBusy ? "Keeping findings…" : bulkError ? "Retry Keep all" : "Keep all as is"}
-            </button>
+            </EffectAction>
           )}
           <div role="status">
             {completion && (
@@ -399,6 +404,7 @@ function ReviewFinding({
     [busy, setBusy] = useState(false),
     [stale, setStale] = useState("");
   const [replySent, setReplySent] = useState(false);
+  const [otherWaysOpen, setOtherWaysOpen] = useState(false);
   const [joint, setJoint] = useState("");
   const [independent, setIndependent] = useState(false);
   const jointSave = useRef("");
@@ -627,7 +633,7 @@ function ReviewFinding({
     void saved.catch(() => {}); // The shared save status owns failures and retries the same request.
   }
 
-  async function editFirst(choice: ReviewSuggestion, focus?: "date" | "amount" | "account") {
+  async function editFirst(choice: ReviewSuggestion) {
     actionFocus.current = document.activeElement;
     const link = { review_issue_id: id, review_suggestion_id: choice.id };
     if (choice.kind === "entry") {
@@ -636,7 +642,6 @@ function ReviewFinding({
           "queue/?" +
           new URLSearchParams({
             correct: choice.target,
-            ...(focus ? { focus } : {}),
             back: issueHref(id),
             ...link,
             ...(nextId ? { next_review_issue: nextId } : {}),
@@ -722,7 +727,9 @@ function ReviewFinding({
     Array.from(sentences.segment(current.note), (part) => part.segment.trim()).filter(Boolean);
   const title = findingHeading(current, points[0] || "");
   const details =
-    !current.finding_title && headingText(points[0] || "") === title ? points.slice(1) : points;
+    !current.finding_title && readableDates(headingText(points[0] || "")) === title
+      ? points.slice(1)
+      : points;
   const related = current.related_sources || [];
   const headingId = "finding-title-" + id,
     explaining = form === "explain";
@@ -737,6 +744,192 @@ function ReviewFinding({
     write?.state !== "interrupted"
   )
     return null;
+  const editProposal = active && !alternative && editable && !outOfDate;
+  const options = active && !outOfDate && editable && alternative ? [editable, alternative] : [];
+  // A directly saveable option keeps its button beside its preview; opening it in the editor is secondary.
+  const shown = Math.max(1, 3 - options.length);
+  // With prepared options, or no replies left this week, keeping comes before replying.
+  const keepEarly = options.length > 0 || capped;
+  const keepWay = !current.confirmation &&
+    ((open && (active || current.followup === "failed")) || keepState) && (
+      <EffectAction
+        key="keep"
+        className="button"
+        effect="Closes this finding and keeps the saved entry as it is."
+        disabled={blocked}
+        onClick={() => void keep(current.invoice_move)}
+      >
+        {keepState === "failed"
+          ? "Retry Keep as is"
+          : keepState === "pending"
+            ? "Keeping as is…"
+            : current.invoice_move
+              ? "This is a payment reference"
+              : answered
+                ? "Keep and close"
+                : "Keep as is"}
+      </EffectAction>
+    );
+  const editOption = (choice: ReviewSuggestion, index: number) => (
+    <EffectAction
+      key={"edit-" + choice.id}
+      className="button"
+      effect="Opens this option so you can change it before saving."
+      disabled={blocked || !!write}
+      onClick={() => void editFirst(choice)}
+    >
+      Review option {index + 1} in editor
+    </EffectAction>
+  );
+  const ways = [
+    open && active && current.confirmation && (
+      <EffectAction
+        key="confirm"
+        className="button primary"
+        effect="Records the confirmed detail and closes this finding."
+        disabled={blocked}
+        onClick={() => void keep(current.confirmation?.token)}
+      >
+        {keepState === "failed"
+          ? "Retry confirmation"
+          : current.confirmation.field === "repayment"
+            ? "Yes, this was the repayment"
+            : "Confirm and close"}
+      </EffectAction>
+    ),
+    open && editProposal && canApply && (
+      <EffectAction
+        key="approve"
+        className="button primary"
+        effect="Saves the proposed change and closes the finding."
+        disabled={blocked || !!write}
+        onClick={() => apply(editable)}
+      >
+        {jointKey && joint === jointKey
+          ? "Approve and close both"
+          : editable.kind === "rule"
+            ? "Approve rule change"
+            : current.invoice_move
+              ? "Move to invoice numbers and close"
+              : "Approve and save"}
+      </EffectAction>
+    ),
+    open && active && together && !outOfDate && (
+      <EffectAction
+        key="together"
+        className="button primary"
+        effect="Saves the changes together and closes the finding."
+        disabled={blocked || !!changeSet.state}
+        onClick={() => {
+          actionFocus.current = document.activeElement;
+          if (changeSet.preview) void changeSet.save();
+          else void checkChanges({ issue: id, suggestion: together.id });
+        }}
+      >
+        {changeSet.state === "saving"
+          ? "Saving…"
+          : changeSet.error && !changeSet.preview
+            ? "Check again"
+            : `Approve and save ${allOf(together.count)}`}
+      </EffectAction>
+    ),
+    open && !waiting && !parked && current.followup === "failed" && (
+      <EffectAction
+        key="retry"
+        className="button primary"
+        effect="Asks the reviewer to try your last reply again."
+        disabled={blocked}
+        onClick={() => void act("retry")}
+      >
+        Retry
+      </EffectAction>
+    ),
+    open && active && retryEdit && !capped && (
+      <EffectAction
+        key="refresh"
+        className="button primary"
+        effect="Asks the reviewer for a fresh proposed edit."
+        disabled={blocked}
+        onClick={() => void act("refresh")}
+      >
+        {outOfDate ? "Refresh proposal" : rejected ? "Retry edit" : "Request edit"}
+      </EffectAction>
+    ),
+    open && editProposal && (
+      <EffectAction
+        key="edit-proposal"
+        className="button"
+        effect="Opens the proposed changes so you can edit them before saving."
+        disabled={blocked}
+        onClick={() => void editFirst(editable)}
+      >
+        Edit first
+      </EffectAction>
+    ),
+    keepEarly && keepWay,
+    open && active && !(editProposal && editable.kind === "entry") && editHref && !blocked && (
+      <EffectAction
+        key="edit"
+        className={manual ? "button primary" : "button"}
+        effect="Opens the saved entry, including its notes and payment details."
+        href={
+          editHref +
+          (current.invoice_move || current.legacy_receipt_reference ? "&focus=references" : "")
+        }
+      >
+        Edit entry
+      </EffectAction>
+    ),
+    open && (
+      <EffectAction
+        key="answer"
+        className="button"
+        ref={answerButton}
+        effect="Opens a reply where you can add words or a file."
+        disabled={blocked || waiting || capped}
+        onClick={() => {
+          setError("");
+          setText("");
+          setForm("answer");
+        }}
+      >
+        {current.confirmation ? "It was something else" : "Answer"}
+      </EffectAction>
+    ),
+    !keepEarly && keepWay,
+    ...options.map((choice, index) => open && canSave(choice) && editOption(choice, index)),
+    open && !waiting && current.followup !== "failed" && (
+      <EffectAction
+        key="wait"
+        className="button"
+        effect={
+          parked
+            ? "Makes this question active again."
+            : "Pauses this question until you’re ready to return."
+        }
+        disabled={blocked}
+        onClick={() => void act(parked ? "resume" : "wait")}
+      >
+        {parked ? "Resume review" : "Wait for evidence"}
+      </EffectAction>
+    ),
+    open && (
+      <EffectAction
+        key="explain"
+        className="button"
+        ref={explainButton}
+        effect="Opens a note to ask the reviewer a follow-up question."
+        disabled={blocked || waiting || capped}
+        onClick={() => {
+          setError("");
+          setText("");
+          setForm("explain");
+        }}
+      >
+        Explain more
+      </EffectAction>
+    ),
+  ].filter(Boolean);
   return (
     <section
       className="weekly-finding"
@@ -784,9 +977,13 @@ function ReviewFinding({
                     Another finding on this payment is unresolved. Settle it first, then check
                     whether the forecast still needs changing.
                   </p>
-                  <button type="button" className="button" onClick={() => setIndependent(true)}>
+                  <EffectAction
+                    className="button"
+                    effect="Shows the rule change now, before the payment is settled."
+                    onClick={() => setIndependent(true)}
+                  >
                     Review the rule separately
-                  </button>
+                  </EffectAction>
                 </>
               ) : outOfDate ? (
                 <p>The saved record changed. Request a fresh preview before saving.</p>
@@ -1009,13 +1206,6 @@ function ReviewFinding({
                 `${replyReason.replace(/\.$/, "")}.` !== REVIEW_REPLY_FAILED &&
                 ` ${replyReason}`}
             </p>
-            <button
-              className="button"
-              disabled={blocked || !!form}
-              onClick={() => void act("retry")}
-            >
-              Retry
-            </button>
           </div>
         )}
         {!finding && (
@@ -1080,22 +1270,18 @@ function ReviewFinding({
                     />
                     {open && !form && (
                       <div className="review-action-row">
-                        {canSave(choice) && (
-                          <button
+                        {canSave(choice) ? (
+                          <EffectAction
                             className="button primary"
+                            effect="Saves this change and closes the finding."
                             disabled={blocked || !!write}
                             onClick={() => apply(choice)}
                           >
                             Save option {index + 1} and close
-                          </button>
+                          </EffectAction>
+                        ) : (
+                          editOption(choice, index)
                         )}
-                        <button
-                          className="button"
-                          disabled={blocked || !!write}
-                          onClick={() => void editFirst(choice)}
-                        >
-                          Review option {index + 1} in editor
-                        </button>
                       </div>
                     )}
                   </div>
@@ -1124,44 +1310,6 @@ function ReviewFinding({
             <ErrorText className="live-error">{changeSet.error}</ErrorText>
           </>
         )}
-        {finding &&
-          open &&
-          active &&
-          editHref &&
-          !blocked &&
-          !form &&
-          !alternative &&
-          !together &&
-          !outOfDate &&
-          (!editable || editable.kind === "entry") && (
-            <details>
-              <summary>Fill in a payment detail</summary>
-              <p>
-                {editable ? "Start from the proposed edit." : "Start from the saved payment."}{" "}
-                Review the whole entry before saving. Statement locks still apply. To have the
-                reviewer interpret evidence, send an answer instead.
-              </p>
-              <div className="review-action-row">
-                {(["date", "amount", "account"] as const).map((field) => {
-                  const label = { date: "Date", amount: "Amount", account: "Account" }[field];
-                  return editable ? (
-                    <button
-                      key={field}
-                      className="button"
-                      disabled={!!write}
-                      onClick={() => void editFirst(editable, field)}
-                    >
-                      {label}
-                    </button>
-                  ) : (
-                    <a key={field} className="button" href={editHref + "&focus=" + field}>
-                      {label}
-                    </a>
-                  );
-                })}
-              </div>
-            </details>
-          )}
         {active && !outOfDate && canApply && partner && !!jointKey && (
           <label className="weekly-joint">
             <input
@@ -1260,149 +1408,21 @@ function ReviewFinding({
       </div>
       {finding && !form && (open || applying || !!write || !!keepState) && (
         <footer className="weekly-issue-actions">
-          <div className="review-action-row">
-            {open && active && current.confirmation && (
-              <div>
-                <p>
-                  <strong>Confirm this fact</strong> · {current.confirmation.note}
-                </p>
-                <button
-                  className="button primary"
-                  disabled={blocked}
-                  onClick={() => void keep(current.confirmation?.token)}
-                >
-                  {keepState === "failed"
-                    ? "Retry confirmation"
-                    : current.confirmation.field === "repayment"
-                      ? "Yes, this was the repayment"
-                      : "Confirm and close"}
-                </button>
-              </div>
-            )}
-            {open && active && !form && !alternative && !outOfDate && editable && canApply && (
-              <button
-                className="button primary"
-                disabled={blocked || !!write}
-                onClick={() => apply(editable)}
-              >
-                {jointKey && joint === jointKey
-                  ? "Approve and close both"
-                  : editable?.kind === "rule"
-                    ? "Approve rule change"
-                    : current.invoice_move
-                      ? "Move to invoice numbers and close"
-                      : "Approve and save"}
-              </button>
-            )}
-            {open && active && !form && together && !outOfDate && (
-              <button
-                className="button primary"
-                disabled={blocked || !!changeSet.state}
-                onClick={() => {
-                  actionFocus.current = document.activeElement;
-                  if (changeSet.preview) void changeSet.save();
-                  else void checkChanges({ issue: id, suggestion: together.id });
-                }}
-              >
-                {changeSet.state === "saving"
-                  ? "Saving…"
-                  : changeSet.error && !changeSet.preview
-                    ? "Check again"
-                    : `Approve and save ${allOf(together.count)}`}
-              </button>
-            )}
-            {open && active && !form && !alternative && editable && !outOfDate && (
-              <button
-                className="button"
-                disabled={blocked}
-                onClick={() => void editFirst(editable)}
-              >
-                Edit first
-              </button>
-            )}
-            {open && active && !form && retryEdit && !capped && (
-              <button
-                className="button primary"
-                disabled={blocked || !!form}
-                onClick={() => void act("refresh")}
-              >
-                {outOfDate ? "Refresh proposal" : rejected ? "Retry edit" : "Request edit"}
-              </button>
-            )}
-            {open && active && editHref && !blocked && !form && (
-              <>
-                <a
-                  className={manual ? "button primary" : "button"}
-                  href={
-                    editHref +
-                    (current.invoice_move || current.legacy_receipt_reference
-                      ? "&focus=references"
-                      : "")
-                  }
-                >
-                  {current.invoice_move ? "Edit numbers myself" : "Edit entry"}
-                </a>
-                <a className="button" href={editHref + "&focus=notes"}>
-                  Edit notes
-                </a>
-              </>
-            )}
-            {open && !form && !waiting && current.followup !== "failed" && (
-              <button
-                className="button"
-                disabled={blocked}
-                onClick={() => void act(parked ? "resume" : "wait")}
-              >
-                {parked ? "Resume review" : "Wait for evidence"}
-              </button>
-            )}
-            {!current.confirmation &&
-              ((open && !form && (active || current.followup === "failed")) || keepState) && (
-                <button
-                  className="button"
-                  disabled={blocked}
-                  onClick={() => void keep(current.invoice_move)}
-                >
-                  {keepState === "failed"
-                    ? "Retry Keep as is"
-                    : keepState === "pending"
-                      ? "Keeping as is…"
-                      : current.invoice_move
-                        ? "This is a payment reference"
-                        : answered
-                          ? "Keep and close"
-                          : "Keep as is"}
-                </button>
-              )}
-            {open && (
-              <>
-                <button
-                  className="button"
-                  ref={answerButton}
-                  disabled={blocked || waiting || capped}
-                  onClick={() => {
-                    setError("");
-                    setText("");
-                    setForm("answer");
-                  }}
-                >
-                  {current.confirmation ? "It was something else" : "Answer"}
-                </button>
-                <button
-                  className="button"
-                  ref={explainButton}
-                  disabled={blocked || waiting || capped}
-                  onClick={() => {
-                    setError("");
-                    setText("");
-                    setForm("explain");
-                  }}
-                >
-                  Explain more
-                </button>
-              </>
-            )}
-          </div>
+          {open && active && current.confirmation && (
+            <p>
+              <strong>Confirm this fact</strong> · {current.confirmation.note}
+            </p>
+          )}
+          <div className="review-action-row">{ways.slice(0, shown)}</div>
+          {ways.length > shown && (
+            <details
+              open={otherWaysOpen}
+              onToggle={(event) => setOtherWaysOpen(event.currentTarget.open)}
+            >
+              <summary>Other ways to settle this</summary>
+              <div className="review-action-row">{ways.slice(shown)}</div>
+            </details>
+          )}
           {write && (
             <ActionFeedback
               scope={["entry", "rules"]}

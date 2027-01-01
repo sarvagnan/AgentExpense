@@ -1,4 +1,5 @@
 import { ForecastMatches } from "./payment-match";
+import { ForecastSkip, ForecastSkipped, ForecastSkips } from "./skip-due-date";
 import "./styles/live.css";
 import {
   lazy,
@@ -107,8 +108,10 @@ const Forecast = memo(function Forecast({
   return (
     <>
       {sections}
-      {online && section === "overview" && <ForecastMatches />}
-      {loading ? loading(section === "rules" ? "Rules" : "Forecast") : content}
+      <ForecastSkips online={online === true && section === "overview"}>
+        {online && section === "overview" && <ForecastMatches />}
+        {loading ? loading(section === "rules" ? "Rules" : "Forecast") : content}
+      </ForecastSkips>
     </>
   );
 });
@@ -1434,23 +1437,42 @@ const CurrencyForecast = memo(function CurrencyForecast({
             <p className="metric-note">No full months yet</p>
           </div>
         )}
-        <div className="metric">
-          <p className="metric-label">Variable spending still to come</p>
-          <p className="metric-value">
-            {includeVariable ? moneyWhole(focusVariable) : "Not included"}
-          </p>
-          <p className="metric-note">
-            {variable.months.length ? (
-              <>
-                Based on {plural(variable.months.length, "full month")} ·{" "}
-                {moneyWhole(averageVariable)} in a typical month
-              </>
-            ) : (
-              "Estimated once a full month is recorded"
-            )}
-          </p>
-        </div>
+        {isCurrent ? (
+          <div className="metric">
+            <p className="metric-label">Variable spending so far</p>
+            <p className="metric-value">{moneyWhole(forecast.variableSpent)}</p>
+            <p className="metric-note">
+              {variable.months.length
+                ? `Usually ${moneyWhole(averageVariable - estimateAfter(forecast, currentMonth, asOfDay))} by this day · ${moneyWhole(estimateAfter(forecast, currentMonth, forecast.variableAfterDay))} still expected${includeVariable ? "" : ", not included"}`
+                : "An estimate will appear after a full month is recorded."}
+            </p>
+          </div>
+        ) : (
+          <div className="metric">
+            <p className="metric-label">Variable spending still to come</p>
+            <p className="metric-value">
+              {includeVariable ? moneyWhole(focusVariable) : "Not included"}
+            </p>
+            <p className="metric-note">
+              {variable.months.length ? (
+                <>
+                  Based on {plural(variable.months.length, "full month")} ·{" "}
+                  {moneyWhole(averageVariable)} in a typical month
+                </>
+              ) : (
+                "Estimated once a full month is recorded"
+              )}
+            </p>
+          </div>
+        )}
       </section>
+      {isCurrent && (
+        <p className="live-hint">
+          The projection is what’s recorded so far, plus expected payments
+          {includeVariable && " and the variable spending estimate for the remaining days"}. It
+          updates with every save. The usual amount is worked out from full months.
+        </p>
+      )}
 
       <ForecastChart
         currency={forecast.currency}
@@ -1522,6 +1544,7 @@ const CurrencyForecast = memo(function CurrencyForecast({
             )}
           </dl>
           <ol className="ranked-list forecast-items">
+            {isCurrent && <ForecastSkipped forecast={forecast} />}
             {focusRows.map((item, index) => {
               const contribution = item.setAside > 0 && item.kind !== "Income";
               const detail = contribution
@@ -1541,6 +1564,7 @@ const CurrencyForecast = memo(function CurrencyForecast({
                       )}
                     </span>
                     <span className="row-sub">{detail} </span>
+                    <ForecastSkip item={item} forecast={forecast} />
                   </span>
                   <span className="num">
                     {item.varying && !item.varying.bill ? "≈ " : ""}

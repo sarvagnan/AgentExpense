@@ -10,7 +10,9 @@ import secrets
 import shutil
 import threading
 
-from agent import now
+from agent import now, stopped
+from agent_stop import AgentStops
+import agent_timeouts
 from draft_time import client_context, ensure_context
 
 
@@ -28,6 +30,7 @@ class Drafts:
         # acquire the ledger lock while holding this mutex (including responses).
         self.mutex = threading.RLock()
         self.changed = threading.Condition(self.mutex)
+        self.stops = AgentStops(self.changed)
         self.save_progress = None
         self.review_generation = 0
         self.review_dependencies = set()
@@ -78,6 +81,8 @@ class Drafts:
                 for key in ("runs", "attempt_runs"):
                     if key in item:
                         item[key] = item[key][-MAX_RUNS:]
+            if self.stops.stopping(draft["id"]):
+                draft["stop_requested"] = True  # A restart still finds the Stop.
             folder = self.folder(draft["id"])
             folder.mkdir(exist_ok=True)
             path = folder / "draft.json"
@@ -271,19 +276,60 @@ class Drafts:
                 from outcomes import queue_outcome
 
                 queue_outcome(draft, "not_expense")
+            # The payment's own files are filed first; those of a bill it paid follow.
+            receipts = (result.get("sources") or [])[: len(draft["files"])]
             if (
                 draft.get("usual_payment")
                 and result.get("entry_id")
-                and result.get("sources")
+                and receipts
                 and not draft.get("receipt_reading")
             ):
+                from receipts import digest
+
+                filed = [self.root.parent / source for source in receipts]
                 draft["receipt_reading"] = dict(
                     state="queued",
                     queued_at=now(),
-                    sources=result["sources"],
+                    sources=receipts,
+                    digests=[digest(path) for path in filed if path.is_file()],
                     entry_id=result["entry_id"],
                 )
             self.put(draft)  # The worker's next purge removes uploads.
+
+    def agent_run(self, draft, *signals):
+        """The Stop of the agent's work on this item (its queued time names the attempt)."""
+        reading = draft.get("receipt_reading", {})
+        item = reading if reading.get("state") == "reading" else draft
+        return self.stops.open(draft["id"], item.get("queued_at"), *signals)
+
+    def stopped(self, draft):
+        """The owner stopped the agent: the item waits for them, and nothing failed."""
+        with self.mutex:
+            self.stops.close(draft["id"])
+            draft.pop("stop_requested", None)
+            reading = draft.get("receipt_reading", {})
+            if reading.get("state") == "reading":
+                run = reading.get("run")
+                if run and run["end"] is None:
+                    stopped(run)
+                    reading.setdefault("runs", []).append(run)
+                reading.update(
+                    state="failed",
+                    stopped=True,
+                    message="You stopped the agent. The payment and its receipt are saved.",
+                )
+                agent_timeouts.reset(reading)
+                self.put(draft)
+                return
+            for run in draft["runs"]:
+                if run["end"] is None:
+                    stopped(run)
+            agent_timeouts.reset(draft)
+            draft.update(state="failed", stopped=True, error=None, waiting=None)
+            for task in ("words", "ledger_fix"):
+                if draft.get(task):
+                    draft[task]["state"] = "failed"
+            self.put(draft)
 
     def release_claim(self, draft):
         draft.pop("claim", None)

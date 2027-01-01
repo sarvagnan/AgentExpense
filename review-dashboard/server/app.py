@@ -2,7 +2,7 @@
 
 from compression import zstd
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -21,6 +21,7 @@ from pathlib import Path
 import secrets
 import shutil
 import stat
+import sys
 from threading import Lock
 import time
 from types import MappingProxyType
@@ -60,8 +61,13 @@ from agent_gate import get_gate
 from drafts import Drafts
 from run_events import read_events
 from settings import Settings, UPLOAD_FILE_BYTES
-from dashboard_data import public_data
-from ledger_manifest import app_version, read_manifest, sqlite_identity
+from dashboard_data import home_time, public_data
+from ledger_manifest import (
+    app_version,
+    current_manifest,
+    read_manifest,
+    sqlite_identity,
+)
 from worker import Worker
 from transactions import BalanceRefusal
 from ledger_lock import (
@@ -134,6 +140,8 @@ API_READ_SLOTS = 16
 API_WRITE_SLOTS = 8
 API_TYPING_SLOTS = 4
 API_COMMITTED_READ_SLOTS = 8
+# How long a Stop waits for the agent to end before it answers.
+STOP_WAIT = 3
 GZIP_MINIMUM_SIZE = 1024
 COMMITTED_GET = re.compile(
     r"/api/(?:accounts/details|drafts|entries/[^/]+/retention|review(?:/details|/weekly|/sources/[^/]+)?"
@@ -154,10 +162,19 @@ FORMATS = {
 }
 
 
+class AddPage(BaseModel):
+    """The open Add page a request comes from, and the item's time when it last read it."""
+
+    model_config = ConfigDict(extra="forbid")
+    tab: str = Field(pattern="^[a-f0-9]{32}$")
+    seen: str | None = Field(default=None, max_length=64)
+
+
 class SaveTime(BaseModel):
     model_config = ConfigDict(extra="forbid")
     client_time: str | None = None
     client_zone: str | None = None
+    page: AddPage | None = None
 
 
 class IntakeAccount(BaseModel):
@@ -207,6 +224,12 @@ class UnsentAnswer(BaseModel):
     answer: str = Field(max_length=100_000)
 
 
+class StopAgent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # The item's queued time when it was shown: an old Stop never ends a later attempt.
+    attempt: str = Field(min_length=1, max_length=100)
+
+
 class CurrencyChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     currency: str = Field(pattern=r"^[A-Z]{3}$")
@@ -219,6 +242,11 @@ class AccountCurrencyChange(CurrencyChange):
 class NameChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=200)
+
+
+class TimeZoneChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    timeZone: str | None = Field(min_length=1, max_length=100)
 
 
 class WeeklyRequest(BaseModel):
@@ -346,6 +374,7 @@ FORMAT3_ROUTES = {
     "/api/settings/name": "rename",
     "/api/settings/weekly-review": "weekly-schedule",
     "/api/settings/default-currency": "currency",
+    "/api/settings/time-zone": "time-zone",
     "/api/accounts/currency": "currency",
     "/api/accounts": "add-account",
     "/api/setup/about": "first-run",
@@ -362,14 +391,14 @@ FORMAT3_REVIEW_ROUTE = re.compile(
 FORMAT3_DRAFT_ROUTE = re.compile(
     r"/api/drafts/([a-f0-9]{32})(?:/(save|hand-add|usual|bill|continue|interpret|answer|"
     r"unsent-answer|currency|approve-accounts|claim|hand-form|release|resolve-refusal|retry|"
-    r"cancel-edit|receipt-choice|receipt-dismiss|"
+    r"cancel-edit|receipt-choice|receipt-dismiss|stop|"
     r"files(?:/[^/]+)?|uploads/[^/]+))?"
 )
 FORMAT3_EDIT_ROUTE = re.compile(
     r"/api/entries/[a-f0-9]{16}/(?:correction-form|corrections/[a-f0-9]{32})"
 )
 FORMAT3_STATEMENT_ROUTE = re.compile(
-    r"/api/statements(?:/[a-f0-9]{32}/(?:unlock|account|mapping|retry|review|rows/[^/]+|"
+    r"/api/statements(?:/[a-f0-9]{32}/(?:unlock|account|mapping|retry|stop|review|rows/[^/]+|"
     r"apply|cancel)|/uploads/[a-f0-9]{32})?|/api/drafts/[a-f0-9]{32}/statements|"
     r"/api/setup/(?:import|statements/[a-f0-9]{32}/account)"
 )
@@ -834,6 +863,9 @@ def create_app(
         value = Response(body, media_type="application/json", headers=headers)
         return conditional_json(request, value, revision=revision or tag)
 
+    # The page is served while another program's ledger lock holds up recovery; every
+    # ledger read and write waits until recovery has finished.
+    opening = False
     lock_seen_at = None
     # Leave AnyIO threads available for static responses and unrelated work.
     read_slots = asyncio.Semaphore(API_READ_SLOTS)
@@ -848,7 +880,12 @@ def create_app(
     failed_warmups = {}
 
     def rules_clock():
-        return agent_clock() if agent_clock else datetime.now().astimezone()
+        """Now where the ledger is at home: its date decides which rules are due."""
+        at = agent_clock() if agent_clock else datetime.now().astimezone()
+        try:
+            return home_time(current_manifest(settings.ledger), at)
+        except (ValueError, OSError):
+            return at  # The read itself reports a ledger that cannot be opened.
 
     def rebuild_rules():
         if closing:
@@ -915,29 +952,57 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         progress.loop = asyncio.get_running_loop()
-        nonlocal closing
+        nonlocal closing, opening
+
+        def ready():
+            drafts.purge()
+            data_refresh.start()
+            data_refresh.warm_rules = warm_rules
+            gate.start()
+            # hledger's background second check: one check now, then after each commit.
+            ledger_check.start()
+
+        async def finish_opening():
+            nonlocal opening
+            try:
+                await asyncio.to_thread(worker.opened)
+                if not worker.stop_event.is_set():
+                    await asyncio.to_thread(ready)
+                    opening = False
+            except Exception as exc:
+                # As when startup waits: nothing is served and the service manager retries.
+                logging.getLogger(__name__).exception("The ledger could not be opened")
+                app.state.start_failed(exc)
 
         *_, status = core_status(app_version())
         logging.getLogger("uvicorn.error").info("Rust core %s", status)
+        recovery = None
         if start_worker:
-            worker.start()
+            worker.start(wait=False)
+            if not worker.opened(while_busy=False):
+                opening = True
+                logging.getLogger("uvicorn.error").warning(
+                    "Another program is using the ledger; saves wait until it finishes"
+                )
+                with suppress(Exception):
+                    data_refresh.last_published()
+                recovery = asyncio.create_task(finish_opening())
         else:
             from format3_server import initialize
 
             initialize(
                 settings.ledger, drafts, retention=retention, statements=statements
             )
-        drafts.purge()
-        data_refresh.start()
-        data_refresh.warm_rules = warm_rules
-        gate.start()
-        # hledger's background second check: one check now, then after each commit.
-        ledger_check.start()
+        if not opening:
+            ready()
         monitor = asyncio.create_task(monitor_lock())
         try:
             yield
         finally:
             progress.close()
+            if recovery:
+                worker.stop_event.set()
+                await recovery
             with warm_lock:
                 closing = True
             monitor.cancel()
@@ -959,6 +1024,7 @@ def create_app(
     app.state.full_check = full_check
     app.state.ledger_check, app.state.sign_in = ledger_check, sign_in
     app.state.data_refresh = data_refresh
+    app.state.start_failed = lambda exc: None
 
     @app.get("/api/data-status")
     def data_status():
@@ -1157,6 +1223,16 @@ def create_app(
                     return JSONResponse({"detail": "Foreign Origin"}, status_code=403)
         endpoint = request.scope["path"]
         if (
+            opening
+            and endpoint.startswith("/api/")
+            and (
+                request.method not in ("GET", "HEAD", "OPTIONS")
+                or endpoint not in ("/api/data-status", "/api/save-progress")
+                and not endpoint.startswith("/api/data/")
+            )
+        ):
+            return await ledger_busy(request, None)
+        if (
             not endpoint.startswith("/api/")
             or endpoint
             in (
@@ -1270,6 +1346,33 @@ def create_app(
         except (FileNotFoundError, ValueError):
             raise HTTPException(404, "Unknown item")
 
+    def stop_settled(owner, identity):
+        """Answer once the agent has ended, so the page shows Stopped at once. The Stop is
+        kept already: an agent that takes longer still ends, and the next poll shows it."""
+        owner.changed.wait_for(
+            lambda: not owner.stops.stopping(identity), timeout=STOP_WAIT
+        )
+
+    def own(draft, page, *states):
+        """Refuse a page that has not seen another page's newer words or files here, so
+        that neither replaces the other's. The page then makes its words another item."""
+        if page is None:
+            return
+        page = page if isinstance(page, AddPage) else AddPage.model_validate(page)
+        if (
+            draft.get("edited_by") not in (None, page.tab)
+            and draft.get("updated_at") != page.seen
+        ) or (
+            states and (draft["state"] not in states or draft.get("intake_complete"))
+        ):
+            raise HTTPException(
+                409,
+                dict(
+                    kind="other_page",
+                    message="This item was changed or sent in another tab.",
+                ),
+            )
+
     def require(draft, *states):
         if draft.get("discard_requested"):
             raise HTTPException(409, "This item is waiting to move to Trash")
@@ -1287,6 +1390,7 @@ def create_app(
     def queue(draft, proposal=None):
         draft.pop("refusal", None)
         draft.pop("prepared_choices", None)
+        draft.pop("stopped", None)
         draft.update(
             state="queued",
             save_attempt=now(),
@@ -1581,6 +1685,7 @@ def create_app(
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             try:
+                own(draft, body.pop("page", None))
                 attachments = rule_payment_files(draft, body, "bill_request")
                 queue_bill(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
@@ -1600,6 +1705,7 @@ def create_app(
         with ledger_lock(settings.ledger), drafts.mutex:
             draft = get(identity)
             try:
+                own(draft, body.pop("page", None))
                 attachments = rule_payment_files(draft, body, "usual_payment")
                 queue_usual(settings, drafts, draft, body, attachments=attachments)
             except AmountCheck as exc:
@@ -1846,6 +1952,7 @@ def create_app(
             result = dict(
                 name=manifest["name"],
                 currency=manifest["defaultCurrency"],
+                timeZone=manifest.get("timeZone"),
                 commit_id=revision,
             )
             if account:
@@ -1922,6 +2029,13 @@ def create_app(
         with value_error_response(409):
             return settings_write(update_currency, body.currency)
 
+    @app.post("/api/settings/time-zone")
+    def home_time_zone(body: TimeZoneChange):
+        from currency_settings import update_time_zone
+
+        with value_error_response(409):
+            return settings_write(update_time_zone, body.timeZone)
+
     @app.post("/api/accounts/currency")
     def account_currency_change(body: AccountCurrencyChange):
         from currency_settings import update_currency
@@ -1947,7 +2061,9 @@ def create_app(
         from first_run import save_about
 
         with value_error_response(409):
-            return settings_write(save_about, body.get("name"), body.get("currency"))
+            return settings_write(
+                save_about, body.get("name"), body.get("currency"), body.get("timeZone")
+            )
 
     @app.post("/api/setup/accounts", status_code=201)
     def first_run_account(body: dict = Body(...)):
@@ -2238,6 +2354,8 @@ def create_app(
             )
         draft["client_updated_at"] = body.client_updated_at
         draft["declined_rules"] = body.declined_rules
+        if body.page:
+            draft["edited_by"] = body.page.tab
         drafts.put(draft)
         return public(draft)
 
@@ -2319,12 +2437,18 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return read_events(drafts.folder(identity), after)
 
+    def typed_parts(draft):
+        """What the owner typed or chose; the page works out the rest again."""
+        edits = (draft.get("pieces") or {}).get("edits") or {}
+        return draft["text"], edits, draft.get("file_choices") or {}
+
     @app.patch("/api/drafts/{identity}")
     def update(identity: str, body: Edit):
         with drafts.mutex:
             draft = get(identity)
+            own(draft, body.page, "editing")
             require(draft, "editing")
-            values = body.model_dump(exclude_unset=True)
+            values = body.model_dump(exclude_unset=True, exclude={"page"})
             if "client_time" in values or "client_zone" in values:
                 with value_error_response(422):
                     values.update(client_context(body.client_time, body.client_zone))
@@ -2338,7 +2462,10 @@ def create_app(
                     for f in draft["files"]
                     if f["id"] in body.file_choices
                 }
+            before = typed_parts(draft)
             draft.update(values, updated_at=drafts.clock().isoformat())
+            if body.page and typed_parts(draft) != before:
+                draft["edited_by"] = body.page.tab
             drafts.put(draft)
             return public(draft)
 
@@ -2348,15 +2475,22 @@ def create_app(
         files: list[UploadFile] = File(...),
         upload_id: str | None = Form(None),
         claim_token: str | None = Form(None),
+        tab: str | None = Form(None, pattern="^[a-f0-9]{32}$"),
+        seen: str | None = Form(None),
     ):
         with drafts.mutex:
             draft = get(identity)
+            if draft.get("correction_save"):
+                raise HTTPException(
+                    409, "Save has started; check its result before changing the files"
+                )
             if claim_token:
                 with value_error_response(409):
                     drafts.require_claim(draft, claim_token)
                 draft.pop("account_consent", None)
                 draft.pop("hand_checks", None)
             else:
+                own(draft, tab and AddPage(tab=tab, seen=seen), "editing")
                 require(draft, "editing")
             if upload_id is not None:
                 if not re.fullmatch("[a-f0-9]{32}", upload_id) or len(files) != 1:
@@ -2415,6 +2549,8 @@ def create_app(
                         if target.tell() != info["size"]:
                             raise OSError("Incomplete attachment copy")
                 draft["files"].extend(staged)
+                if tab:
+                    draft["edited_by"] = tab
                 drafts.put(draft)
             except BaseException:
                 for path in written:
@@ -2445,15 +2581,26 @@ def create_app(
         )
 
     @app.delete("/api/drafts/{identity}/files/{file_id}")
-    def remove_file(identity: str, file_id: str, claim_token: str | None = None):
+    def remove_file(
+        identity: str,
+        file_id: str,
+        claim_token: str | None = None,
+        tab: str | None = Query(None, pattern="^[a-f0-9]{32}$"),
+        seen: str | None = None,
+    ):
         with drafts.mutex:
             draft = get(identity)
+            if draft.get("correction_save"):
+                raise HTTPException(
+                    409, "Save has started; check its result before changing the files"
+                )
             if claim_token:
                 with value_error_response(409):
                     drafts.require_claim(draft, claim_token)
                 draft.pop("account_consent", None)
                 draft.pop("hand_checks", None)
             else:
+                own(draft, tab and AddPage(tab=tab, seen=seen), "editing")
                 require(draft, "editing")
             file = next((f for f in draft["files"] if f["id"] == file_id), None)
             if not file:
@@ -2461,6 +2608,8 @@ def create_app(
             draft["files"].remove(file)
             draft.get("file_choices", {}).pop(file_id, None)
             (drafts.unlocked_folder(draft) / file["name"]).unlink(missing_ok=True)
+            if tab:
+                draft["edited_by"] = tab
             drafts.put(draft)
             # A fix's opening attachments survive Cancel even when removed in the form.
             if not any(
@@ -2575,6 +2724,7 @@ def create_app(
         def dispatch(direct=False):
             with drafts.mutex:
                 draft = get(identity)
+                own(draft, body.get("page"))
                 if draft.get("intake_result"):
                     return draft["intake_result"]
                 if "intake_receipts" in draft and draft["state"] != "editing":
@@ -2784,6 +2934,7 @@ def create_app(
     def save(identity: str, body: SaveTime | None = None):
         with drafts.mutex:
             draft = get(identity)
+            own(draft, body and body.page, "editing", "queued", "working", "added")
             if draft["state"] in ("queued", "working", "added"):
                 return public(draft)
             require(draft, "editing")
@@ -2940,7 +3091,8 @@ def create_app(
                 )
             draft.setdefault(
                 "hand_reason",
-                (worker.pause.status() or {}).get("reason")
+                (draft.get("stopped") and "stopped by the owner")
+                or (worker.pause.status() or {}).get("reason")
                 or (draft.get("runs") or [{}])[-1].get("failure_kind")
                 or {
                     "queued": "waiting for the agent",
@@ -3169,6 +3321,7 @@ def create_app(
         with drafts.mutex:
             draft = get(identity)
             if draft.get("receipt_reading", {}).get("state") == "failed":
+                draft["receipt_reading"].pop("stopped", None)
                 draft["receipt_reading"].update(
                     state="queued",
                     queued_at=now(),
@@ -3230,6 +3383,23 @@ def create_app(
                     )
                 raise HTTPException(409, detail) from exc
 
+    @app.post("/api/drafts/{identity}/stop")
+    def stop_agent(identity: str, body: StopAgent):
+        with drafts.mutex:
+            draft = get(identity)
+            reading = draft.get("receipt_reading", {})
+            item = reading if draft["state"] == "added" else draft
+            if (
+                item.get("state") != "failed"
+                or not item.get("stopped")
+                or item["queued_at"] != body.attempt
+            ):
+                with value_error_response(409):
+                    drafts.stops.request(identity, body.attempt)
+                drafts.put(draft)
+                stop_settled(drafts, identity)
+            return public(get(identity))
+
     @app.post("/api/drafts/{identity}/receipt-dismiss")
     def dismiss_receipt(identity: str):
         with drafts.mutex:
@@ -3261,30 +3431,28 @@ def create_app(
 
     @app.get("/api/entries/{entry_id}/retention")
     def entry_retention(entry_id: str):
-        with value_error_response(409):
-            from format3_store import pinned_export
+        from format3_store import at_latest, pinned_export
 
-            for attempt in range(2):
-                revision, inputs = committed_retention()
-                entry = next(
-                    (e for e in entries(inputs["documents"]) if e["id"] == entry_id),
-                    None,
+        def read():
+            revision, inputs = committed_retention()
+            entry = next(
+                (e for e in entries(inputs["documents"]) if e["id"] == entry_id),
+                None,
+            )
+            if entry is None:
+                raise ValueError("Unknown entry")
+            if not any(source.startswith("Bills/") for source in entry["evidence"]):
+                return retention.entry_status(entry=entry, **inputs)
+            with (
+                request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT),
+                pinned_export(settings.ledger, revision) as generation,
+            ):
+                return retention.entry_status(
+                    entry=entry, evidence_root=generation, **inputs
                 )
-                if entry is None:
-                    raise ValueError("Unknown entry")
-                if not any(source.startswith("Bills/") for source in entry["evidence"]):
-                    return retention.entry_status(entry=entry, **inputs)
-                try:
-                    with (
-                        request_deadline.set(time.monotonic() + REQUEST_LOCK_WAIT),
-                        pinned_export(settings.ledger, revision) as generation,
-                    ):
-                        return retention.entry_status(
-                            entry=entry, evidence_root=generation, **inputs
-                        )
-                except ValueError as exc:
-                    if attempt or str(exc) != "revision_unavailable":
-                        raise
+
+        with value_error_response(409):
+            return at_latest(read)
 
     def committed_trash():
         from retention_service import limits
@@ -3522,6 +3690,7 @@ def create_app(
             "error",
             "duplicate_of",
             "trashed_at",
+            "failure_reason",
         )
         item = {k: session[k] for k in keys if k in session}
         if statement := session.get("statement"):
@@ -3551,27 +3720,8 @@ def create_app(
             )
 
         sessions = statements.purge()
-        reread = False
-        blocked = False
-        for session in sessions:
-            if statements.needs_replan(session):
-                reread = True
-                try:
-                    statements.replan_pending(session, blocking=False)
-                except BlockingIOError:
-                    blocked = True
-                    break
         if view == "queue-v1":
-            if reread:
-                sessions = statements.all()
             items = [statement_queue_item(s) for s in sessions if active(s)]
-            if blocked:
-                # A prior ETag must not suppress the retry while a writer holds
-                # the ledger and the checklist may be out of date.
-                return JSONResponse(
-                    dict(sessions=items, fresh=False),
-                    headers={"Cache-Control": "private, no-store"},
-                )
             return conditional_json(request, dict(sessions=items))
 
         metadata = statement_metadata_cache.committed(
@@ -3585,7 +3735,12 @@ def create_app(
             request,
             dict(
                 **metadata,
-                sessions=[s for s in sessions if active(s)],
+                # Opening a statement rebuilds its checklist; the list only marks it.
+                sessions=[
+                    dict(s, checklist_stale=True) if statements.needs_replan(s) else s
+                    for s in sessions
+                    if active(s)
+                ],
                 recoverable=[
                     s
                     for s in sessions
@@ -3707,8 +3862,8 @@ def create_app(
                 raise HTTPException(
                     409, "This statement is not waiting for another reading"
                 )
-            session.pop("failure_reason", None)
-            session.pop("reading_run", None)
+            for key in ("failure_reason", "reading_run", "opening_gap"):
+                session.pop(key, None)
             session.update(
                 state="reading",
                 queued_at=now(),
@@ -3721,6 +3876,21 @@ def create_app(
             statements.put(session, force=True)
         worker.wake.set()
         return session
+
+    @app.post("/api/statements/{identity}/stop")
+    def stop_statement(identity: str, body: StopAgent):
+        with statements.mutex:
+            session = statement_get(identity)
+            if (
+                session["state"] != "couldnt_read"
+                or session.get("failure_reason") != "stopped"
+                or session["queued_at"] != body.attempt
+            ):
+                with value_error_response(409):
+                    statements.stops.request(identity, body.attempt)
+                statements.put(session)
+                stop_settled(statements, identity)
+            return statement_get(identity)
 
     @app.post("/api/statements/{identity}/review")
     def review_statement(identity: str):
@@ -3995,4 +4165,12 @@ if __name__ == "__main__":
             app.state.drafts.save_progress.close()
             await super().shutdown(sockets)
 
-    Server(uvicorn.Config(app, host="127.0.0.1", port=config.port)).run()
+        def start_failed(self, exc):
+            self.failed = self.should_exit = True
+
+    server = Server(uvicorn.Config(app, host="127.0.0.1", port=config.port))
+    server.failed = False
+    app.state.start_failed = server.start_failed
+    server.run()
+    if server.failed:
+        sys.exit(3)  # As uvicorn does when startup fails.

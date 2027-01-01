@@ -1,7 +1,10 @@
 """Project checked reader facts and save one statement plan under the lock."""
 
+from filecmp import cmp
 from functools import cache
+from pathlib import Path
 import secrets
+from unicodedata import normalize
 
 from add_edit_commands import relative_documents
 from audit import event, records
@@ -9,6 +12,7 @@ from reconcile_statement import foreign_mismatch, reconciliation_path
 from rules_commands import ledger_facts
 from statement_readers import movement_start
 from store import commodities, currency_codes, empty_entry, entries, new_id, validate
+from transactions import reserve_evidence_path
 
 
 def file_version(path):
@@ -94,10 +98,45 @@ def conversion_facts(item, entry, account, bank):
     }
 
 
+def statement_target(root, ledger, end, name, upload):
+    """Where Apply files a statement: `(target in the export, draft file, already filed)`.
+
+    A file in the period's folder with the statement's bytes is used again, whether it is
+    filed or was only put there. Another file with its name leaves it a free name."""
+    export, live = (base / "Bills" / end for base in (root, ledger))
+    # A PDF is filed as its readable copy; the owner may have filed the file they uploaded.
+    drafts = [upload, upload.with_name("original" + upload.suffix)]
+    pdf = Path(name).suffix.lower() == ".pdf"
+
+    def citable(path):
+        # A statement needs a plain extension, and a PDF exactly this one.
+        kind = path.suffix[1:]
+        return kind == "pdf" if pdf else kind.isascii() and kind.isalnum()
+
+    def same_file(folder):
+        for path in sorted(folder.glob("*"), key=lambda path: path.name != name):
+            if citable(path) and path.is_file() and not path.is_symlink():
+                for draft in drafts:
+                    if draft.is_file() and cmp(path, draft, shallow=False):
+                        return path, draft
+        return None
+
+    if found := same_file(export):
+        return *found, True
+    if found := same_file(live):
+        return export / found[0].name, found[1], False
+    used = {
+        normalize("NFC", str(export / path.name).casefold()) for path in live.glob("*")
+    }
+    chosen = Path(name)
+    suffix = ".pdf" if pdf else chosen.suffix
+    target = reserve_evidence_path(export, chosen.stem, suffix, used)
+    return target, upload, False
+
+
 def apply_plan(tx, documents, *, account, upload):
     from ledger_manifest import read_manifest
-    from rules_service import ignored_entries
-    from statements import StaleChecklist
+    from rules_service import ignored_entries, not_counted, skipped_facts
 
     root, session, writer = tx.root, tx.draft, tx.writer
     statement, checklist = session["statement"], session["plan"]["items"]
@@ -106,21 +145,18 @@ def apply_plan(tx, documents, *, account, upload):
     currency = metadata["currency"]
     label = metadata.get("label") or account.split(":")[-1]
     end = statement["periodEnd"]
-    target = root / "Bills" / end / session["original_name"]
+    name = session["original_name"]
+    target = root / "Bills" / end / name
     if not target.resolve().is_relative_to((root / "Bills").resolve()) or not (
         root / "Bills"
     ).resolve().is_relative_to(root.resolve()):
         raise ValueError("Evidence directory escapes Bills")
-    if target.exists() or target.is_symlink():
-        raise ValueError(
-            "A statement file with this name is already filed"
-            if bank
-            else "A PDF with this name is already filed. Check the existing evidence first."
-        )
+    # Under the lock: the folder can change while the owner decides the rows.
+    target, upload, filed = statement_target(root, writer.ledger, end, name, upload)
     reconciliation = reconciliation_path(root, end, account, metadata)
     if reconciliation.exists():
         raise ValueError("This reconciliation file already exists")
-    tx.pin_targets(target, reconciliation)
+    tx.pin_targets(target, reconciliation, filed=filed)
     source = str(target.relative_to(root))
     reconciliation_name = str(reconciliation.relative_to(root))
     # The root is an export; the upload stays in the ledger's draft workspace.
@@ -202,7 +238,9 @@ def apply_plan(tx, documents, *, account, upload):
             )
             for i in checklist
         ]
-        payment = ledger_facts(root, documents, actual, *forms)
+        lines = audit_snapshot()
+        dismissed = not_counted(root, documents, actual, lines)
+        payment = ledger_facts(root, documents, actual, dismissed, *forms)
         state = dict(
             statement=statement,
             checklist=prepared,
@@ -217,6 +255,7 @@ def apply_plan(tx, documents, *, account, upload):
             original_name=session["original_name"],
             upload=upload_name,
             source=source,
+            filed=filed,
             reconciliation=reconciliation_name,
             opening_day=movement_start(statement, read_manifest(root).get("startDate")),
             entry_template=empty_entry(root),
@@ -225,9 +264,11 @@ def apply_plan(tx, documents, *, account, upload):
             ),
             currencies=sorted(currency_codes()),
             learn_mapping=bool(session.get("learn_mapping")),
-            ignored=sorted(ignored_entries(audit_snapshot())),
+            ignored=sorted(ignored_entries(lines)),
+            dismissed=payment["dismissed"],
             payment_words=payment["words"],
             points=payment["points"],
+            skipped=skipped_facts(lines, entries(documents)),
         )
         return dict(
             versions=writer.versions("ledger"),
@@ -259,9 +300,7 @@ def apply_plan(tx, documents, *, account, upload):
             checks=(lambda _: tx.check_inputs(), checked),
         )()
     except WriteConflict as error:
-        raise StaleChecklist(
-            "The ledger changed. Upload this statement again to rebuild the checklist."
-        ) from error
+        raise tx.stale() from error
 
 
 def check_card_additions(root, proposed, result):

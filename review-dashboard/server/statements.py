@@ -2,7 +2,7 @@
 
 from contextlib import contextmanager, suppress
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 import io
@@ -18,13 +18,14 @@ import tempfile
 import threading
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
+import agent
 import agent_timeouts
 from agent import now
+from agent_stop import AgentStops, FINISHED
 from draft_time import client_context, ensure_context
 from settings import APPLICATION
 from transactions import Transaction
 from write_plan import WriteInputs
-from ledger_lock import ledger_lock
 from ledger_writer import StoreBusy
 from save_progress import observe_lock
 from store import load, entries, empty_entry, new_id, posting as store_posting
@@ -39,6 +40,7 @@ from statement_pdf import (
 )
 from statement_rules import (
     MATCH_RULE_VERSION,
+    ledger_start_date,
     plan,
     saved_choices,
     review_dependent_refund,
@@ -47,8 +49,10 @@ from statement_commands import matched_id
 from first_run import is_fresh
 from reconcile_statement import select_account
 from statement_readers import (
+    OPENING_CONTINUITY,
     Registry,
     RowDateError,
+    card_debt,
     check_statement,
     signed,
     money_text,
@@ -148,6 +152,71 @@ def opening_anchor(documents, statement, start_date, account, balance_text):
     )
 
 
+class OpeningDiffers(ValueError):
+    """The first statement of an account does not start from the ledger's balance."""
+
+    failure_reason = "opening_differs"
+
+    def __init__(self, gap):
+        self.gap = gap
+        super().__init__(
+            f"The statement opens at {gap['statement']} {gap['currency']}, but the ledger "
+            f"has {gap['ledger']} {gap['currency']} before {gap['start']}. Open it in Queue "
+            "to see the difference."
+        )
+
+
+def opening_gap(documents, statement, account, opening):
+    """Both balances, and the one entry near the start that explains the difference.
+
+    Banks and the ledger can date a payment on either side of the period's first day.
+    """
+    start = date.fromisoformat(opening["date"])
+    near = timedelta(days=7)
+    gap = Decimal(statement["openingBalance"]) - Decimal(opening["balance"])
+    printed = {(r["date"], signed(r)) for r in statement["rows"]}
+    found = []
+    for entry in entries(documents):
+        day = date.fromisoformat(entry["date"])
+        late = day >= start
+        if not start - near <= day <= start + near:
+            continue
+        amount = sum(
+            (
+                Decimal(p["amount"])
+                for p in entry["postings"]
+                if p["account"] == account
+            ),
+            Decimal(0),
+        )
+        if not amount or amount != (gap if late else -gap):
+            continue
+        if any(
+            p["account"].startswith("Equity:Opening Balances")
+            for p in entry["postings"]
+        ):
+            continue
+        if late and (entry["date"], amount) in printed:
+            continue
+        found.append(
+            dict(
+                id=entry["id"],
+                date=entry["date"],
+                description=entry["description"],
+                amount=money_text(amount),
+                move_to=(start - timedelta(days=1) if late else start).isoformat(),
+            )
+        )
+    return dict(
+        statement=money_text(Decimal(statement["openingBalance"])),
+        ledger=money_text(Decimal(opening["balance"])),
+        difference=money_text(abs(gap)),
+        currency=statement["currency"],
+        start=opening["date"],
+        entry=found[0] if len(found) == 1 else None,
+    )
+
+
 def cited_source(path, metadata):
     from statement_reading import extract
 
@@ -181,7 +250,7 @@ def statement_opening(documents, root, statement):
         if statement.get("kind") == "bank"
         else -Decimal(statement["previousBalance"])
     )
-    opening_date = movement_start(statement, read_manifest(root).get("startDate"))
+    opening_date = movement_start(statement, ledger_start_date(documents, root))
     if statement.get("kind") == "bank":
         balance += sum(
             (signed(r) for r in statement["rows"] if r["date"] < opening_date),
@@ -278,7 +347,6 @@ class Statements:
     def __init__(self, settings):
         self.settings = settings
         self.root = settings.ledger / "drafts/statements"
-        self._view = threading.local()
         self.root.mkdir(parents=True, exist_ok=True)
         # Server order: ledger lock → drafts.mutex → statements.mutex. Never
         # acquire the ledger lock or drafts.mutex while holding this mutex.
@@ -286,6 +354,7 @@ class Statements:
         # The worker's test: True when an agent reading must move to its agent lane.
         self.defer_agent = None
         self.changed = threading.Condition(self.mutex)
+        self.stops = AgentStops(self.changed)
         self.save_progress = None
         self.in_flight = set()
         self.discard_pending = set()
@@ -293,36 +362,19 @@ class Statements:
 
     @property
     def ledger(self):
-        """Where documents are read: the ledger, or the export `committed` pinned for this thread."""
-        return getattr(self._view, "root", None) or self.settings.ledger
-
-    @contextmanager
-    def committed(self, *, fresh=False):
-        """Format 3 reads a pinned export; its checklist pin is taken first, so never newer.
-
-        An inner use keeps the outer export, unless it asks for a fresh one."""
-        outer = getattr(self._view, "root", None), getattr(self._view, "pin", None)
-        if outer[0] and not fresh:
-            yield
-            return
-        from format3_store import pinned_export
-
-        pin = fingerprint(self.settings.ledger)
-        with pinned_export(self.settings.ledger) as export:
-            self._view.root, self._view.pin = export, pin
-            try:
-                yield
-            finally:
-                self._view.root, self._view.pin = outer
-
-    def current_fingerprint(self):
-        return getattr(self._view, "pin", None) or fingerprint(self.settings.ledger)
+        return self.settings.ledger
 
     def documents(self, *paths):
         """Committed documents keyed by ledger path (format 3 reads the store)."""
         from read_cache import committed_inputs
 
         return committed_inputs(self.settings.ledger, list(paths) or None)[1]
+
+    def pinned_documents(self):
+        """A checklist's pin and the documents it plans from. The pin is read first, so it is
+        never newer than them: a save in between only plans the checklist again."""
+        pin = fingerprint(self.settings.ledger)
+        return pin, self.documents()
 
     @contextmanager
     def locked(self):
@@ -360,6 +412,8 @@ class Statements:
                 if prior.get("handover_until", "") > session.get("handover_until", ""):
                     session["handover_until"] = prior["handover_until"]
                     session["handover_draft"] = prior["handover_draft"]
+            if self.stops.stopping(session["id"]):
+                session["stop_requested"] = True  # A restart still finds the Stop.
             session["updated_at"] = now()
             if "plan" in session:
                 session["checklist_revision"] = checklist_revision(session)
@@ -438,114 +492,118 @@ class Statements:
             and "items" in session.get("plan", {})
         ):
             return False
-        if session["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
-            return True
         try:
             current = fingerprint(self.settings.ledger)
         except OSError:
             return False
-        return current != session.get("fingerprint") and current != session.get(
-            "replan_kept"
+        # A change outside the checklist's domains can also refuse Apply as stale.
+        return current != session.get("replan_kept") and (
+            session["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION
+            or current != session.get("fingerprint")
+            or session.get("failure_reason") == "stale_checklist"
         )
 
-    def replan_pending(self, session, *, blocking=True):
+    def stale_advice(self, session):
+        """What works after the ledger changed under this checklist."""
+        refused = dict(session, state="failed", failure_reason="stale_checklist")
+        refused.pop("apply_started", None)
+        return "The ledger changed. " + (
+            "Open this statement again to rebuild its checklist."
+            if self.needs_replan(refused)
+            else "Upload this statement again to rebuild the checklist."
+        )
+
+    def replan_pending(self, session):
         """Rebuild a pending checklist from its stored rows against the current ledger.
 
-        Saved choices the current ledger still allows are kept; the others are reset
-        and those rows are asked again. Apply still checks everything when it saves."""
-        if not self.needs_replan(session):
-            return session
-        identity = session["id"]
-        filed = None
-        with (
-            ledger_lock(self.settings.ledger, blocking=blocking),
-            self.committed(),
-            self.mutex,
-        ):
-            session = self.get(identity, include_discarded=True)
-            if not self.needs_replan(session):
-                return session
-            current = self.current_fingerprint()
-            changed = current != session.get("fingerprint")
-            documents = load(self.ledger)
-            statement = session["statement"]
-            account = statement["account"]
-            on_account = [
-                f
-                for f in documents[self.ledger / "data/card-statements.json"]
-                if f["account"] == account
-            ]
-            filed = next(
-                (f for f in on_account if f["end"] == statement["periodEnd"]), None
-            )
-            if filed:
-                session.update(
-                    state="already_filed",
-                    filed=filed,
-                    error=None,
-                    failure_reason=None,
-                    fingerprint=current,
-                )
-            elif on_account and statement["periodEnd"] <= max(
-                f["end"] for f in on_account
-            ):
-                session.update(
-                    state="failed",
-                    failure_reason="predates_filed",
-                    fingerprint=current,
-                    error="This statement predates the latest filed statement. Resolve the missing history before applying it.",
-                )
-            elif session["plan"].get(
-                "match_rule_version", 0
-            ) >= MATCH_RULE_VERSION and is_fresh(self.ledger, documents):
-                # Setup reads its files again itself when it imports them.
-                session["replan_kept"] = current
-            else:
-                choices = saved_choices(session)
-                try:
-                    fresh = plan(documents, statement, self.ledger)
-                    kept = still_allowed(
-                        choices,
-                        fresh,
-                        documents[self.ledger / "data/accounts.json"]["accounts"],
-                        account,
-                    )
-                    checklist = (
-                        plan(documents, statement, self.ledger, fixed=kept)
-                        if kept
-                        else fresh
-                    )
-                    opening = statement_opening(documents, self.ledger, statement)
-                except (KeyError, ValueError) as error:
-                    # Only a fresh reading can plan it (for example a first-run file read
-                    # before its account existed); keep the session as it is and do not
-                    # try again until the ledger changes once more.
-                    logging.getLogger(__name__).info(
-                        "Pending statement checklist kept: %s", type(error).__name__
-                    )
-                    session["replan_kept"] = current
-                    self.put(session)
-                    return session
-                session.pop("replan_kept", None)
-                session.update(plan=checklist, fingerprint=current, opening=opening)
-                for serial in sorted(set(choices) - set(kept)):
-                    session["decisions"].append(
-                        dict(
-                            serial=serial,
-                            time=now(),
-                            action="reset",
-                            by="ledger changed",
-                        )
-                    )
-                if changed:
-                    session["replanned"] = dict(
-                        time=now(), reset=len(choices) - len(kept)
-                    )
-                if session.get("failure_reason") == "stale_checklist":
-                    session.update(state="review", error=None, failure_reason=None)
-            self.put(session)
+        It reads one committed revision and holds neither the ledger lock nor the mutex
+        while it plans, so saves and other requests never wait for it. A choice or a
+        ledger change made meanwhile starts it again. Saved choices the current ledger
+        still allows are kept; the others are reset and those rows are asked again.
+        Apply still checks everything when it saves."""
+        while self.needs_replan(session):
+            before = self.get(session["id"], include_discarded=True)
+            if not self.needs_replan(before):
+                return before
+            current, documents = self.pinned_documents()
+            session = self.replanned(deepcopy(before), documents, current)
+            with self.mutex:
+                latest = self.get(session["id"], include_discarded=True)
+                if latest != before:
+                    session = latest
+                    continue
+                self.put(session)
+            if session["state"] == "already_filed":
+                self.remove_files(session)
+        return session
+
+    def replanned(self, session, documents, current):
+        """The session with its checklist planned again from these documents."""
+        root = self.settings.ledger
+        changed = current != session.get("fingerprint")
+        statement = session["statement"]
+        account = statement["account"]
+        on_account = [
+            f
+            for f in documents[root / "data/card-statements.json"]
+            if f["account"] == account
+        ]
+        filed = next(
+            (f for f in on_account if f["end"] == statement["periodEnd"]), None
+        )
         if filed:
-            self.remove_files(session)
+            session.update(
+                state="already_filed",
+                filed=filed,
+                error=None,
+                failure_reason=None,
+                fingerprint=current,
+            )
+            return session
+        if on_account and statement["periodEnd"] <= max(f["end"] for f in on_account):
+            session.update(
+                state="failed",
+                failure_reason="predates_filed",
+                fingerprint=current,
+                error="This statement predates the latest filed statement. Resolve the missing history before applying it.",
+            )
+            return session
+        if session["plan"].get(
+            "match_rule_version", 0
+        ) >= MATCH_RULE_VERSION and is_fresh(root, documents):
+            # Setup reads its files again itself when it imports them.
+            session["replan_kept"] = current
+            return session
+        choices = saved_choices(session)
+        try:
+            fresh = plan(documents, statement, root)
+            kept = still_allowed(
+                choices,
+                fresh,
+                documents[root / "data/accounts.json"]["accounts"],
+                account,
+            )
+            checklist = plan(documents, statement, root, fixed=kept) if kept else fresh
+            opening = statement_opening(documents, root, statement)
+        except (KeyError, ValueError) as error:
+            # Only a fresh reading can plan it (for example a first-run file read
+            # before its account existed); keep the session as it is and do not
+            # try again until the ledger changes once more.
+            logging.getLogger(__name__).info(
+                "Pending statement checklist kept: %s", type(error).__name__
+            )
+            session["replan_kept"] = current
+            return session
+        session.pop("replan_kept", None)
+        session.update(plan=checklist, fingerprint=current, opening=opening)
+        for serial in sorted(set(choices) - set(kept)):
+            session["decisions"].append(
+                dict(serial=serial, time=now(), action="reset", by="ledger changed")
+            )
+        if changed:
+            session["replanned"] = dict(time=now(), reset=len(choices) - len(kept))
+        if session.get("failure_reason") == "stale_checklist":
+            session.update(state="review", error=None, failure_reason=None)
         return session
 
     def purge(self, *, worker=False):
@@ -711,12 +769,12 @@ class Statements:
             except Exception:
                 decrypted = False
             if not decrypted:
-                raise ValueError("That password didn't open the file. Try again.")
+                raise ValueError("That password didn’t open the file. Try again.")
             try:
                 self.open_pdf(session, reader)
             except PyPdfError:
                 raise ValueError(
-                    "The password is right, but the PDF's pages could not be read."
+                    "The password is right, but the PDF’s pages could not be read."
                     " The file may be damaged."
                 ) from None
             return session
@@ -731,10 +789,6 @@ class Statements:
         ) == session.get("generation", 0)
 
     def read(self, session, *, cancel=None):
-        with self.committed():
-            self._read(session, cancel)
-
-    def _read(self, session, cancel):
         if not self.current_generation(session):
             return
         suffix = session.get("file_suffix", ".pdf")
@@ -743,7 +797,8 @@ class Statements:
 
         safe_source(self.settings.ledger, path)
         registry = Registry(self.settings.ledger)
-        metadata = load(self.ledger)[self.ledger / "data/accounts.json"]["accounts"]
+        pin, documents = self.pinned_documents()
+        metadata = dict(documents[self.ledger / "data/accounts.json"]["accounts"])
         assigned = session.get("assigned_account")
         if assigned and session.get("reader_config"):
             config = deepcopy(session["reader_config"])
@@ -775,7 +830,6 @@ class Statements:
             ]
             if not personal:
                 return self.read_card(session, cancel=cancel)
-        documents = load(self.ledger)
         candidates = []
         for account, meta in metadata.items():
             config = meta.get("statement") or {}
@@ -858,9 +912,9 @@ class Statements:
             )
             self.put(session)
             return
-        self.finish_read(session, statement, account, documents, meta)
+        self.finish_read(session, statement, account, pin, documents, meta)
 
-    def finish_read(self, session, statement, account, documents, meta):
+    def finish_read(self, session, statement, account, pin, documents, meta):
         statements = documents[self.ledger / "data/card-statements.json"]
         filed = next(
             (
@@ -879,7 +933,7 @@ class Statements:
         previous = max(previous, key=lambda s: s["end"]) if previous else None
         if previous and statement["periodEnd"] <= previous["end"]:
             raise ValueError("This statement predates the latest filed statement.")
-        start_date = read_manifest(self.ledger).get("startDate")
+        start_date = documents[self.ledger / "ledger.json"].get("startDate")
         opening = opening_anchor(documents, statement, start_date, account, str)
         initial_checks = []
         previous_balance = (
@@ -898,15 +952,23 @@ class Statements:
                 else None,
             )
             normalize_card_debt(statement)
-        tested = initial_checks + check_statement(
-            statement,
-            account=meta,
-            previous=dict(end=previous["end"], balance=previous_balance)
-            if previous
-            else None,
-            start_date=start_date,
-            opening=opening,
-        )
+        try:
+            tested = initial_checks + check_statement(
+                statement,
+                account=meta,
+                previous=dict(end=previous["end"], balance=previous_balance)
+                if previous
+                else None,
+                start_date=start_date,
+                opening=opening,
+            )
+        except ValueError as exc:
+            # Nothing else is wrong with the file: say what the ledger has instead.
+            if str(exc) != OPENING_CONTINUITY or card_debt(statement):
+                raise
+            raise OpeningDiffers(
+                opening_gap(documents, statement, account, opening)
+            ) from None
         statement.update(
             previousBalance=statement["openingBalance"],
             totalDue=statement["closingBalance"],
@@ -922,7 +984,7 @@ class Statements:
             extraction="agent" if session.get("agent_verified") else "reader",
             opening=opening_entry,
             plan=checklist,
-            fingerprint=self.current_fingerprint(),
+            fingerprint=pin,
         )
         duplicates = [
             other
@@ -939,10 +1001,22 @@ class Statements:
             ]
         self.put(session)
 
+    def stopped(self, session):
+        """The owner stopped the agent's reading: the file waits for Retry."""
+        with self.mutex:
+            self.stops.close(session["id"])
+            session.pop("stop_requested", None)
+            if run := session.pop("reading_run", None):
+                agent.stopped(run)
+                session["runs"].append(run)
+            agent_timeouts.reset(session)
+            session.update(
+                state="couldnt_read", failure_reason="stopped", error=None, waiting=None
+            )
+            self.put(session)
+
     def read_agent(self, session, *, cancel=None):
         """Unknown formats use the same FIFO/pause, with no parser repair fallback."""
-        import agent
-
         if session.get("no_agent"):
             raise ValueError(
                 "This statement needs a new reading. Remove it and add the file again."
@@ -950,7 +1024,7 @@ class Statements:
         session["agent_requested"] = True
         from statement_reading import verify, learn_mapping
 
-        documents = load(self.ledger)
+        documents = self.documents("data/accounts.json", "ledger.json")
         metadata = documents[self.ledger / "data/accounts.json"]["accounts"]
         account = session.get("assigned_account")
         candidates = [
@@ -970,7 +1044,8 @@ class Statements:
         path = self.folder(session["id"]) / (
             "read" + session.get("file_suffix", ".pdf")
         )
-        locale = meta.get("locale") or read_manifest(self.ledger).get("locale", "en")
+        manifest = documents[self.ledger / "ledger.json"]
+        locale = meta.get("locale") or manifest.get("locale", "en")
         task = dict(
             statement_reading=dict(
                 path=str(path), account=meta, locale=locale, currency_check=False
@@ -997,15 +1072,26 @@ class Statements:
                 return
             pause = getattr(self, "agent_pause", None)
             selected = (pause.select() or self.settings) if pause else self.settings
-            session["reading_run"] = agent.started_run(selected)
-            self.put(session)
+            session.pop("stop_requested", None)
+            with self.mutex:
+                session["reading_run"] = agent.started_run(selected)
+                stop = self.stops.open(
+                    session["id"],
+                    session["queued_at"],
+                    *([] if cancel is None else [cancel]),
+                )
+                self.put(session)
             try:
                 answer, record = agent.run(
-                    selected, task, self.folder(session["id"]), cancel=cancel
+                    selected, task, self.folder(session["id"]), cancel=stop
                 )
+                stop.accept(record, FINISHED)
             except agent.AgentFailure as exc:
                 session.pop("reading_run", None)
                 session["runs"].append(exc.record)
+                if stop.settle(FINISHED):
+                    self.stopped(session)
+                    return
                 if cancel is not None and cancel.is_set():
                     agent_timeouts.reset(session)
                     session["runs"][-1].update(
@@ -1072,41 +1158,37 @@ class Statements:
             )
             self.put(session)
             return
-        # A model reading can outlast a cooperating CLI/price writer. Match a
-        # fresh snapshot and bind its fingerprint under the same ledger lock;
-        # never bless an old checklist with the new store's fingerprint.
-        with ledger_lock(self.settings.ledger), self.committed(fresh=True):
-            if not self.current_generation(session):
-                return
-            documents = load(self.ledger)
-            current = documents[self.ledger / "data/accounts.json"]["accounts"].get(
-                account
+        # A model reading can outlast a save. Plan from the ledger as it is now; a save
+        # after this pin plans the checklist again, and Apply checks everything.
+        if not self.current_generation(session):
+            return
+        pin, documents = self.pinned_documents()
+        current = documents[self.ledger / "data/accounts.json"]["accounts"].get(account)
+        current_locale = (current or {}).get("locale") or documents[
+            self.ledger / "ledger.json"
+        ].get("locale", "en")
+        if current != meta or current_locale != locale:
+            raise ValueError(
+                "The statement account or locale changed during the reading. Read this file again before continuing."
             )
-            current_locale = (current or {}).get("locale") or read_manifest(
-                self.ledger
-            ).get("locale", "en")
-            if current != meta or current_locale != locale:
-                raise ValueError(
-                    "The statement account or locale changed during the reading. Read this file again before continuing."
-                )
-            mapping = learn_mapping(
-                answer, task["_statement_source"], statement, current, locale
-            )
-            statement.update(
-                account=account,
-                accountLabel=current.get("label") or account.split(":")[-1],
-                accountAssigned=True,
-            )
-            session.update(
-                agent_verified=True,
-                agent_answer=answer,
-                source_hash=sha256(path.read_bytes()).hexdigest(),
-                learning=mapping,
-                learn_mapping=False,
-                reader="agent",
-                reader_name="the agent",
-            )
-            self.finish_read(session, statement, account, documents, current)
+        mapping = learn_mapping(
+            answer, task["_statement_source"], statement, current, locale
+        )
+        statement.update(
+            account=account,
+            accountLabel=current.get("label") or account.split(":")[-1],
+            accountAssigned=True,
+        )
+        session.update(
+            agent_verified=True,
+            agent_answer=answer,
+            source_hash=sha256(path.read_bytes()).hexdigest(),
+            learning=mapping,
+            learn_mapping=False,
+            reader="agent",
+            reader_name="the agent",
+        )
+        self.finish_read(session, statement, account, pin, documents, current)
 
     def learn(self, identity, enabled):
         with self.mutex:
@@ -1136,7 +1218,7 @@ class Statements:
             return
         if text is not None and not recognised(text):
             return self.read_agent(session, cancel=cancel)
-        documents = load(self.ledger)
+        pin, documents = self.pinned_documents()
         statements = documents[self.ledger / "data/card-statements.json"]
         account = session.get("assigned_account")
         if text is not None and not account:
@@ -1210,9 +1292,9 @@ class Statements:
         except ValueError as exc:
             if parsed:
                 problem = (
-                    "A row's date doesn't fit this statement, so nothing was saved. "
+                    "A row’s date doesn’t fit this statement, so nothing was saved. "
                     if isinstance(exc, RowDateError)
-                    else "The printed totals don't add up, so nothing was saved. "
+                    else "The printed totals don’t add up, so nothing was saved. "
                 )
                 session.update(
                     state="couldnt_read",
@@ -1237,7 +1319,7 @@ class Statements:
             ),
             None,
         )
-        start_date = read_manifest(self.ledger).get("startDate")
+        start_date = documents[self.ledger / "ledger.json"].get("startDate")
         # An opening balance already covers pre-start card rows. Use explicit
         # balance-style membership for this import and its subsequent statements;
         # previously filed card summaries and journal comments remain untouched.
@@ -1300,7 +1382,7 @@ class Statements:
                 state="found",
                 opening=opening,
                 plan=checklist,
-                fingerprint=self.current_fingerprint(),
+                fingerprint=pin,
             )
             duplicates = sorted(
                 (
@@ -1460,31 +1542,29 @@ class Statements:
             )
 
             def current():
-                documents = load(self.ledger)
+                pin, documents = self.pinned_documents()
                 meta = documents[self.ledger / "data/accounts.json"]["accounts"][
                     account
                 ]
-                locale = meta.get("locale") or read_manifest(self.ledger).get(
-                    "locale", "en"
-                )
-                return documents, meta, locale
+                locale = meta.get("locale") or documents[
+                    self.ledger / "ledger.json"
+                ].get("locale", "en")
+                return pin, documents, meta, locale
 
-            with self.committed():
-                _, meta, locale = current()
-                source = cited_source(path, meta)
-                statement = verify(s["agent_answer"], source, meta, locale)
+            *_, meta, locale = current()
+            source = cited_source(path, meta)
+            statement = verify(s["agent_answer"], source, meta, locale)
             statement.update(
                 account=account,
                 accountLabel=meta.get("label") or account.split(":")[-1],
                 accountAssigned=True,
             )
-            with ledger_lock(self.settings.ledger), self.committed(fresh=True):
-                documents, *latest = current()
-                if latest != [meta, locale]:
-                    raise ValueError(
-                        "The statement account or locale changed during the reading. Read this file again before continuing."
-                    )
-                self.finish_read(s, statement, account, documents, meta)
+            pin, documents, *latest = current()
+            if latest != [meta, locale]:
+                raise ValueError(
+                    "The statement account or locale changed during the reading. Read this file again before continuing."
+                )
+            self.finish_read(s, statement, account, pin, documents, meta)
         else:
             self.read(s)
         latest = self.get(s["id"], include_discarded=True)
@@ -1591,14 +1671,12 @@ class Statements:
             if s["state"] not in ("found", "review", "failed") or "plan" not in s:
                 raise ValueError("This statement is not ready to apply.")
             if s.get("failure_reason") == "stale_checklist":
-                raise ValueError(
-                    "The ledger changed. Open this statement again to rebuild its checklist."
-                    if "rows" in s.get("statement", {})
-                    else "Upload this statement again to rebuild the checklist."
-                )
+                raise ValueError(self.stale_advice(s))
             if s["plan"].get("match_rule_version", 0) < MATCH_RULE_VERSION:
                 raise ValueError(
                     "Matching rules changed. Open the statement to review it again."
+                    if self.needs_replan(s)
+                    else "Matching rules changed. Upload this statement again."
                 )
             if any(i["needs_user"] and not i["decision"] for i in s["plan"]["items"]):
                 raise ValueError("Decide every row that needs you before applying.")
@@ -1616,13 +1694,13 @@ class Statements:
     def recover_work(self):
         for s in self.all():
             try:
-                self.replan_pending(s, blocking=False)
-            except BlockingIOError:
-                pass  # A later open can upgrade the checklist after the writer finishes.
+                self.replan_pending(s)
             except (OSError, ValueError):
                 logging.getLogger(__name__).exception(
                     "Pending statement checklist could not be refreshed"
                 )
+            if s["state"] == "reading" and s.get("stop_requested"):
+                self.stopped(s)
             if s["state"] == "reading" and s.get("reading_run"):
                 run = s.pop("reading_run")
                 run.update(
@@ -1818,6 +1896,13 @@ class Statements:
                 s.update(error=None, waiting=None)
                 self.put(s)
                 return True
+            if s["state"] == "applied":
+                # The statement is saved: only tidying after it failed. Startup repeats that.
+                logging.getLogger(__name__).exception(
+                    "Filing after a saved statement was deferred"
+                )
+                self.put(s)
+                return True
             if (
                 isinstance(exc, StaleChecklist)
                 and s.get("first_run")
@@ -1846,11 +1931,14 @@ class Statements:
                 if isinstance(exc, StaleChecklist)
                 else "apply_failed"
                 if "plan" in s
-                else "read_failed",
+                else getattr(exc, "failure_reason", "read_failed"),
             )
+            if isinstance(exc, OpeningDiffers):
+                s["opening_gap"] = exc.gap
             self.put(s)
         finally:
             self.in_flight.discard(s["id"])
+            self.stops.close(s["id"])
         return True
 
     def file_others(self, s):
@@ -1911,11 +1999,12 @@ class StatementTransaction(Transaction):
                 if pin:
                     pin.check()
         except ValueError as error:
-            raise StaleChecklist(
-                "The ledger changed. Upload this statement again to rebuild the checklist."
-            ) from error
+            raise self.stale() from error
 
-    def pin_targets(self, target, reconciliation):
+    def stale(self):
+        return StaleChecklist(self.drafts.stale_advice(self.draft))
+
+    def pin_targets(self, target, reconciliation, *, filed=False):
         from statement_commands import file_version
 
         def current():
@@ -1924,6 +2013,8 @@ class StatementTransaction(Transaction):
             } | {"statement-paths": repr((target.resolve(), reconciliation.resolve()))}
 
         expected = {str(path): "missing" for path in (target, reconciliation)}
+        if filed:
+            expected[str(target)] = file_version(target)
         expected["statement-paths"] = repr((target.resolve(), reconciliation.resolve()))
         self.target_inputs = WriteInputs(current, expected=expected)
 

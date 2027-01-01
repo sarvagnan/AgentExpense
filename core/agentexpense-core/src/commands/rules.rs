@@ -38,6 +38,8 @@ enum Action {
     Backfill,
     BillSaved,
     BillRemoved,
+    Skipped,
+    Unskipped,
     #[serde(other)]
     Unknown,
 }
@@ -67,6 +69,31 @@ pub struct State {
     context_fields: Object,
     review: Object,
     bill: Option<BillInput>,
+    skip: Option<Skip>,
+}
+
+/// One due date passed over without a payment: where the rule stood, and where it moves.
+#[derive(Debug, Deserialize)]
+struct Skip {
+    from: Due,
+    to: Due,
+}
+
+#[derive(Debug, Deserialize)]
+struct Due {
+    date: Value,
+    schedule: Value,
+}
+
+impl Due {
+    fn holds(&self, rule: &Value) -> bool {
+        rule["date"] == self.date && rule["schedule"] == self.schedule
+    }
+
+    fn set(self, rule: &mut Value) {
+        rule["date"] = self.date;
+        rule["schedule"] = self.schedule;
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -328,6 +355,44 @@ pub(super) fn plan(
                     rule["removal"] =
                         json!({"date": op.day, "entry-ids": state.ledger.covered(rule)});
                 }
+                Action::Skipped | Action::Unskipped => {
+                    if rule["lifecycle"] != "active" {
+                        return Err(Refusal::new(
+                            "rule_lifecycle",
+                            "Only an active rule can skip a due date.",
+                        ));
+                    }
+                    if !rule["bill"].is_null() {
+                        return Err(Refusal::new(
+                            "saved_bill",
+                            "This rule has a saved bill. Remove the bill first.",
+                        ));
+                    }
+                    if op.action == Action::Skipped {
+                        let skip = state.skip.ok_or_else(missing_facts)?;
+                        if !skip.from.holds(rule) {
+                            return Err(missing_facts());
+                        }
+                        skip.to.set(rule);
+                    } else {
+                        let paid = |due: &Value| {
+                            state.ledger.actual.iter().any(|entry| {
+                                entry["rule"]["id"] == rule["id"]
+                                    && entry["rule"]["occurrence"] == *due
+                            })
+                        };
+                        let skip = state
+                            .skip
+                            .filter(|skip| skip.to.holds(rule) && !paid(&skip.from.date))
+                            .ok_or_else(|| {
+                                Refusal::new(
+                                    "skip_undo",
+                                    "This skip can’t be undone now. The rule or its payments changed after it.",
+                                )
+                            })?;
+                        skip.from.set(rule);
+                    }
+                }
                 Action::Kept => {}
                 ref transition => {
                     rule["lifecycle"] = json!(transition.transition(string(&rule["lifecycle"]))?);
@@ -462,4 +527,123 @@ pub(super) fn plan(
 
 fn unknown_rule() -> Refusal {
     Refusal::new("unknown_rule", "Unknown rule")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOVEMBER: &str = "2026-11-30";
+    const DECEMBER: &str = "2026-12-31";
+    const JANUARY: &str = "2027-01-31";
+
+    fn due(date: &str) -> Value {
+        json!({"date": date, "schedule": {"every": "month", "from": date, "interval": 1, "anchor-day": 31}})
+    }
+
+    fn rule(date: &str) -> Value {
+        let mut rule = new_rule();
+        rule["id"] = json!("rule");
+        rule["description"] = json!("Willow club");
+        rule["date"] = json!(date);
+        rule["schedule"] = due(date)["schedule"].clone();
+        rule
+    }
+
+    fn act(
+        action: &str,
+        rule: &Value,
+        (from, to): (&str, &str),
+        paid: &[&str],
+        stale: bool,
+    ) -> Result<Plan, Refusal> {
+        let actual: Vec<_> = paid
+            .iter()
+            .map(|date| json!({"id": date, "rule": {"id": "rule", "occurrence": date}}))
+            .collect();
+        let operation = json!({"action": action, "rule_id": "rule", "selected_ids": null,
+                               "request_hash": "hash", "day": "2026-12-31", "stale": stale});
+        let snapshot = json!({"versions": {}, "documents": {}, "rules": {
+            "ledger": {"actual": actual, "rules": [rule], "accounts": {}, "points": [], "words": {}},
+            "form": null, "used_ids": [], "context_fields": {}, "review": {},
+            "skip": {"from": due(from), "to": due(to)},
+        }});
+        let context = json!({"time": "2026-12-31T10:00:00+00:00", "actor": "user",
+                             "operation_id": "operation", "audit_id": "audit"});
+        plan(
+            serde_json::from_value(operation).unwrap(),
+            serde_json::from_value(snapshot).unwrap(),
+            serde_json::from_value(context).unwrap(),
+        )
+    }
+
+    fn refused(result: Result<Plan, Refusal>) -> &'static str {
+        result.expect_err("a refusal").code
+    }
+
+    #[test]
+    fn a_skip_moves_only_the_due_date_and_undo_returns_it() {
+        let before = rule(DECEMBER);
+        let skip = (DECEMBER, JANUARY);
+        let plan = act("skipped", &before, skip, &[NOVEMBER], false).unwrap();
+        let after = rule(JANUARY);
+        assert_eq!(
+            plan.documents,
+            Object::from_iter([(FORECAST.into(), json!([after]))])
+        );
+        assert_eq!(
+            plan.message.as_deref().unwrap().lines().next(),
+            Some("Rules: skipped")
+        );
+        let changes = json!([{"id": "rule", "before": before, "after": after}]);
+        assert_eq!(plan.audit.len(), 1);
+        assert_eq!(plan.audit[0]["rule_action"], "skipped");
+        assert_eq!(plan.audit[0]["rule_changes"], changes);
+        let plan = act("unskipped", &after, skip, &[NOVEMBER], false).unwrap();
+        assert_eq!(plan.documents[FORECAST], json!([before]));
+        assert_eq!(plan.audit[0]["rule_action"], "unskipped");
+    }
+
+    #[test]
+    fn a_skip_needs_an_active_rule_without_a_bill_at_the_version_shown() {
+        let skip = (DECEMBER, JANUARY);
+        for (action, date) in [("skipped", DECEMBER), ("unskipped", JANUARY)] {
+            for lifecycle in ["paused", "ended", "removed"] {
+                let mut rule = rule(date);
+                rule["lifecycle"] = json!(lifecycle);
+                assert_eq!(
+                    refused(act(action, &rule, skip, &[], false)),
+                    "rule_lifecycle"
+                );
+            }
+            let mut billed = rule(date);
+            billed["bill"] = json!({"amount": "40.00", "occurrence": date});
+            assert_eq!(
+                refused(act(action, &billed, skip, &[], false)),
+                "saved_bill"
+            );
+            assert_eq!(
+                refused(act(action, &rule(date), skip, &[], true)),
+                "stale_rule"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_is_refused_once_the_schedule_or_the_skipped_date_is_settled() {
+        let skip = (DECEMBER, JANUARY);
+        // A payment for the skipped date leaves the next due date alone.
+        let paid = act("unskipped", &rule(JANUARY), skip, &[DECEMBER], false);
+        assert_eq!(refused(paid), "skip_undo");
+        // A later skip or payment moved the rule on.
+        let later = act("unskipped", &rule("2027-02-28"), skip, &[], false);
+        assert_eq!(refused(later), "skip_undo");
+        // An edit kept the date and changed how often it repeats.
+        let mut edited = rule(JANUARY);
+        edited["schedule"]["interval"] = json!(3);
+        assert_eq!(
+            refused(act("unskipped", &edited, skip, &[], false)),
+            "skip_undo"
+        );
+    }
 }

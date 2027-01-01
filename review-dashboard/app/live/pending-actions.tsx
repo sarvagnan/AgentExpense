@@ -190,6 +190,7 @@ export function PendingActions() {
           for (const [path, field, key] of [
             ["settings/name", "name", "name"],
             ["settings/default-currency", "currency", "currency"],
+            ["settings/time-zone", "zone", "timeZone"],
           ] as const)
             if (
               detail.path === path &&

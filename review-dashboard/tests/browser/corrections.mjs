@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { fixtureFile, apiGet, networkIdle } from "./idle.mjs";
+import { fixtureFile, apiGet, freshRules, networkIdle } from "./idle.mjs";
+import { formatCalendarDate } from "../../scripts/date-time.mjs";
 
 export async function runCorrections({
   page,
@@ -41,11 +42,11 @@ export async function runCorrections({
   });
   await expect(guess.getByLabel("Payment date")).toHaveValue(yesterday);
   await expect(guess).toContainText("(yesterday)");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
   await page.mouse.move(1, 1);
   await snap("usual-typed-date");
   await guess.getByLabel("Payment date").fill("");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeDisabled();
   await guess.getByLabel("Payment date").fill(yesterday);
   await guess.getByRole("button", { name: "Not this", exact: true }).click();
   await expect(guess).toHaveCount(0);
@@ -60,7 +61,10 @@ export async function runCorrections({
   await page.reload();
   await expect(words).toHaveValue("Birch rent yesterday please");
   await expect(guess).toHaveCount(0);
-  await page.evaluate(() => localStorage.removeItem("ledger-add-v1"));
+  await page.evaluate(() => {
+    localStorage.removeItem("ledger-add-v1");
+    sessionStorage.removeItem("ledger-add-v1");
+  });
   await page.reload();
   await expect(words).toHaveValue("Birch rent yesterday please");
   await expect(guess).toHaveCount(0);
@@ -81,8 +85,8 @@ export async function runCorrections({
   await resetDrafts({ persona, empty: true });
   await go("add/");
   await words.fill("Birch rent yesterday");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   let added;
   await expect
     .poll(
@@ -105,20 +109,22 @@ export async function runCorrections({
   await expect(form.locator('section[aria-label="Saved sources"]:not(:has(input))')).toHaveCount(0);
   await expect(form).toContainText("No changes yet");
   await form.getByLabel("Description", { exact: true }).fill("Birch rent corrected");
+  await form.getByText("More details", { exact: true }).click();
   await form.getByLabel("Reason (optional)").fill("Receipt confirmed the description");
+  await form.getByRole("button", { name: "Show all postings", exact: true }).click();
   // posting accounts read as the app names them (values stay paths); one row per posting with a quiet remove.
   const postings = await form.locator(".hand-posting").evaluateAll((sets) =>
     sets.map((set) => {
-      const select = set.querySelector("select"),
-        row = set.querySelector("input:not([type=checkbox])").getBoundingClientRect(),
+      const account = set.querySelector(".account-picker-input"),
+        row = set.querySelector(".hand-amount input").getBoundingClientRect(),
         remove = set.querySelector(".hand-remove");
       return {
-        value: select?.value,
-        shown: select?.selectedOptions[0]?.textContent,
+        value: account?.title,
+        shown: account?.value,
         remove: remove?.getAttribute("aria-label"),
         removeText: remove?.textContent,
         amountTop: row.top,
-        selectTop: select?.getBoundingClientRect().top,
+        selectTop: account?.getBoundingClientRect().top,
       };
     }),
   );
@@ -189,12 +195,11 @@ export async function runCorrections({
     await expect(details).toBeVisible();
     await details.getByRole("button", { name: "Edit" }).click();
     await expect(form.getByLabel("Description", { exact: true })).toHaveValue(savedName);
-    await form.getByText("Payment and order numbers", { exact: true }).click();
+    await form.getByText("More details", { exact: true }).click();
     await expect(form.getByLabel("Payment reference", { exact: true })).toHaveValue("PAY-42");
     await expect(form.getByLabel("Order or invoice numbers (one per line)")).toHaveValue(
       "ORDER-12\nINVOICE-42",
     );
-    await form.getByText("Payment and order numbers", { exact: true }).click();
     // Edit entry keeps the view it came from selected, never Queue.
     const label = view === "explorer" ? "Explorer" : "Journal",
       wide = (page.viewportSize()?.width || 0) > 760;
@@ -235,6 +240,46 @@ export async function runCorrections({
     await details.getByRole("button", { name: "Close details" }).click();
   }
   record("6d correction from Drafts, Explorer and Journal with saved identity and Back targets");
+  await go("add/");
+  const laterWords = "Birch rent 110 " + seed.currency;
+  await words.fill(laterWords);
+  await guess.getByLabel("Payment date").fill("2026-12-10");
+  await guess.getByLabel("Update the rule too", { exact: true }).check();
+  await page.getByRole("button", { name: "Add as usual", exact: true }).click();
+  let later;
+  await expect
+    .poll(
+      async () => {
+        later = (await get("drafts?include_added=true")).find((d) => d.text === laterWords);
+        return later?.state;
+      },
+      { timeout: 30000 },
+    )
+    .toBe("added");
+  assert.equal(later.result.next_due, "2027-01-10");
+  assert.equal(added.result.next_due, "2026-12-02");
+  await go("queue/?correct=" + later.result.entry_id);
+  // The short form has one amount for both sides.
+  await form
+    .getByLabel("Amount", { exact: true })
+    .fill(String(Math.abs(Number(originalAmount) * 2)));
+  await save.click();
+  const dateLabel = formatCalendarDate(
+    added.result.next_due,
+    undefined,
+    await page.evaluate(() => navigator.language),
+  );
+  await expect(
+    form.getByRole("alert").filter({ hasText: "This will unlink the payment" }),
+  ).toContainText("Next due " + dateLabel);
+  await form.getByRole("button", { name: "Save anyway" }).click();
+  await expect(page.getByText("Correction saved", { exact: true })).toBeVisible({ timeout: 30000 });
+  const rules = await freshRules(expect, get);
+  assert.equal(
+    rules.rules.find((rule) => rule.id === seed.rules[0].id).date,
+    added.result.next_due,
+  );
+  record("correction shows and saves the due date from before the payment moved it");
   await quiesce();
   const locked = await control("correction-statement", {});
   await go("explorer/?month=2026-11&entry=" + locked.entry_id);
@@ -242,6 +287,8 @@ export async function runCorrections({
   await expect(form).toContainText(
     "Amounts, currencies, costs, posting count and paying accounts are locked",
   );
+  const allPostings = form.getByRole("button", { name: "Show all postings", exact: true });
+  if (await allPostings.count()) await allPostings.click();
   for (const input of await form.getByLabel("Amount", { exact: true }).all())
     await expect(input).toHaveAttribute("readonly", "");
   for (const input of await form.getByLabel("Currency", { exact: true }).all())
@@ -312,8 +359,8 @@ export async function runCorrections({
     .getByLabel("Upload files", { exact: true })
     .setInputFiles({ name: "Willow-receipt.png", mimeType: "image/png", buffer: receipt });
   await expect(page.locator(".pending-upload")).toHaveCount(0);
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   await expect
     .poll(
       async () => {
@@ -365,7 +412,7 @@ export async function runCorrections({
   await expect(question).toContainText("Entry kept. Receipt notes saved.", { timeout: 180000 });
   record("6d usual saves first, reads filed receipt afterwards and records the owner choice");
   await go("queue/?correct=" + added.result.entry_id);
-  await form.getByText("Payment and order numbers", { exact: true }).click();
+  await form.getByText("More details", { exact: true }).click();
   const payment = form.getByLabel("Payment reference", { exact: true });
   await expect(payment).toHaveValue("willow-receipt-reference");
   await form.getByRole("button", { name: "Move to order or invoice numbers" }).click();
@@ -395,7 +442,7 @@ export async function runCorrections({
     .getByLabel("Upload files", { exact: true })
     .setInputFiles({ name: "Lantern-receipt.png", mimeType: "image/png", buffer: receipt });
   await expect(page.locator(".pending-upload")).toHaveCount(0);
-  const add = guess.getByRole("button", { name: "Add as usual" });
+  const add = page.getByRole("button", { name: "Add as usual" });
   await expect(add).toBeEnabled();
   await add.click();
   const card = page

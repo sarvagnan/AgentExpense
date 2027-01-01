@@ -11,12 +11,20 @@ import {
 } from "../review/weekly-issue";
 import { ReviewEvidence } from "../review/weekly-history";
 import { issueHref, type ReviewItem, type ReviewLink } from "../review/weekly-api";
+import { EffectAction } from "../review/effect-action";
 import { discardEdit, editSaveReason, prepareFixRetry, runFixRetry } from "./edit-recovery";
 import { subscribeWrites } from "./direct-writes";
 import { useCommittedError } from "./write-completion";
 import { ActionFeedback } from "./pending-actions";
 import { accountFieldLabel } from "../account-labels";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent,
+} from "react";
 import { dashboard } from "../data";
 import { fetchAddPatterns } from "./add-patterns";
 import { buildDraftPieces, mentionsPoints, type PatternData } from "./builder";
@@ -35,17 +43,25 @@ import {
   dayLabel,
 } from "../ui";
 import { formatCalendarDate, formatTimestamp } from "../date-time";
-import { api, ApiError, isRemoved, type Draft } from "./api";
+import { api, ApiError, isRemoved, isStopped, request, type Draft } from "./api";
+import type { Limits } from "./retention-notice";
 import { AgentNotice, agentBlocked, ReviewerRetry, FallbackNotice } from "./agent-status";
 import { AgentProgress } from "./agent-progress";
 import { BalanceNotice } from "./balance-refusal";
 import { useAnswer } from "./answers";
+import { failureText, readableDates, ruleQuestionText } from "./plain-text";
 import HandFinish, { LedgerFixNotice } from "./hand-finish";
 import ReceiptReading from "./receipt-reading";
 import Correction from "./correction";
 import CurrencyForm from "./currency-form";
 import StatementDetail from "./statement-detail";
-import { statementHref, type StatementQueueItem, type StatementSession } from "./statements-api";
+import {
+  isStoppedReading,
+  statementHref,
+  type StatementQueueItem,
+  type StatementSession,
+} from "./statements-api";
+import { StopAgent } from "./stop-agent";
 import { FilePreview } from "./file-preview";
 import { StatementHandover } from "./statement-handover";
 import { LABELS, SOURCES } from "./builder";
@@ -66,7 +82,9 @@ export const draftStatus = (d: Draft) =>
         : d.state === "queued"
           ? "Next"
           : d.state === "failed"
-            ? "Failed"
+            ? d.stopped
+              ? "Stopped"
+              : "Failed"
             : d.words?.state === "changes"
               ? "To check"
               : d.words?.state === "cannot"
@@ -224,6 +242,11 @@ function lastWordsEdit(
   );
 }
 
+const finishEffect = "Opens a form for you to check and add the entry yourself.";
+const answerEffect = "The agent reads it, then adds the entry or asks again.";
+const stopEffect = "Ends the agent’s work. Your words, files and answers are kept.";
+const retryEffect = "The agent starts again with the same words and files.";
+
 export function DraftDetail({
   draft: d,
   onAction,
@@ -245,6 +268,7 @@ export function DraftDetail({
     openedAs = useRef(d.state).current,
     [hand, setHand] = useState(initialEditing),
     [text, setText] = useState(() => latestWords(d)),
+    [answerMissing, setAnswerMissing] = useState(false),
     [busy, setBusy] = useState(false),
     [preparingDiscard, setPreparingDiscard] = useState(false),
     [error, setError] = useCommittedError(
@@ -256,6 +280,18 @@ export function DraftDetail({
     [, refreshWrites] = useState(0),
     [passwords, setPasswords] = useState<Record<string, string>>({}),
     [retryPasswordsNeeded, setRetryPasswordsNeeded] = useState<string[]>();
+  const [trashDays, setTrashDays] = useState<number>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void request<Limits>("settings/retention", {
+      conditional: true,
+      signal: controller.signal,
+    }).then(
+      (limits) => setTrashDays(limits.trash_days),
+      () => {},
+    );
+    return () => controller.abort();
+  }, []);
   const lockedReceipts = d.files.filter(
     (file) =>
       !d.finished_by && (retryPasswordsNeeded ?? d.receipt_passwords_needed)?.includes(file.id),
@@ -379,18 +415,19 @@ export function DraftDetail({
     const result = d.correction ? await discardEdit(d, { discard: send }) : await send();
     if (result?.trashed === false) return false;
     wordsEdits.delete(d.id);
-    answer.clear(true);
+    answer.clear("discarded");
   }
   const discardNotice = preparingDiscard ? "Accepted. Keeping your edits…" : undefined;
   const discard = (
-    <button
+    <EffectAction
+      effect={`Moves this item to Trash ${trashDays ? `for ${plural(trashDays, "day")}` : "for the time set in Settings"}. ${d.correction ? "Your saved entry stays as it is." : "No entry is recorded."}`}
       className="button destructive"
       disabled={busy || d.state === "working" || !!saveReason}
       aria-describedby={saveReason ? `discard-save-${d.id}` : undefined}
       onClick={() => void act(discardCurrent, "Item moved to Trash.")}
     >
       {d.ledger_fix ? "Discard proposal" : "Discard"}
-    </button>
+    </EffectAction>
   );
   const feedback = (
     <>
@@ -404,14 +441,61 @@ export function DraftDetail({
       />
     </>
   );
-  const sendAnswer = (event: FormEvent) => {
+  const sendAnswer = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!answer.text.trim()) {
+      setAnswerMissing(true);
+      event.currentTarget.querySelector<HTMLElement>("select, textarea")?.focus();
+      return;
+    }
     void act(async () => {
       await answer.flush();
       await api.answer(d.id, answer.text);
-      answer.clear();
+      answer.clear("sent");
     }, "Answer sent.");
   };
+  const answerField = {
+    className: "field",
+    value: answer.text,
+    disabled: busy,
+    "aria-invalid": answerMissing || undefined,
+    "aria-describedby": `answer-note-${d.id}`,
+    onChange: (event: ChangeEvent<HTMLSelectElement | HTMLTextAreaElement>) => {
+      setAnswerMissing(false);
+      answer.set(event.target.value);
+    },
+  };
+  // One line, always there, so neither typing nor sending moves the buttons under it.
+  const answerProblem = answerMissing
+    ? paymentQuestion
+      ? "Choose an account first."
+      : "Write an answer first."
+    : answer.error;
+  const answerNote = (
+    <p
+      key={answerProblem ? "problem" : "note"}
+      id={`answer-note-${d.id}`}
+      className="live-hint answer-note"
+      role={answerProblem ? "alert" : undefined}
+    >
+      {answerProblem ||
+        (!answer.text
+          ? "Your answer is kept until you send it."
+          : answer.serverSaved
+            ? "Answer saved to Queue"
+            : "Answer kept on this device")}
+    </p>
+  );
+  const stop = (
+    <StopAgent
+      attempt={d.queued_at || ""}
+      requested={d.stop_requested}
+      saving={!!d.proposal && !d.ledger_fix}
+      effect={d.ledger_fix ? "Ends the agent’s work. Nothing is changed." : stopEffect}
+      stop={(attempt) => api.stop(d.id, attempt)}
+      onAction={onAction}
+    />
+  );
   // A correction saved before this page opened it: nothing left to edit.
   if (d.correction && openedAs === "added")
     return (
@@ -447,16 +531,14 @@ export function DraftDetail({
               correction.
             </p>
             <div className="notice-actions">
-              <a className="button" href={href}>
-                {d.ledger_fix.entry_id ? "Open current entry" : "Open Explorer"}
-              </a>
-              <button
+              <EffectAction
                 className="button"
-                disabled={busy}
-                onClick={() => void act(discardCurrent, "Proposal discarded.")}
+                href={href}
+                effect="Shows the saved entries so you can open a new edit."
               >
-                Discard proposal
-              </button>
+                {d.ledger_fix.entry_id ? "Open current entry" : "Open Explorer"}
+              </EffectAction>
+              {discard}
             </div>
           </div>
           {error && <p role="alert">{error}</p>}
@@ -483,18 +565,17 @@ export function DraftDetail({
           <section className="queue-next" aria-label="Next step">
             {saveNotice}
             <div role="status">
-              <strong>
-                {d.state === "working" ? "The agent is proposing a fix" : "In the queue"}
-              </strong>
+              <p>
+                {d.state === "working"
+                  ? "The agent is preparing a fix for you to check."
+                  : "The fix is waiting for the agent to start."}
+              </p>
               <p>
                 {d.waiting ||
                   `${d.ledger_fix.title}. The proposal opens in Edit entry for you to check; nothing changes until you save it.`}
               </p>
             </div>
-            <div className="detail-footer">
-              {discard}
-              <span />
-            </div>
+            <div className="detail-footer">{d.state === "working" ? stop : discard}</div>
             {feedback}
           </section>
         </div>
@@ -524,7 +605,9 @@ export function DraftDetail({
             <p>
               {d.ledger_fix
                 ? d.state === "failed"
-                  ? "The agent couldn’t finish this proposal. Retry, or continue editing to make the correction yourself."
+                  ? d.stopped
+                    ? "You stopped the agent. Retry, or continue editing to make the correction yourself."
+                    : "The agent couldn’t finish this proposal. Retry, or continue editing to make the correction yourself."
                   : "This proposal has not been saved. Continue editing to check it and any changes you kept."
                 : "These edits have not been saved. Continue editing to check and save these changes."}
             </p>
@@ -559,17 +642,23 @@ export function DraftDetail({
             {discard}
             <span className="footer-actions">
               {d.ledger_fix && d.state === "failed" && d.ledger_fix.state !== "resolved" && (
-                <button
+                <EffectAction
+                  effect="Asks the agent to prepare the fix again."
                   className="button"
                   disabled={busy || blocked}
                   onClick={() => void retryFix()}
                 >
                   Retry
-                </button>
+                </EffectAction>
               )}
-              <button className="button primary" disabled={busy} onClick={() => setHand(true)}>
+              <EffectAction
+                effect="Opens the saved draft so you can check and save the changes."
+                className="button primary"
+                disabled={busy}
+                onClick={() => setHand(true)}
+              >
                 Continue editing
-              </button>
+              </EffectAction>
             </span>
           </div>
           {error && <p role="alert">{error}</p>}
@@ -587,14 +676,16 @@ export function DraftDetail({
                 <p>The agent’s new proposal will replace your changes.</p>
               </div>
               <div className="alert-actions hand-cancel-actions">
-                <button
+                <EffectAction
+                  effect="Closes this message and keeps your edits."
                   className="button keep-fix-changes"
                   disabled={busy}
                   onClick={() => setRetryPrepared(null)}
                 >
                   Keep my changes
-                </button>
-                <button
+                </EffectAction>
+                <EffectAction
+                  effect="Replaces your edits with a new proposal."
                   className="button primary"
                   disabled={busy}
                   onClick={() =>
@@ -608,7 +699,7 @@ export function DraftDetail({
                   }
                 >
                   Ask the agent again
-                </button>
+                </EffectAction>
               </div>
             </Dialog>
           )}
@@ -635,6 +726,38 @@ export function DraftDetail({
       </div>
       <div className="panel-body draft-detail-body">
         <section className="queue-next" aria-label="Next step">
+          <p>
+            {d.receipt_reading
+              ? ["question", "failed"].includes(d.receipt_reading.state)
+                ? "The payment is saved. Its receipt needs your decision."
+                : "The payment is saved. The agent is reading its receipt."
+              : d.statement_file && !d.handover_session
+                ? "The agent found a statement. Open it to check its payments."
+                : d.state === "editing"
+                  ? "Your draft is saved in Queue. Send it when you’re ready."
+                  : d.refusal
+                    ? "The payment couldn’t be added. Check the account or date to continue."
+                    : d.currency_request
+                      ? "The agent needs the amount and currency before adding this entry."
+                      : d.state === "question"
+                        ? d.account_question
+                          ? "The entry is ready to add once you approve its new accounts."
+                          : d.rule_question?.index === d.questions.length - 1
+                            ? "The payment differs from your usual rule. Choose how to record it."
+                            : "The agent needs your answer before it can add this entry."
+                        : d.state === "failed"
+                          ? d.stopped
+                            ? "You stopped the agent. Retry or finish it yourself."
+                            : "The agent couldn’t finish this item. Retry or finish it yourself."
+                          : d.state === "working"
+                            ? "The agent is reading this item. It will ask if it needs help."
+                            : d.state === "added"
+                              ? "This item is finished. There is nothing left to do."
+                              : "This item is waiting for the agent to start."}
+          </p>
+          {!d.receipt_reading && d.state !== "added" && (
+            <p className="live-hint">Nothing is recorded until the entry is added.</p>
+          )}
           {saveNotice}
           {["question", "failed"].includes(d.receipt_reading?.state || "") ? (
             <ReceiptReading draft={d} onAction={onAction} />
@@ -646,10 +769,10 @@ export function DraftDetail({
             </>
           ) : d.state === "editing" ? (
             <>
-              <p>Send when you are ready.</p>
               <div className="detail-footer">
                 {discard}
-                <button
+                <EffectAction
+                  effect="Puts this draft in line for the agent to read."
                   className="button primary"
                   disabled={busy || blocked || (!text.trim() && !d.files.length)}
                   onClick={() =>
@@ -666,15 +789,21 @@ export function DraftDetail({
                   }
                 >
                   Send to the agent
-                </button>
+                </EffectAction>
               </div>
             </>
           ) : d.refusal ? (
             <BalanceNotice refusal={d.refusal}>
-              <button className="button" disabled={busy} onClick={() => setHand(true)}>
+              <EffectAction
+                effect={finishEffect}
+                className="button"
+                disabled={busy}
+                onClick={() => setHand(true)}
+              >
                 Finish it yourself
-              </button>
-              <button
+              </EffectAction>
+              <EffectAction
+                effect="Opens a reply where you can give a different account or date."
                 className="button"
                 disabled={busy}
                 onClick={() =>
@@ -685,18 +814,13 @@ export function DraftDetail({
                 }
               >
                 Answer the agent
-              </button>
+              </EffectAction>
               {discard}
             </BalanceNotice>
           ) : d.currency_request ? (
             <CurrencyForm draft={d} onSaved={onAction} blocked={blocked} discard={discard} />
           ) : d.state === "question" && d.account_question ? (
             <div className="account-question">
-              <p>
-                <strong>
-                  {question?.question || "The agent needs new accounts for this entry."}
-                </strong>
-              </p>
               <h3>Create these accounts?</h3>
               <ul className="account-question-list">
                 {d.account_question.accounts.map((a) => (
@@ -723,15 +847,17 @@ export function DraftDetail({
               </ul>
               <div className="detail-footer">
                 {discard}
-                <button
+                <EffectAction
+                  effect={finishEffect}
                   className="button"
                   type="button"
                   disabled={busy}
                   onClick={() => setHand(true)}
                 >
                   Finish it yourself
-                </button>
-                <button
+                </EffectAction>
+                <EffectAction
+                  effect="Creates the listed accounts and adds this entry."
                   className="button primary"
                   disabled={busy}
                   onClick={() =>
@@ -742,34 +868,26 @@ export function DraftDetail({
                   }
                 >
                   Create and add
-                </button>
+                </EffectAction>
               </div>
               <details className="answer-differently">
                 <summary>Answer the agent instead</summary>
                 <form className="draft-question" onSubmit={sendAnswer}>
                   <label>
                     <span className="field-label">Your answer</span>
-                    <textarea
-                      className="field"
-                      rows={3}
-                      value={answer.text}
-                      onChange={(e) => answer.set(e.target.value)}
-                      disabled={busy}
-                    />
+                    <textarea rows={3} {...answerField} />
                   </label>
-                  <p className="live-hint">
-                    {answer.text
-                      ? answer.serverSaved
-                        ? "Answer saved to Queue"
-                        : "Answer kept on this device"
-                      : ""}
-                  </p>
-                  {answer.error && <p role="alert">{answer.error}</p>}
+                  {answerNote}
                   <div className="detail-footer">
                     <span />
-                    <button className="button" disabled={busy || blocked || !answer.text.trim()}>
+                    <EffectAction
+                      type="submit"
+                      effect={answerEffect}
+                      className="button"
+                      disabled={busy || blocked}
+                    >
                       Send answer
-                    </button>
+                    </EffectAction>
                   </div>
                 </form>
               </details>
@@ -777,13 +895,18 @@ export function DraftDetail({
           ) : d.state === "question" && d.rule_question?.index === d.questions.length - 1 ? (
             <div className="draft-question">
               <p>
-                <strong>{question?.question}</strong>
+                <strong>{ruleQuestionText(question?.question || "")}</strong>
               </p>
               <div className="detail-footer">
                 {discard}
                 <span className="footer-actions">
                   {["This payment only", "Update the rule too"].map((choice) => (
-                    <button
+                    <EffectAction
+                      effect={
+                        choice === "This payment only"
+                          ? "Adds the payment and keeps the rule’s usual amount and date."
+                          : "Adds the payment and uses its changes for future payments."
+                      }
                       key={choice}
                       className="button"
                       disabled={busy || blocked}
@@ -795,7 +918,7 @@ export function DraftDetail({
                       }
                     >
                       {choice}
-                    </button>
+                    </EffectAction>
                   ))}
                 </span>
               </div>
@@ -820,7 +943,7 @@ export function DraftDetail({
                       different < 0
                         ? entry.date !== other.date
                           ? "Save for " + dayLabel(entry.date)
-                          : "Save " + expense.amount + " " + expense.commodity
+                          : "Save " + commodityAmount(Number(expense.amount), expense.commodity)
                         : (different === 0 ? "Save under " : "Record payment from ") +
                           accountFieldLabel(
                             entry.postings[different].account,
@@ -832,7 +955,7 @@ export function DraftDetail({
                           {entry.description} · {dayLabel(entry.date)}
                         </strong>
                         <p>
-                          {expense.amount} {expense.commodity} ·{" "}
+                          {commodityAmount(Number(expense.amount), expense.commodity)} ·{" "}
                           {accountFieldLabel(expense.account, dashboard.meta.accounts)} ·{" "}
                           {accountFieldLabel(payer.account, dashboard.meta.accounts)}
                         </p>
@@ -844,7 +967,8 @@ export function DraftDetail({
                         ) : null}
                         {!!entry.notes.length && <p>{entry.notes.join(" · ")}</p>}
                         {!!proposal.doubts.length && <p>Check · {proposal.doubts.join(" · ")}</p>}
-                        <button
+                        <EffectAction
+                          effect="Saves this entry without another agent reply."
                           className="button primary"
                           type="button"
                           disabled={busy || !!answer.text.trim()}
@@ -856,7 +980,7 @@ export function DraftDetail({
                           }
                         >
                           {action}
-                        </button>
+                        </EffectAction>
                       </div>
                     );
                   })}
@@ -869,60 +993,44 @@ export function DraftDetail({
                     : question?.question || "The agent needs more information."}
                 </strong>
                 {paymentQuestion ? (
-                  <select
-                    className="field"
-                    value={answer.text}
-                    onChange={(e) => answer.set(e.target.value)}
-                    disabled={busy}
-                  >
+                  <select {...answerField}>
                     <option value="">Choose an account</option>
                     {payerOptions.map(([a, m]) => (
                       <option key={a} value={a}>
-                        {m.label || a.split(":").at(-1)} ({m.currency})
+                        {accountFieldLabel(a, dashboard.meta.accounts)} ({m.currency})
                       </option>
                     ))}
                   </select>
                 ) : (
-                  <textarea
-                    className="field"
-                    rows={3}
-                    value={answer.text}
-                    onChange={(e) => answer.set(e.target.value)}
-                    disabled={busy}
-                  />
+                  <textarea rows={3} {...answerField} />
                 )}
               </label>
-              <p className="live-hint">
-                {answer.text
-                  ? answer.serverSaved
-                    ? "Answer saved to Queue"
-                    : "Answer kept on this device"
-                  : ""}
-              </p>
-              {answer.error && <p role="alert">{answer.error}</p>}
+              {answerNote}
               <div className="detail-footer">
                 {discard}
-                <button
+                <EffectAction
+                  effect={finishEffect}
                   className="button"
                   type="button"
                   disabled={busy}
                   onClick={() => setHand(true)}
                 >
                   Finish it yourself
-                </button>
-                <button
+                </EffectAction>
+                <EffectAction
+                  type="submit"
+                  effect={answerEffect}
                   className="button primary"
-                  disabled={busy || blocked || !answer.text.trim()}
+                  disabled={busy || blocked}
                 >
                   Send answer
-                </button>
+                </EffectAction>
               </div>
             </form>
           ) : d.state === "failed" ? (
             <>
-              <strong>The agent couldn’t finish this item.</strong>
               <p>Your words and files are kept.</p>
-              {d.error && <p>{d.error}</p>}
+              {failureText(d.error) && <p>{failureText(d.error)}</p>}
               {lockedReceipts.map((file) => (
                 <label key={file.id}>
                   <span className="field-label">Password for {file.original_name}</span>
@@ -941,10 +1049,15 @@ export function DraftDetail({
               <div className="detail-footer">
                 {discard}
                 <span className="footer-actions">
-                  <button className="button" onClick={() => setHand(true)}>
+                  <EffectAction
+                    effect={finishEffect}
+                    className="button"
+                    onClick={() => setHand(true)}
+                  >
                     Finish it yourself
-                  </button>
-                  <button
+                  </EffectAction>
+                  <EffectAction
+                    effect={retryEffect}
                     className="button primary"
                     disabled={busy || blocked || lockedReceipts.some((file) => !passwords[file.id])}
                     onClick={() =>
@@ -969,25 +1082,31 @@ export function DraftDetail({
                     }
                   >
                     Retry
-                  </button>
+                  </EffectAction>
                 </span>
               </div>
             </>
           ) : (
-            <div role="status">
-              <strong>{d.state === "working" ? "The agent is reading it" : "In the queue"}</strong>
-              <p>{d.waiting || "You can leave this page. Work continues on the server."}</p>
+            <>
+              <p role="status">
+                {d.waiting || "You can leave this page. Work continues on the server."}
+              </p>
+              {d.state === "working" && <div className="detail-footer">{stop}</div>}
               {d.state === "queued" && (
                 <div className="detail-footer">
                   {discard}
                   <span className="footer-actions">
-                    <button className="button" onClick={() => setHand(true)}>
+                    <EffectAction
+                      effect={finishEffect}
+                      className="button"
+                      onClick={() => setHand(true)}
+                    >
                       Finish it yourself
-                    </button>
+                    </EffectAction>
                   </span>
                 </div>
               )}
-            </div>
+            </>
           )}
 
           {d.state === "working" && progressPoll && (
@@ -1058,7 +1177,7 @@ export function DraftDetail({
               .filter((q) => q.answer !== null)
               .map((q, i) => (
                 <div className="earlier-answer" key={i}>
-                  <p>{q.question}</p>
+                  <p>{ruleQuestionText(q.question)}</p>
                   <p>
                     <strong>You:</strong> {q.answer}
                   </p>
@@ -1118,6 +1237,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
     [correct] = useQueryState("correct", ""),
     [edit] = useQueryState("edit", ""),
     [back] = useQueryState("back", ""),
+    [finishReview] = useQueryState("finish_review", ""),
     [session] = useQueryState("session", ""),
     [filed] = useQueryState("filed", ""),
     [check] = useQueryState("check", "");
@@ -1263,7 +1383,8 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
     const context = live.review?.items.find(
       (finding) => finding.id === fromReview && finding.heading?.id === correct,
     );
-    function returnToQueue(saved?: boolean) {
+    const doubtVersion = /^[a-f0-9]{64}$/.test(finishReview) ? finishReview : undefined;
+    function returnToQueue(saved?: boolean, finishedDoubt?: boolean) {
       if (
         target.origin !== location.origin ||
         !target.pathname.startsWith(import.meta.env.BASE_URL)
@@ -1280,7 +1401,9 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
         target.searchParams.has("check") ||
         target.searchParams.has("review_issue_id");
       window.location.assign(
-        target.pathname + (keepSearch && !target.searchParams.has("correct") ? target.search : ""),
+        target.pathname +
+          (keepSearch && !target.searchParams.has("correct") ? target.search : "") +
+          (finishedDoubt ? target.hash : ""),
       );
     }
     return (
@@ -1288,7 +1411,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
         <PageHeader title="Edit entry" />
         {context && !reviewLink && (
           <aside className="panel panel-body weekly-next" aria-label="Review context">
-            <h3>{context.finding_title || reviewItemTitle(context)}</h3>
+            <h3>{readableDates(context.finding_title || reviewItemTitle(context))}</h3>
             <p>
               <FindingText item={context} text={context.note} />
             </p>
@@ -1321,6 +1444,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
               : undefined
           }
           review={reviewLink}
+          finishReview={doubtVersion}
           backLabel={
             reviewLink || context ? "Back to review item" : back ? "Back" : "Back to Queue"
           }
@@ -1338,11 +1462,13 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
           ? ["Applying", "working"]
           : s.state === "agent_waiting"
             ? ["Waiting", "queued"]
-            : ["found", "review"].includes(s.state)
-              ? ["Decisions", "question"]
-              : ["wrong_file", "couldnt_read", "failed"].includes(s.state)
-                ? ["Failed", "failed"]
-                : ["Question", "question"];
+            : isStoppedReading(s)
+              ? ["Stopped", "stopped"]
+              : ["found", "review"].includes(s.state)
+                ? ["Decisions", "question"]
+                : ["wrong_file", "couldnt_read", "failed"].includes(s.state)
+                  ? ["Failed", "failed"]
+                  : ["Question", "question"];
   const statementGroup = (s: StatementQueueItem) =>
     s.state === "saved"
       ? "Saved for later"
@@ -1453,8 +1579,9 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
           className="draft-workspace"
           data-open={!!(id || session || filed || check || reviewId)}
           onFocusCapture={(event) => {
-            // Opening a detail focuses its heading before the person uses a control.
-            if (!draftOpen || event.target.tagName !== "H2") interaction.onFocusCapture();
+            // Opening a detail, or stopping its agent, focuses its heading: no control is in use.
+            if (!(draftOpen || session) || event.target.tagName !== "H2")
+              interaction.onFocusCapture();
           }}
           onBlurCapture={interaction.onBlurCapture}
           onPointerEnter={draftOpen ? undefined : interaction.onPointerEnter}
@@ -1514,7 +1641,10 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                                   : findings.length > 1
                                     ? plural(findings.length, "finding")
                                     : item.kind === "review-issue"
-                                      ? [item.finding_title, reviewStep(current[0])]
+                                      ? [
+                                          readableDates(item.finding_title || ""),
+                                          reviewStep(current[0]),
+                                        ]
                                           .filter(Boolean)
                                           .join(" · ")
                                       : item.title
@@ -1553,11 +1683,13 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                         tag =
                           d.ledger_fix?.state === "resolved"
                             ? "Resolved"
-                            : d.receipt_reading?.state === "failed"
-                              ? "Failed"
-                              : d.state === "queued"
-                                ? ordinal
-                                : draftStatus(d);
+                            : isStopped(d)
+                              ? "Stopped"
+                              : d.receipt_reading?.state === "failed"
+                                ? "Failed"
+                                : d.state === "queued"
+                                  ? ordinal
+                                  : draftStatus(d);
                       return (
                         <li key={d.id}>
                           <a
@@ -1569,7 +1701,7 @@ export default function Drafts({ live }: { live: LiveDrafts }) {
                               <strong>{draftTitle(d)}</strong>
                               <span className="live-hint">
                                 <span
-                                  className={`draft-status state-${d.ledger_fix?.state === "resolved" ? "added" : d.receipt_reading?.state === "failed" ? "failed" : d.receipt_reading?.state === "question" ? "question" : d.state}`}
+                                  className={`draft-status state-${d.ledger_fix?.state === "resolved" ? "added" : isStopped(d) ? "stopped" : d.receipt_reading?.state === "failed" ? "failed" : d.receipt_reading?.state === "question" ? "question" : d.state}`}
                                 >
                                   {tag}
                                 </span>{" "}

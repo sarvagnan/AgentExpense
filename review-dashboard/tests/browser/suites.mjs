@@ -1,4 +1,6 @@
+import { chooseAccount } from "./account-picker.mjs";
 import { openPanel, runOwnerSettings } from "./settings.mjs";
+import { responseSummary, watchResponses } from "./visible-response.mjs";
 import { runWeeklyReview, runWeeklyReviewIssue } from "./weekly-review.mjs";
 import { runChartSizing } from "./chart-sizing.mjs";
 import { runInvestmentRules } from "./investment-rules.mjs";
@@ -12,7 +14,9 @@ import { runAccountGroups, runAccountTotals } from "./account-groups.mjs";
 import { runFirstRun } from "./first-run.mjs";
 import { runStatementPoll } from "./statement-poll.mjs";
 import { runViewTiming } from "./view-timing.mjs";
+import { runExplorerSearch } from "./explorer-search.mjs";
 import { runVarying } from "./varying.mjs";
+import { runPaymentMatches } from "./payment-matches.mjs";
 import { runAgentSignIn } from "./agent-sign-in.mjs";
 import { runUpdateNotice } from "./update-notice.mjs";
 import { runConfirmedBalances } from "./confirmed-balances.mjs";
@@ -21,10 +25,12 @@ import { runFixInWords, runOwnerTools } from "./fix-in-words.mjs";
 import { runLedgerCheck } from "./ledger-check.mjs";
 import { runLightSave } from "./light-save.mjs";
 import { runAdd } from "./add.mjs";
+import { runAddPages } from "./add-pages.mjs";
 import { runAttachments } from "./attachments.mjs";
 import { runCorrections } from "./corrections.mjs";
 import { runRules } from "./rules.mjs";
 import { runFinish } from "./finish.mjs";
+import { runQueueStop } from "./queue-stop.mjs";
 import { runReaderWorkflows } from "./readers.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -33,6 +39,7 @@ import { runReview } from "./review.mjs";
 import { runWorkflows } from "./workflows.mjs";
 import { gzipSync } from "node:zlib";
 import { apiGet, networkIdle, trackRequests } from "./idle.mjs";
+import { ruleRow } from "./rules-list.mjs";
 
 const profiled = (run) => (tools, timed) => timed(run.name, () => run(tools));
 const weeklyReview = (tools, timed) =>
@@ -49,6 +56,7 @@ const afterLedgerCheck = [
   runLightSave,
   runRetention,
   runViewTiming,
+  runExplorerSearch,
   runAccountGroups,
   runVarying,
   runFirstRun,
@@ -70,6 +78,7 @@ const fullSuites = [
   ...[runWorkflows, runFinish, runReaderWorkflows, runRules].map(profiled),
   runAttachments,
   profiled(runAdd),
+  runAddPages,
   runUiIntent,
   ...[
     runCorrections,
@@ -83,10 +92,13 @@ const fullSuites = [
     runRetention,
   ].map(profiled),
   (tools, timed) => ashaDesktop(tools) && profiled(runStatementPoll)(tools, timed),
+  (tools, timed) => ashaDesktop(tools) && profiled(runQueueStop)(tools, timed),
   profiled(runViewTiming),
+  profiled(runExplorerSearch),
   profiled(runAccountGroups),
   (tools, timed) => ashaDesktop(tools) && profiled(runAccountTotals)(tools, timed),
   profiled(runVarying),
+  profiled(runPaymentMatches),
   profiled(runFirstRun),
 ];
 
@@ -95,6 +107,7 @@ export const focusedSuites = {
   "account-totals": { runs: [runAccountTotals] },
   add: { runs: [runAttachments, profiled(runAdd)], trace: true },
   "area-c": { shell: true, runs: areaC, trace: true, recordErrors: true },
+  "add-pages": { runs: [runAddPages], trace: true, recordErrors: true },
   attachments: { runs: [runAttachments], trace: true },
   "attachments-queue": { runs: [attachmentsQueue], trace: true },
   "change-sets": { runs: [runChangeSets], recordErrors: true },
@@ -113,6 +126,7 @@ export const focusedSuites = {
   },
   "confirmed-balances": { runs: [runConfirmedBalances], recordErrors: true },
   corrections: { runs: [profiled(runCorrections)], trace: true },
+  "explorer-search": { runs: [runExplorerSearch], trace: true, recordErrors: true },
   finish: { runs: [profiled(runFinish)], trace: true },
   "first-run": { runs: [profiled(runFirstRun)], trace: true, recordErrors: true },
   "fix-in-words": { runs: [runFixInWords, runOwnerTools], recordErrors: true },
@@ -121,12 +135,14 @@ export const focusedSuites = {
   "ledger-check": { runs: [profiled(runLedgerCheck)], recordErrors: true },
   "light-save": { runs: [runLightSave], saveCheckpoint: false },
   "owner-settings": { runs: [runOwnerSettings] },
+  "payment-matches": { runs: [runPaymentMatches], recordErrors: true },
   "post-add": {
     runs: [runCorrections, runConfirmedBalances, runLedgerCheck, ...afterLedgerCheck],
     trace: true,
   },
   "post-direct": { runs: afterLedgerCheck, trace: true },
   "post-ledger-check": { runs: afterLedgerCheck, trace: true },
+  "queue-stop": { runs: [runQueueStop], trace: true, recordErrors: true },
   readers: { runs: [profiled(runReaderWorkflows)], trace: true },
   retention: { runs: [runRetention], trace: true },
   review: { runs: [profiled(runReview)], trace: true },
@@ -176,7 +192,7 @@ const routes = [
 ];
 const labels = ["Add", "Queue", "Review", "Explorer", "Atlas", "Journal", "Forecast", "Accounts"];
 const sizes = [
-  { width: 1440, height: 1000 },
+  { width: process.env.BROWSER_CASE?.endsWith("-1280") ? 1280 : 1440, height: 1000 },
   { width: 412, height: 915 },
 ];
 const locale = { asha: "en-IN", jordan: "en-US", sam: "en-GB", empty: "en-US" };
@@ -246,6 +262,7 @@ export async function runSuite({
       const { width, height } = size;
       if (process.env.BROWSER_CASE && process.env.BROWSER_CASE !== `${theme}-${width}`) continue;
       const context = await fixtureContext(browser, persona, theme, size);
+      const responses = process.env.BROWSER_TIMING === "1" ? await watchResponses(context) : null;
       // WebKit trace screenshots capture through macOS WindowServer, which holds the surfaces while
       // the display sleeps until it aborts and ends the login session (microsoft/playwright#43066).
       await context.tracing.start({
@@ -419,6 +436,7 @@ export async function runSuite({
             localStorage.removeItem("ledger-add-v1");
             for (const key of Object.keys(sessionStorage))
               if (
+                key === "ledger-add-v1" ||
                 key.startsWith("ledger-add-visit-") ||
                 key.startsWith("ledger-form-") ||
                 key.startsWith("ledger-direct-writes-")
@@ -544,12 +562,13 @@ export async function runSuite({
             .getByRole("article", { name: "Finish it yourself", exact: true })
             .getByLabel("Date", { exact: true })
             .fill(handDate);
+          await clickButton("Show all postings");
           for (const [index, account, amount] of [
             [1, "Expenses:Groceries", "12.00"],
             [2, "Assets:Cash", "-12.00"],
           ]) {
             const posting = page.getByRole("group", { name: "Posting " + index, exact: true });
-            await posting.getByLabel("Account", { exact: true }).selectOption(account);
+            await chooseAccount(posting.getByLabel("Account", { exact: true }), account);
             await posting.getByLabel("Amount", { exact: true }).fill(amount);
           }
           await clickButton("Save and add");
@@ -674,8 +693,7 @@ export async function runSuite({
           assert.equal((await api("drafts/" + draft)).state, "editing");
           record("Saves: Delete, Restore, Remove for good and Queue discard and restore");
           await go("forecast/?section=rules");
-          await page
-            .getByRole("article", { name: "Willow Energy", exact: true })
+          await ruleRow(page, "Willow Energy")
             .getByRole("button", { name: "Edit rule", exact: true })
             .click();
           const ruleEdit = page.getByRole("dialog", { name: "Edit rule", exact: true });
@@ -1264,12 +1282,14 @@ export async function runSuite({
           await expect(guess.getByRole("heading", { name: weak[1], exact: true })).toBeVisible();
           await guess.getByRole("radio", { name: "This payment only", exact: true }).check();
           await expect(
-            guess.getByRole("button", { name: "Add as usual", exact: true }),
+            page.getByRole("button", { name: "Add as usual", exact: true }),
           ).toBeEnabled();
           await expect(save).toBeEnabled();
-          await expect(save).toHaveText("Send to the agent instead");
-          await expect(save).not.toHaveClass(/\bprimary\b/);
-          await expect(barTitle).toHaveText("Add as usual above, or send it to the agent");
+          await expect(save).toHaveText("Add as usual");
+          await expect(barTitle).toHaveText(weak[1]);
+          await expect(
+            guess.getByRole("button", { name: "Send to the agent instead", exact: true }),
+          ).not.toHaveClass(/\bprimary\b/);
           assert.deepEqual(
             await page
               .locator(".add-page .button.primary")
@@ -1619,6 +1639,7 @@ export async function runSuite({
               page.locator(".forecast-sections + .forecast-heading .page-header"),
             ).toBeVisible();
             await expect(page.locator(".viewing-empty > .icon")).toHaveCount(1);
+            await quiesce();
             await control("openings", { enabled: false });
           });
           record(
@@ -1684,6 +1705,8 @@ export async function runSuite({
         if (selection.checkErrors !== false)
           assert.deepEqual(errors, [], "No browser console errors or uncaught page errors");
         if (selection.recordErrors) record("console and page errors");
+        if (responses)
+          console.log(`TIMING ${persona} ${stage.activeCase}\n${responseSummary(responses())}`);
         const traceName = `${stage.activeCase}${focus === "chart-sizing" ? "-chart-sizing" : ""}.zip`;
         await context.tracing.stop(
           selection.trace ? { path: join(stage.root, traceName) } : undefined,

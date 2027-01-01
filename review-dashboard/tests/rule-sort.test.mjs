@@ -49,7 +49,46 @@ test("rule sorting keeps currencies separate, uses bills and estimates, and neve
     ["g", "h"],
   );
   assert.deepEqual(
+    sortRules(
+      [
+        rule("i", "First", "EUR", "2", undefined, "Assets:Bank:Willow"),
+        rule("j", "Second", "EUR", "2", undefined, "Liabilities:Card:Birch"),
+      ],
+      "account",
+      "asc",
+      {},
+    ).map((r) => r.id),
+    ["j", "i"],
+    "An account without a label sorts by the name on screen",
+  );
+  assert.deepEqual(
     rules.map((r) => r.id),
     ["a", "b", "c", "d"],
   );
+});
+test("rules sort by how often they repeat and by their last payment, with unpaid rules last", () => {
+  const repeats = (id, every, interval, anchor) => ({
+    ...rule(id, id, "EUR", "2"),
+    schedule: { every, interval, "anchor-day": anchor },
+  });
+  const schedules = [
+    repeats("yearly", "year", 1, 1),
+    repeats("late", "month", 1, 28),
+    repeats("quarterly", "month", 3, 1),
+    repeats("early", "month", undefined, 2),
+  ];
+  assert.deepEqual(
+    sortRules(schedules, "schedule", "asc", {}).map((r) => r.id),
+    ["early", "late", "quarterly", "yearly"],
+  );
+  const paid = (id, date) => ({ ...rule(id, id, "EUR", "2"), last_payment: date && { date } });
+  const payments = [paid("never"), paid("old", "2026-01-05"), paid("new", "2026-10-05")];
+  for (const [direction, order] of [
+    ["asc", ["old", "new", "never"]],
+    ["desc", ["new", "old", "never"]],
+  ])
+    assert.deepEqual(
+      sortRules(payments, "paid", direction, {}).map((r) => r.id),
+      order,
+    );
 });

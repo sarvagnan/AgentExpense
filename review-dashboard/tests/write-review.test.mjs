@@ -214,6 +214,23 @@ test("A worker releases the page FIFO at acceptance, stays pending after the pol
   await first;
   assert.equal(api.writeSnapshot()[0].state, "saved");
 });
+test("A home time zone whose reply was lost is found saved, not sent again", async () => {
+  const sent = [];
+  const direct = writes().api;
+  const h = apiClient(async (url, init) => {
+    const path = url.split("/api/")[1];
+    if (path.startsWith("save-progress")) return Response.json({});
+    sent.push(init.method || "GET");
+    if (init.method === "POST") throw Error("Lost reply");
+    return Response.json({ name: "Fictional", currency: "EUR", timeZone: null, commit_id: "c" });
+  }, direct);
+  await assert.rejects(h.exports.request("settings/time-zone", options({ timeZone: null })));
+  assert.equal(direct.writeSnapshot()[0].state, "failed");
+  await direct.retryWrite(direct.writeSnapshot()[0].id);
+  assert.equal(direct.writeSnapshot()[0].state, "saved");
+  assert.deepEqual(sent, ["POST", "GET"]);
+  h.close();
+});
 test("Discard stays visible until committed, including a held DELETE; retry uses the same completion effects", async () => {
   const held = deferred();
   let deletes = 0;
@@ -272,10 +289,11 @@ for (const fresh of [false, true]) {
     h.close();
   });
 }
-test("Recovery keeps a refusal reason and never offers an expired request as a fresh retry", async () => {
+test("Recovery keeps a refusal reason and never offers an expired request as a fresh retry", async (t) => {
   const stored = new Map(),
     ledger = "fictional",
-    now = Date.now();
+    now = Date.parse("2026-12-31T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
   stored.set(
     "ledger-direct-writes-" + ledger,
     JSON.stringify([

@@ -10,12 +10,15 @@ test("local dates, browser context and rendered save times follow each viewer zo
     import {renderToStaticMarkup} from 'react-dom/server';
     import {createTestServer} from './tests/test-isolation.mjs';
     import {buildSentence} from './app/live/builder.ts';
-    import {localDate, clientTime, formatTimestamp, formatCalendarDate, setDateLocale} from './scripts/date-time.mjs';
+    import {localDate, homeDate, clientTime, formatTimestamp, formatCalendarDate, setDateLocale} from './scripts/date-time.mjs';
     const east = process.env.TZ === 'Asia/Kolkata';
     const now = new Date('2026-10-29T19:00:00Z');
     const today = east ? '2026-10-30' : '2026-10-29';
     assert.equal(localDate(now), today);
     assert.equal(localDate(new Date('2026-10-30T02:00:00Z')), east ? '2026-10-30' : '2026-10-29');
+    assert.equal(homeDate('Asia/Kolkata', now), '2026-10-30', "the home day, wherever the browser is");
+    assert.equal(homeDate('America/Chicago', now), '2026-10-29');
+    for (const zone of [undefined, '', 'No/Such_Zone']) assert.equal(homeDate(zone, now), today);
     const context = clientTime(now);
     assert.equal(context.client_time, east ? '2026-10-30T00:30:00+05:30' : '2026-10-29T14:00:00-05:00');
     assert.equal(context.client_zone, Intl.DateTimeFormat().resolvedOptions().timeZone);
@@ -59,7 +62,7 @@ test("local dates, browser context and rendered save times follow each viewer zo
   }
 });
 
-test("Add save JSON and statement multipart submissions carry current browser context", async () => {
+test("Add save JSON and statement multipart submissions carry current browser context", async (t) => {
   const server = await createTestServer({
     optimizeDeps: { noDiscovery: true, include: [] },
   });
@@ -68,6 +71,8 @@ test("Add save JSON and statement multipart submissions carry current browser co
     const { api } = await server.ssrLoadModule("/app/live/api.ts");
     const { statementsApi } = await server.ssrLoadModule("/app/live/statements-api.ts");
     const requests = [];
+    const now = Date.parse("2026-12-31T23:59:58Z");
+    t.mock.timers.enable({ apis: ["Date"], now });
     globalThis.fetch = async (url, init) => {
       requests.push({ url, init });
       return new Response("{}");
@@ -84,10 +89,24 @@ test("Add save JSON and statement multipart submissions carry current browser co
         init.body instanceof FormData ? Object.fromEntries(init.body) : JSON.parse(init.body);
       assert.match(body.client_time, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
       assert.equal(body.client_zone, Intl.DateTimeFormat().resolvedOptions().timeZone);
-      assert.ok(Math.abs(Date.now() - Date.parse(body.client_time)) < 5000);
+      assert.equal(Date.parse(body.client_time), now);
     }
   } finally {
     globalThis.fetch = original;
+    await server.close();
+  }
+});
+
+test("saved refusals and finding titles show their dates as the page writes them", async () => {
+  const server = await createTestServer();
+  try {
+    const { readableDates } = await server.ssrLoadModule("/app/live/plain-text.ts");
+    const { formatCalendarDate } = await server.ssrLoadModule("/app/date-time.ts");
+    assert.equal(
+      readableDates("Cedar Savings was confirmed on 2026-10-31. Reference 1234-56-78."),
+      `Cedar Savings was confirmed on ${formatCalendarDate("2026-10-31")}. Reference 1234-56-78.`,
+    );
+  } finally {
     await server.close();
   }
 });

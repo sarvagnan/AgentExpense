@@ -16,6 +16,7 @@ import {
   Suspense,
   useCallback,
   useContext,
+  useDeferredValue,
   useEffect,
   useMemo,
   useLayoutEffect,
@@ -30,10 +31,11 @@ import { useReview } from "./review/api";
 import { setFirstRunDone } from "./first-run-state";
 import { useAnswerGuard } from "./live/answers";
 import { useLiveFocus } from "./live/focus";
-import { LedgerCheckBanner } from "./live/ledger-check-banner";
+import { LedgerCheckBanner, type LedgerCheckStatus } from "./live/ledger-check-banner";
 import { RetentionNotice } from "./live/retention-notice";
 setPageNotice(RetentionNotice);
 import { useDrafts } from "./live/use-drafts";
+import { ruleQuestionText } from "./live/plain-text";
 import { LiveDraftsContext } from "./live/context";
 import {
   subscribeData,
@@ -73,8 +75,26 @@ const DeleteEntry = lazy(() =>
 const ReceiptReading = lazy(() => import("./live/receipt-reading"));
 const SettingsPage = lazy(() => import("./settings-page"));
 const isCorrectionId = (id: string) => /^[a-f0-9]{16}$/.test(id);
+import { findEntries } from "./explorer-search";
 import {
+  MatchingTotal,
+  MoreResults,
+  NothingFound,
+  readResultsPlace,
+  ResultsPlace,
+  SearchLimits,
+  type ExplorerSearch,
+} from "./explorer-results";
+import {
+  ALL_MONTHS,
   EntryLink,
+  EntryRow,
+  EntryRowLink,
+  navigationRow,
+  type EntryRowProps,
+  useLatest,
+  useWideOpen,
+  viewAddress,
   entryUrl,
   useSlidingPane,
   useDocumentScrollLock,
@@ -93,6 +113,7 @@ import {
   trapModalTab,
   useScrollMemory,
   AppearanceButton,
+  monthKeysOn,
   useAppearance,
   evidenceHref,
   isFileReference,
@@ -166,6 +187,11 @@ const MemoMonthStepper = memo(MonthStepper);
 const journalCollator = new Intl.Collator();
 const isValidExplorerSort = (value: string) =>
   /^(date|description|category|paymentLabel|status|amount)-(asc|desc)$/.test(value);
+const isEveryMonth = (value: string) => value === ALL_MONTHS;
+const isCalendarDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+const isOpening = (item: Transaction) =>
+  item.postings.some((posting) => posting.account === "Equity:Opening Balances");
+const RESULTS_PAGE = 100;
 const isValidDayParam = (value: string) => /^\d{1,2}$/.test(value);
 const isValidJournalOrder = (value: string) => value === "newest" || value === "oldest";
 const isValidJournalSort = (value: string) =>
@@ -302,7 +328,10 @@ const SHORTCUTS: [string, [string, string][]][] = [
       ],
     ],
   ],
-  ["Explorer and Journal", [["[  ]", "Previous or next month"]]],
+  [
+    "Explorer and Journal",
+    [["[  ]", "Previous or next month (turn these off in Settings › Ledger & display)"]],
+  ],
   [
     "Entry links in Explorer, Journal and Accounts",
     [["⌘/Ctrl-click", "Open the entry in a new tab (middle-click also works)"]],
@@ -337,8 +366,16 @@ const SHORTCUTS: [string, [string, string][]][] = [
 ];
 const VIEW_GUIDE: [string, string][] = [
   [
+    "Add",
+    "Type what happened, or attach a receipt or statement, then choose Continue. When the words match a usual payment, you can add it straight away.",
+  ],
+  [
+    "Queue",
+    "Everything sent from Add until it is saved. Needs you lists questions, items that failed and weekly review findings.",
+  ],
+  [
     "Explorer",
-    "One month: what was spent, by day and by category, and every ledger entry with its postings and evidence. On phones, More month figures expands the average, expense count and largest expense below Spent.",
+    "One month: what was spent, by day and by category, and every ledger entry with its postings and evidence. Search looks through every month. On phones, More month figures expands the average, expense count and largest expense below Spent.",
   ],
   [
     "Atlas",
@@ -358,7 +395,11 @@ const VIEW_GUIDE: [string, string][] = [
   ],
   [
     "Review",
-    "Check the evidence → choose an account → Resolve. Decisions are saved to the ledger. Unsent work is kept in this browser; Export decisions backs it up.",
+    "Entries that need a second look, with a button for each answer. Change history shows past decisions. If you marked two entries as separate, Check these again brings the question back.",
+  ],
+  [
+    "Trash",
+    "Deleted entries and Queue items. Restore puts one back. Each is removed for good when its time limit ends; Settings › Time limits sets how long that is.",
   ],
   [
     "Appearance",
@@ -460,9 +501,14 @@ function HelpDialog({ onClose }: { onClose: () => void }) {
             commands; Shift+right-click opens the browser’s menu.
           </p>
           <p className="help-note">
-            Show All clears Explorer filters. Clear Search in Journal and Accounts keeps other
-            filters. Explorer’s matching subtotal excludes transfers; the month summary shows the
-            whole month.
+            Explorer’s search looks through every month. Every word must match a description, note,
+            account, category or reference, or be an exact amount such as 1299.50. Limit it by
+            account, dates or category, or choose a month above to search only that month.
+          </p>
+          <p className="help-note">
+            Show All, or Clear Search, returns Explorer to the whole month. Clear Search in Journal
+            and Accounts keeps other filters. Explorer’s matching total excludes transfers and keeps
+            each currency separate; the month summary shows the whole month.
           </p>
           <p className="help-note">
             Right-click a column heading for Reset Column Widths. Browser shortcuts still work,
@@ -537,47 +583,53 @@ function EmptyMonth({
   month: string;
   setMonth: (month: string) => void;
 }) {
-  const fresh = !data.months.some((row) => row.count > 0);
   return (
     <section className={`page ${title.toLowerCase()}`}>
       <PageHeader title={title} subtitle={monthLong(month)}>
         <MonthStepper months={monthKeys()} value={month} onChange={setMonth} />
       </PageHeader>
-      <div className="panel empty viewing-empty">
-        <Icon name={title === "Atlas" ? "atlas" : title === "Journal" ? "journal" : "explorer"} />
-        <strong>
-          {month === defaultMonth()
-            ? "Nothing recorded this month yet"
-            : `Nothing recorded in ${monthLong(month)} yet`}
-        </strong>
-        {fresh ? (
-          <>
-            <p>
-              Your spending starts here. Once you add an expense, you’ll see{" "}
-              {title === "Atlas"
-                ? "each category month by month"
-                : title === "Journal"
-                  ? "every entry and the accounts it moved between"
-                  : "totals, categories and transactions"}{" "}
-              here. Your opening balances are in Accounts.
-            </p>
-            <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
-              Add your first expense
-            </a>
-            <a className="button plain" href={`${import.meta.env.BASE_URL}account-summary/`}>
-              See opening balances
-            </a>
-          </>
-        ) : (
-          <>
-            <p>Add an expense, or go back a month to see earlier entries.</p>
-            <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
-              Add an expense
-            </a>
-          </>
-        )}
-      </div>
+      <NothingRecorded title={title} month={month} />
     </section>
+  );
+}
+
+function NothingRecorded({ title, month }: { title: string; month: string }) {
+  const fresh = !data.months.some((row) => row.count > 0);
+  return (
+    <div className="panel empty viewing-empty">
+      <Icon name={title === "Atlas" ? "atlas" : title === "Journal" ? "journal" : "explorer"} />
+      <strong>
+        {month === defaultMonth()
+          ? "Nothing recorded this month yet"
+          : `Nothing recorded in ${monthLong(month)} yet`}
+      </strong>
+      {fresh ? (
+        <>
+          <p>
+            Your spending starts here. Once you add an expense, you’ll see{" "}
+            {title === "Atlas"
+              ? "each category month by month"
+              : title === "Journal"
+                ? "every entry and the accounts it moved between"
+                : "totals, categories and transactions"}{" "}
+            here. Your opening balances are in Accounts.
+          </p>
+          <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
+            Add your first expense
+          </a>
+          <a className="button plain" href={`${import.meta.env.BASE_URL}account-summary/`}>
+            See opening balances
+          </a>
+        </>
+      ) : (
+        <>
+          <p>Add an expense, or go back a month to see earlier entries.</p>
+          <a className="button primary" href={`${import.meta.env.BASE_URL}add/`}>
+            Add an expense
+          </a>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -591,8 +643,10 @@ const Sidebar = memo(function Sidebar({
   onHelp,
   onSettings,
   trashCount,
+  ledgerCheck,
 }: {
   trashCount: number;
+  ledgerCheck: LedgerCheckStatus | null;
   active: View;
   ready: boolean;
   month: string;
@@ -645,6 +699,7 @@ const Sidebar = memo(function Sidebar({
           </Fragment>
         ))}
       </nav>
+      <LedgerCheckBanner status={ledgerCheck} />
       <div className="sidebar-footer">
         <a
           href={`${import.meta.env.BASE_URL}trash/`}
@@ -988,6 +1043,18 @@ function EntryDetails({
             )}
             <dt>Classification</dt>
             <dd>{transaction.classification || "Not supplied"}</dd>
+            {transaction.references.length > 0 && (
+              <>
+                <dt>Payment or order number</dt>
+                <dd>{transaction.references.join(", ")}</dd>
+              </>
+            )}
+            {transaction.notes.length > 0 && (
+              <>
+                <dt>{transaction.notes.length > 1 ? "Notes" : "Note"}</dt>
+                <dd className="entry-notes">{transaction.notes.join("\n")}</dd>
+              </>
+            )}
           </dl>
           <ExtensionFacts transaction={transaction} />
           {group && (
@@ -1078,7 +1145,7 @@ function EntryDetails({
               </p>
               {transaction.provenance.questions.map((q, i) => (
                 <div className="earlier-answer" key={i}>
-                  <p>{q.question}</p>
+                  <p>{ruleQuestionText(q.question)}</p>
                   <p>
                     <strong>You:</strong> {q.answer || "Unanswered"}
                   </p>
@@ -1156,25 +1223,9 @@ const ExplorerDayFilter = memo(function ExplorerDayFilter({
   onDay,
   mixed = false,
 }: Parameters<typeof SpendingCalendar>[0] & { mixed?: boolean }) {
-  const [wide, setWide] = useState(
-    () => typeof matchMedia === "undefined" || matchMedia("(min-width: 1281px)").matches,
-  );
-  const [expanded, setExpanded] = useState(false);
-  useEffect(() => {
-    const media = matchMedia("(min-width: 1281px)");
-    const update = () => setWide(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
+  const disclosure = useWideOpen("(min-width: 1281px)");
   return (
-    <details
-      className="explorer-day-filter"
-      open={wide || expanded}
-      onToggle={(event) => {
-        if (!wide) setExpanded(event.currentTarget.open);
-      }}
-    >
+    <details className="explorer-day-filter" {...disclosure}>
       <summary>
         Filter by day{mixed ? ` · ${current.currency}` : ""}
         {day ? ` · ${dayShort(`${month}-${String(day).padStart(2, "0")}`)}` : ""}
@@ -1399,6 +1450,74 @@ const MixedCategories = memo(function MixedCategories({ currents }: { currents: 
   );
 });
 
+const ExplorerRow = memo(function ExplorerRow({
+  item,
+  showYear,
+  selecting,
+  ...state
+}: EntryRowProps & { item: Transaction; showYear: boolean; selecting: boolean }) {
+  const { selected, tabbable, register, actions } = state;
+  const payment = paymentSide(item);
+  const amount = signedAmount(item);
+  const entryText = formatEntryText(item, amount, payment.full);
+  const text = (
+    <>
+      <span className="row-title" title={item.description}>
+        {rowTitle(item.description)}
+      </span>
+      <span className="phone-entry-meta">
+        {item.category} · {payment.short}
+      </span>
+      <span className="row-sub-line">
+        {item.status === "Pending" && (
+          <span className="status pending">
+            <Icon name="pending" />
+            Unclassified
+          </span>
+        )}
+      </span>
+    </>
+  );
+  return (
+    <EntryRow entryId={item.id} selected={selected} actions={actions}>
+      <td className={showYear ? "date with-year" : "date"}>
+        {showYear ? dayLabel(item.date) : dayShort(item.date)}
+      </td>
+      <td className="col-description">
+        {selecting ? (
+          <label className="row-open row-pick" onClick={(event) => event.stopPropagation()}>
+            <input
+              type="checkbox"
+              {...navigationRow(item.id, tabbable, register)}
+              aria-label={entryText}
+              checked={selected}
+              onChange={() => actions.current.open(item.id)}
+            />
+            <span>{text}</span>
+          </label>
+        ) : (
+          <EntryRowLink
+            {...state}
+            entryId={item.id}
+            aria-label={entryText}
+            title={item.description}
+            data-copy={formatCopyLine(item, amount)}
+          >
+            {text}
+          </EntryRowLink>
+        )}
+      </td>
+      <td className="col-category" title={item.category}>
+        {item.category}
+      </td>
+      <td className="col-payment" title={payment.full} aria-label={payment.full}>
+        <span className="payment-name">{payment.short}</span>
+      </td>
+      <td className={`num ${amountClass(item)}`}>{amount}</td>
+    </EntryRow>
+  );
+});
+
 export const Explorer = memo(function Explorer({
   month,
   setMonth,
@@ -1409,6 +1528,17 @@ export const Explorer = memo(function Explorer({
   const snapshot = useDashboard();
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [query, setQuery] = useQueryState("q", "");
+  const [scope, setScope] = useQueryState("in", "", isEveryMonth);
+  const [account, setAccount] = useQueryState("account", "");
+  const [from, setFrom] = useQueryState("from", "", isCalendarDay);
+  const [to, setTo] = useQueryState("to", "", isCalendarDay);
+  // Typing never waits: the list, and the page around it, follow the search as soon as they can.
+  const search = useMemo<ExplorerSearch>(
+    () => ({ text: query, ...(scope && { everywhere: true, account, from, to }) }),
+    [query, scope, account, from, to],
+  );
+  const shown = useDeferredValue(search);
+  const everywhere = !!shown.everywhere;
   const [sort, setSort] = useQueryState("sort", "date-desc", isValidExplorerSort);
   const [sortKey, sortDirection] = sort.split("-") as [SortKey, SortDirection];
   const [category, setCategory] = useQueryState("category", "");
@@ -1420,7 +1550,7 @@ export const Explorer = memo(function Explorer({
   );
   const [selectedId, setSelectedId] = useQueryState("entry", "");
   const menu = useContextMenu();
-  useScrollMemory(`explorer:${month}`, 'tbody tr[data-selected="true"]');
+  useScrollMemory(everywhere ? "" : `explorer:${month}`, 'tbody tr[data-selected="true"]');
   const { widths, resizer } = useColumnWidths("ledger-explorer-columns", {
     date: 84,
     category: 120,
@@ -1465,75 +1595,98 @@ export const Explorer = memo(function Explorer({
     ? `by day ${Number(snapshot.meta.today.slice(8, 10))}`
     : "whole month";
   const monthTransactions = useMemo(
-    () =>
-      snapshot.transactions.filter(
-        (item) =>
-          item.month === month &&
-          !item.postings.some((posting) => posting.account === "Equity:Opening Balances"),
-      ),
+    () => snapshot.transactions.filter((item) => item.month === month && !isOpening(item)),
     [month, snapshot],
   );
-  const selected = useMemo(
-    () => (selectedId ? monthTransactions.find((item) => item.id === selectedId) || null : null),
-    [monthTransactions, selectedId],
+  const entries = useMemo(
+    () =>
+      everywhere ? snapshot.transactions.filter((item) => !isOpening(item)) : monthTransactions,
+    [everywhere, monthTransactions, snapshot],
   );
-  const { categories, largestRows } = useMemo(() => {
-    const cats = [...new Set(monthTransactions.map((item) => item.category))].sort();
+  const selected = useMemo(
+    () => (selectedId ? entries.find((item) => item.id === selectedId) || null : null),
+    [entries, selectedId],
+  );
+  const categories = useMemo(
+    () => [...new Set(entries.map((item) => item.category))].sort(),
+    [entries],
+  );
+  const largestRows = useMemo(() => {
     const expenses = monthTransactions.filter((item) => item.kind === "Expense");
     const byCurrency = new Map<string, Transaction>();
     for (const item of expenses) {
       const best = byCurrency.get(item.currency);
       if (!best || item.amount > best.amount) byCurrency.set(item.currency, item);
     }
-    const largestByCurrency = currencyOrder([...byCurrency.keys()]).map((currency) =>
-      byCurrency.get(currency)!,
-    );
-    return { categories: cats, largestRows: largestByCurrency };
+    return currencyOrder([...byCurrency.keys()]).map((currency) => byCurrency.get(currency)!);
   }, [monthTransactions]);
-  const needle = query.trim().toLowerCase();
-  const filtered = useMemo(
-    () =>
-      sortTransactions(
-        monthTransactions.filter(
-          (item) =>
-            (!category || item.category === category) &&
-            (!day || Number(item.date.slice(8, 10)) === day) &&
-            (!needle || searchText(item).toLowerCase().includes(needle)),
-        ),
-        sortKey,
-        sortDirection,
-        sortKey === "paymentLabel" ? (item) => paymentSide(item).short : undefined,
-      ),
-    [monthTransactions, category, day, needle, sortKey, sortDirection],
-  );
+  const filtered = useMemo(() => {
+    const onDay = everywhere || !day ? "" : `${month}-${String(day).padStart(2, "0")}`;
+    const limits = onDay ? { from: onDay, to: onDay } : shown;
+    return sortTransactions(
+      findEntries(entries, { ...limits, text: shown.text, category }, snapshot.meta.accounts),
+      sortKey,
+      sortDirection,
+      sortKey === "paymentLabel" ? (item) => paymentSide(item).short : undefined,
+    );
+  }, [snapshot, entries, shown, everywhere, month, category, day, sortKey, sortDirection]);
   const largest = largestRows[0];
-  const filtersActive = !!(category || day || needle);
-  const matchingExpenses = useMemo(
-    () =>
-      filtersActive
-        ? sumCurrencies(
-            filtered.filter((item) => item.kind !== "Points"),
-            (item: Transaction) => item.signedExpense,
-          )
-        : {},
-    [filtered, filtersActive],
+  const filtersActive = everywhere || !!(category || day || shown.text.trim());
+  const leaveSearch = useCallback(
+    (mode?: "replace") => {
+      setScope("", mode);
+      setAccount("", mode);
+      setFrom("", mode);
+      setTo("", mode);
+    },
+    [setScope, setAccount, setFrom, setTo],
   );
-  const showAll = () => {
-    setQuery("");
-    setCategory("");
-    setDay(null);
+  const focusSearch = () =>
     requestAnimationFrame(() =>
       document.getElementById("explorer-search")?.focus({ preventScroll: true }),
     );
+  const showAll = () => {
+    leaveSearch();
+    setQuery("");
+    setCategory("");
+    setDay(null);
+    focusSearch();
+  };
+  const setLimit = (name: "account" | "from" | "to", value: string) => {
+    ({ account: setAccount, from: setFrom, to: setTo })[name](value);
+    setSelectedId("");
+  };
+  const removeLimits = () => {
+    setAccount("");
+    setFrom("");
+    setTo("");
+    setCategory("");
+    focusSearch();
+  };
+  /** Typing looks through every month, unless the person has already chosen this month or a day. */
+  const searchFor = (value: string) => {
+    if (value && !query && !scope && !day) setScope(ALL_MONTHS);
+    else if (!value && scope && !account && !from && !to) leaveSearch("replace");
+    setQuery(value);
+  };
+  const searchEverywhere = () => {
+    setScope(ALL_MONTHS);
+    setDay(null);
+    setSelectedId("");
+    focusSearch();
   };
   const changeMonth = useCallback(
     (value: string) => {
-      setMonth(value);
+      if (value === ALL_MONTHS) setScope(ALL_MONTHS);
+      else {
+        setMonth(value);
+        leaveSearch();
+      }
       setCategory("");
       setDay(null);
       setSelectedId("");
     },
-    [setMonth, setCategory, setDay, setSelectedId],
+    [setMonth, setScope, leaveSearch, setCategory, setDay, setSelectedId],
   );
   const idOf = useCallback((item: Transaction) => item.id, []);
   const follow = useCallback(
@@ -1542,10 +1695,28 @@ export const Explorer = memo(function Explorer({
     },
     [selectedId, setSelectedId],
   );
-  const rows = useRowNavigation(filtered, idOf, selectedId || null, follow, 0, describe);
-  const select = (item: Transaction) => {
-    setSelectedId(item.id);
-    rows.setCursor(item.id);
+  // Every month together can hold thousands of entries, so more rows follow as the list scrolls.
+  const place = JSON.stringify([shown, category, sort]);
+  const [reached, setReached] = useState(() => ({
+    place,
+    count: readResultsPlace(place)?.count ?? RESULTS_PAGE,
+  }));
+  const reachedCount = Math.max(
+    reached.place === place ? reached.count : RESULTS_PAGE,
+    selectedId ? filtered.findIndex((item) => item.id === selectedId) + 1 : 0,
+  );
+  const drawn = useMemo(
+    () => (everywhere ? filtered.slice(0, reachedCount) : filtered),
+    [everywhere, filtered, reachedCount],
+  );
+  const drawMore = useCallback(
+    () => setReached({ place, count: reachedCount + RESULTS_PAGE }),
+    [place, reachedCount],
+  );
+  const rows = useRowNavigation(drawn, idOf, selectedId || null, follow, 0, describe);
+  const select = (id: string) => {
+    setSelectedId(id);
+    rows.setCursor(id);
   };
   const close = useCallback(() => {
     const id = selectedId;
@@ -1553,7 +1724,7 @@ export const Explorer = memo(function Explorer({
     if (id) requestAnimationFrame(() => rows.focusRow(id, true));
   }, [selectedId, setSelectedId, rows]);
   useEscape(!!selected, close);
-  const shownIds = useMemo(() => [...new Set(filtered.map(storeEntryId))], [filtered]);
+  const shownIds = useMemo(() => new Set(filtered.map(storeEntryId)), [filtered]);
   const pick = (ids: string[], on: boolean) =>
     setPicked((old) => {
       const next = new Set(old);
@@ -1568,18 +1739,32 @@ export const Explorer = memo(function Explorer({
     requestAnimationFrame(() => selectButton.current?.focus());
   }, []);
   useEscape(selecting && !changing, stopSelecting);
+  const rowActions = useLatest<EntryRowProps["actions"]["current"]>({
+    open(id) {
+      const item = entries.find((entry) => entry.id === id)!;
+      if (selecting) pick([storeEntryId(item)], !picked.has(storeEntryId(item)));
+      else select(id);
+      rows.focusRow(id);
+    },
+    menu(event, id, row) {
+      const item = entries.find((entry) => entry.id === id)!;
+      menu.open(
+        event,
+        entryMenu(item, () => select(id), "journal", item.month),
+        row,
+      );
+    },
+  });
+  const address = viewAddress();
   function sortBy(key: SortKey) {
     setSort(
       `${key}-${key === sortKey ? (sortDirection === "asc" ? "desc" : "asc") : key === "amount" || key === "date" ? "desc" : "asc"}`,
     );
   }
-  if (!current || (!hasAnyExpenses && !monthTransactions.length))
-    return (
-      <>
-        <EmptyMonth title="Explorer" month={month} setMonth={changeMonth} />
-        <TransactionDetails transaction={selected} onClose={close} />
-      </>
-    );
+  // Where the next typed letter looks.
+  const searchesMonth = !scope && !!(query || day);
+  const nothingRecorded =
+    !everywhere && (!current || (!hasAnyExpenses && !monthTransactions.length));
   const columns: {
     key: SortKey;
     label: string;
@@ -1593,17 +1778,7 @@ export const Explorer = memo(function Explorer({
     { key: "paymentLabel", label: "Payment account", className: "col-payment", width: "payment" },
     { key: "amount", label: "Amount", numeric: true, width: "amount" },
   ];
-  const openMenu = (
-    event: Parameters<typeof menu.open>[0],
-    item: Transaction,
-    row: HTMLElement | null,
-  ) =>
-    menu.open(
-      event,
-      entryMenu(item, () => select(item), "journal", month),
-      row,
-    );
-  const hidden = [...picked].filter((id) => !shownIds.includes(id)).length;
+  const hidden = [...picked].filter((id) => !shownIds.has(id)).length;
 
   return (
     <div className="split">
@@ -1626,359 +1801,326 @@ export const Explorer = memo(function Explorer({
         )}
         <PageHeader
           title="Explorer"
-          subtitle={`${monthLong(month)} · ${inProgress ? `recorded through ${dayShort(data.meta.today)}` : "complete month"}`}
+          subtitle={
+            everywhere
+              ? `All months · ${monthLong(allMonthKeys[0])} to ${monthLong(allMonthKeys.at(-1)!)}`
+              : nothingRecorded
+                ? monthLong(month)
+                : `${monthLong(month)} · ${inProgress ? `recorded through ${dayShort(data.meta.today)}` : "complete month"}`
+          }
         >
-          <MemoMonthStepper months={allMonthKeys} value={month} onChange={changeMonth} />
-          <SearchField
-            id="explorer-search"
-            value={query}
-            onChange={setQuery}
-            label="Search this month's entries"
-            placeholder="Search entries"
-            scope={monthShort(month)}
+          <MemoMonthStepper
+            months={allMonthKeys}
+            value={scope || month}
+            onChange={changeMonth}
+            everyMonth={hasAnyExpenses}
           />
-        </PageHeader>
-        <section
-          className="metrics"
-          data-expanded={summaryExpanded}
-          aria-label={filtersActive ? "Whole month summary" : "Month summary"}
-        >
-          <div className="metric">
-            <p className="metric-label">{filtersActive ? "Spent · whole month" : "Spent"}</p>
-            <p className="metric-value">{moneyTotal(totals)}</p>
-            <p className="metric-note">
-              {currents.map((item) => (
-                <span className="currency-comparison" key={item.currency}>
-                  {currents.length > 1 && `${item.currency}: `}
-                  {item.comparison ? (
-                    <Delta
-                      value={item.total}
-                      base={item.comparison.total}
-                      suffix={`vs ${monthName(item.comparison.month)}${inProgress ? " " : " · "}${comparisonPeriod}`}
-                    />
-                  ) : (
-                    "No previous month in this currency"
-                  )}
-                </span>
-              ))}
-            </p>
-          </div>
-          <div className="metric" id="explorer-summary-average">
-            <p className="metric-label">Average per calendar day</p>
-            <p className="metric-value">{averagePeriod.days ? moneyTotal(averages) : "—"}</p>
-            <p className="metric-note">
-              {averagePeriod.days
-                ? `${averagePeriod.toDate ? "Total to date" : "Total"} ÷ ${plural(averagePeriod.days, "day")}`
-                : "No average for a future month"}
-            </p>
-          </div>
-          <div className="metric" id="explorer-summary-count">
-            <p className="metric-label">Expenses</p>
-            <p className="metric-value">{count}</p>
-            <p className="metric-note">
-              {pending ? (
-                <a href={`${import.meta.env.BASE_URL}review/`}>{pending} unclassified</a>
-              ) : (
-                "All classified"
-              )}{" "}
-              · {plural(monthTransactions.length, "ledger entry", "ledger entries")}
-            </p>
-          </div>
-          <div className="metric" id="explorer-summary-largest">
-            <p className="metric-label">
-              Largest expense{currents.length > 1 ? " · per currency" : ""}
-            </p>
-            <p className="metric-value">
-              {largest
-                ? moneyTotal(
-                    Object.fromEntries(largestRows.map((item) => [item.currency, item.amount])),
-                  )
-                : "—"}
-            </p>
-            <p className="metric-note" title={largest?.description}>
-              {largestRows.map((item) => item.description).join(" + ") || "No expenses"}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="button plain summary-toggle"
-            aria-expanded={summaryExpanded}
-            aria-controls="explorer-summary-average explorer-summary-count explorer-summary-largest"
-            onClick={() => setSummaryExpanded((value) => !value)}
-          >
-            {summaryExpanded ? "Fewer month figures" : "More month figures"}
-            <Icon name="chevron-up-down" />
-          </button>
-        </section>
-        <div className="explorer-body">
-          <section className="panel entries-panel">
-            <PanelHeader
-              title="Ledger entries"
-              meta={
-                filtersActive
-                  ? `${plural(filtered.length, "entry", "entries")} of ${monthTransactions.length} shown`
-                  : undefined
+          {(hasAnyExpenses || monthTransactions.length > 0) && (
+            <SearchField
+              id="explorer-search"
+              value={query}
+              onChange={searchFor}
+              label={
+                searchesMonth ? "Search this month's entries" : "Search entries in every month"
               }
-            >
-              {filtersActive && filtered.length > 0 && (
-                <button type="button" className="button plain" onClick={showAll}>
-                  Show All
-                </button>
-              )}
-              <button
-                type="button"
-                className="button"
-                ref={selectButton}
-                disabled={!selecting && !filtered.length}
-                onClick={() => {
-                  if (selecting) return stopSelecting();
-                  setChanged(0);
-                  setSelectedId("");
-                  setSelecting(true);
-                }}
-              >
-                {selecting ? "Done" : "Select"}
-              </button>
-              <label className="sr-only" htmlFor="explorer-category">
-                Category
-              </label>
-              <select
-                id="explorer-category"
-                className="field"
-                value={category}
-                onChange={(event) => setCategory(event.target.value)}
-              >
-                <option value="">All categories</option>
-                {categories.map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
+              placeholder="Search entries"
+              scope={searchesMonth ? monthShort(month) : "All months"}
+            />
+          )}
+        </PageHeader>
+        {nothingRecorded && <NothingRecorded title="Explorer" month={month} />}
+        {!everywhere && !nothingRecorded && (
+          <section
+            className="metrics"
+            data-expanded={summaryExpanded}
+            aria-label={filtersActive ? "Whole month summary" : "Month summary"}
+          >
+            <div className="metric">
+              <p className="metric-label">{filtersActive ? "Spent · whole month" : "Spent"}</p>
+              <p className="metric-value">{moneyTotal(totals)}</p>
+              <p className="metric-note">
+                {currents.map((item) => (
+                  <span className="currency-comparison" key={item.currency}>
+                    {currents.length > 1 && `${item.currency}: `}
+                    {item.comparison ? (
+                      <Delta
+                        value={item.total}
+                        base={item.comparison.total}
+                        suffix={`vs ${monthName(item.comparison.month)}${inProgress ? " " : " · "}${comparisonPeriod}`}
+                      />
+                    ) : (
+                      "No previous month in this currency"
+                    )}
+                  </span>
                 ))}
-              </select>
-            </PanelHeader>
-            {filtersActive && filtered.length > 0 && (
-              <p className="matching-total" role="status">
-                {filtered.length} matching · <strong>{moneyTotal(matchingExpenses)}</strong> net
-                expenses <span>· transfers excluded</span>
               </p>
-            )}
-            {changed > 0 && (
-              <p className="matching-total" role="status">
-                {plural(changed, "record")} changed.
+            </div>
+            <div className="metric" id="explorer-summary-average">
+              <p className="metric-label">Average per calendar day</p>
+              <p className="metric-value">{averagePeriod.days ? moneyTotal(averages) : "—"}</p>
+              <p className="metric-note">
+                {averagePeriod.days
+                  ? `${averagePeriod.toDate ? "Total to date" : "Total"} ÷ ${plural(averagePeriod.days, "day")}`
+                  : "No average for a future month"}
               </p>
-            )}
-            {selecting && (
-              <div
-                className="review-action-row review-bulk entries-bulk"
-                role="group"
-                aria-label="Selected entries"
+            </div>
+            <div className="metric" id="explorer-summary-count">
+              <p className="metric-label">Expenses</p>
+              <p className="metric-value">{count}</p>
+              <p className="metric-note">
+                {pending ? (
+                  <a href={`${import.meta.env.BASE_URL}review/`}>{pending} unclassified</a>
+                ) : (
+                  "All classified"
+                )}{" "}
+                · {plural(monthTransactions.length, "ledger entry", "ledger entries")}
+              </p>
+            </div>
+            <div className="metric" id="explorer-summary-largest">
+              <p className="metric-label">
+                Largest expense{currents.length > 1 ? " · per currency" : ""}
+              </p>
+              <p className="metric-value">
+                {largest
+                  ? moneyTotal(
+                      Object.fromEntries(largestRows.map((item) => [item.currency, item.amount])),
+                    )
+                  : "—"}
+              </p>
+              <p className="metric-note" title={largest?.description}>
+                {largestRows.map((item) => item.description).join(" + ") || "No expenses"}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="button plain summary-toggle"
+              aria-expanded={summaryExpanded}
+              aria-controls="explorer-summary-average explorer-summary-count explorer-summary-largest"
+              onClick={() => setSummaryExpanded((value) => !value)}
+            >
+              {summaryExpanded ? "Fewer month figures" : "More month figures"}
+              <Icon name="chevron-up-down" />
+            </button>
+          </section>
+        )}
+        {/* A month with nothing recorded still shows what is selected, and how to finish. */}
+        {(!nothingRecorded || selecting) && (
+          <div
+            className={
+              nothingRecorded ? "explorer-picked" : everywhere ? undefined : "explorer-body"
+            }
+          >
+            <section className="panel entries-panel">
+              <PanelHeader
+                title="Ledger entries"
+                meta={
+                  filtersActive
+                    ? `${plural(filtered.length, "entry", "entries")} of ${entries.length} shown`
+                    : undefined
+                }
               >
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={shownIds.length > 0 && shownIds.every((id) => picked.has(id))}
-                    disabled={!shownIds.length}
-                    onChange={(event) => pick(shownIds, event.target.checked)}
-                  />
-                  Select all shown
-                </label>
-                <span className="live-hint" role="status">
-                  {picked.size > CHANGE_LIMIT
-                    ? `${picked.size} selected. Choose up to ${CHANGE_LIMIT}.`
-                    : `${picked.size} selected${hidden ? ` · ${hidden} not shown` : ""}`}
-                </span>
+                {filtersActive && filtered.length > 0 && (
+                  <button type="button" className="button plain" onClick={showAll}>
+                    {everywhere ? "Clear Search" : "Show All"}
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="button primary"
-                  disabled={!picked.size || picked.size > CHANGE_LIMIT}
-                  onClick={() => setChanging(true)}
+                  className="button"
+                  ref={selectButton}
+                  disabled={!selecting && !filtered.length}
+                  onClick={() => {
+                    if (selecting) return stopSelecting();
+                    setChanged(0);
+                    setSelectedId("");
+                    setSelecting(true);
+                  }}
                 >
-                  Change…
+                  {selecting ? "Done" : "Select"}
                 </button>
-              </div>
-            )}
-            <EntryTableScroll setCursor={rows.setCursor}>
-              <table className="data-table entries-table" role="table">
-                <colgroup>
-                  <col className="col-date" style={{ width: widths.date }} />
-                  <col />
-                  <col className="col-category" style={{ width: widths.category }} />
-                  <col className="col-payment" style={{ width: widths.payment }} />
-                  <col className="col-amount" style={{ width: widths.amount }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    {columns.map(({ key, label, numeric, className, width }) => (
-                      <th
-                        key={key}
-                        className={`${numeric ? "th-num" : ""} ${className || ""}`}
-                        aria-label={label}
-                        aria-sort={
-                          sortKey === key
-                            ? sortDirection === "asc"
-                              ? "ascending"
-                              : "descending"
-                            : "none"
-                        }
-                      >
-                        <button
-                          type="button"
-                          className="sort-button"
-                          title={`Sort by ${label.toLowerCase()}`}
-                          onClick={() => sortBy(key)}
-                        >
-                          {label}
-                          <span className="sort-indicator" aria-hidden="true">
-                            {sortKey === key ? (sortDirection === "asc" ? "▲" : "▼") : ""}
-                          </span>
-                        </button>
-                        {width
-                          ? resizer(width, label)
-                          : key === "description" && resizer("description", label, "category")}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody onKeyDown={rows.onKeyDown}>
-                  {filtered.map((item) => {
-                    const payment = paymentSide(item);
-                    const amount = signedAmount(item);
-                    const entryText = formatEntryText(item, amount, payment.full);
-                    const storeId = storeEntryId(item);
-                    const text = (
-                      <>
-                        <span className="row-title" title={item.description}>
-                          {rowTitle(item.description)}
-                        </span>
-                        <span className="phone-entry-meta">
-                          {item.category} · {payment.short}
-                        </span>
-                        <span className="row-sub-line">
-                          {item.status === "Pending" && (
-                            <span className="status pending">
-                              <Icon name="pending" />
-                              Unclassified
-                            </span>
-                          )}
-                        </span>
-                      </>
-                    );
-                    return (
-                      <tr
-                        key={item.id}
-                        className="interactive"
-                        data-selected={selecting ? picked.has(storeId) : item.id === selectedId}
-                        onClick={(event) => {
-                          if (hasSelectedText(event)) return;
-                          if (selecting) pick([storeId], !picked.has(storeId));
-                          else select(item);
-                          rows.focusRow(item.id);
-                        }}
-                        onContextMenu={(event) => openMenu(event, item, event.currentTarget)}
-                      >
-                        <td className="date">{dayShort(item.date)}</td>
-                        <td className="col-description">
-                          {selecting ? (
-                            <label
-                              className="row-open row-pick"
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              <input
-                                type="checkbox"
-                                {...rows.rowProps(item)}
-                                aria-label={entryText}
-                                checked={picked.has(storeId)}
-                                onChange={(event) => pick([storeId], event.target.checked)}
-                              />
-                              <span>{text}</span>
-                            </label>
-                          ) : (
-                            <EntryLink
-                              entryId={item.id}
-                              className="row-open"
-                              {...rows.rowProps(item)}
-                              aria-label={entryText}
-                              title={item.description}
-                              aria-current={item.id === selectedId ? "true" : undefined}
-                              aria-controls="transaction-inspector"
-                              data-copy={formatCopyLine(item, amount)}
-                              onOpen={() => {
-                                select(item);
-                                rows.focusRow(item.id);
-                              }}
-                              onKeyDown={(event) => {
-                                if (menu.keyOpens(event))
-                                  openMenu(event, item, event.currentTarget.closest("tr"));
-                              }}
-                            >
-                              {text}
-                            </EntryLink>
-                          )}
-                        </td>
-                        <td className="col-category" title={item.category}>
-                          {item.category}
-                        </td>
-                        <td className="col-payment" title={payment.full} aria-label={payment.full}>
-                          <span className="payment-name">{payment.short}</span>
-                        </td>
-                        <td className={`num ${amountClass(item)}`}>{amount}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              {filtered.length === 0 && (
-                <div className="empty">
-                  <strong>No matching entries</strong>
-                  <span>Try another search or category, or show all entries.</span>
-                  <button type="button" className="button" onClick={showAll}>
-                    Show All
+                <label className="sr-only" htmlFor="explorer-category">
+                  Category
+                </label>
+                <select
+                  id="explorer-category"
+                  className="field"
+                  value={category}
+                  onChange={(event) => setCategory(event.target.value)}
+                >
+                  <option value="">All categories</option>
+                  {categories.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </PanelHeader>
+              {everywhere && (
+                <SearchLimits account={account} from={from} to={to} onChange={setLimit} />
+              )}
+              {filtersActive && filtered.length > 0 && <MatchingTotal entries={filtered} />}
+              {changed > 0 && (
+                <p className="matching-total" role="status">
+                  {plural(changed, "record")} changed.
+                </p>
+              )}
+              {selecting && (
+                <div
+                  className="review-action-row review-bulk entries-bulk"
+                  role="group"
+                  aria-label="Selected entries"
+                >
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={shownIds.size > 0 && [...shownIds].every((id) => picked.has(id))}
+                      disabled={!shownIds.size}
+                      onChange={(event) => pick([...shownIds], event.target.checked)}
+                    />
+                    {drawn.length < filtered.length
+                      ? `Select all ${filtered.length}`
+                      : "Select all shown"}
+                  </label>
+                  <span className="live-hint" role="status">
+                    {picked.size > CHANGE_LIMIT
+                      ? `${picked.size} selected. Choose up to ${CHANGE_LIMIT}.`
+                      : `${picked.size} selected${hidden ? ` · ${hidden} not shown` : ""}`}
+                  </span>
+                  <button
+                    type="button"
+                    className="button primary"
+                    disabled={!picked.size || picked.size > CHANGE_LIMIT}
+                    onClick={() => setChanging(true)}
+                  >
+                    Change…
                   </button>
                 </div>
               )}
-            </EntryTableScroll>
-          </section>
-          <aside className="explorer-aside panel" aria-label="The month at a glance">
-            <div className="explorer-day-filters">
-              {currents.map((item) => (
-                <ExplorerDayFilter
-                  key={item.currency}
-                  mixed={currents.length > 1}
-                  month={month}
-                  current={item}
-                  day={day}
-                  onDay={setDay}
-                />
-              ))}
-            </div>
-            <section className="aside-section">
-              <div className="aside-section-head">
-                <h3>Categories</h3>
-                <p>
-                  <span className="key key-current" />
-                  {monthName(month)}
-                  {(previous || currents.some((item) => item.comparison)) && (
-                    <>
-                      {" "}
-                      <span className="key key-previous" />
-                      {monthName(currents.find((item) => item.comparison)!.comparison!.month)}
-                    </>
-                  )}{" "}
-                  · {comparisonPeriod}
-                  {currents.length > 1 &&
-                    ` · ${currents.map((item) => item.currency).join(" and ")} shown separately.`}
-                </p>
-              </div>
-              {currents.length > 1 ? (
-                <MixedCategories currents={currents} />
-              ) : (
-                <CategoryComparison current={current} previous={previous} />
+              {!nothingRecorded && (
+                <EntryTableScroll setCursor={rows.setCursor}>
+                  <table className="data-table entries-table" role="table">
+                    <colgroup>
+                      <col
+                        className="col-date"
+                        style={{ width: everywhere ? Math.max(108, widths.date) : widths.date }}
+                      />
+                      <col />
+                      <col className="col-category" style={{ width: widths.category }} />
+                      <col className="col-payment" style={{ width: widths.payment }} />
+                      <col className="col-amount" style={{ width: widths.amount }} />
+                    </colgroup>
+                    <thead>
+                      <tr>
+                        {columns.map(({ key, label, numeric, className, width }) => (
+                          <th
+                            key={key}
+                            className={`${numeric ? "th-num" : ""} ${className || ""}`}
+                            aria-label={label}
+                            aria-sort={
+                              sortKey === key
+                                ? sortDirection === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                                : "none"
+                            }
+                          >
+                            <button
+                              type="button"
+                              className="sort-button"
+                              title={`Sort by ${label.toLowerCase()}`}
+                              onClick={() => sortBy(key)}
+                            >
+                              {label}
+                              <span className="sort-indicator" aria-hidden="true">
+                                {sortKey === key ? (sortDirection === "asc" ? "▲" : "▼") : ""}
+                              </span>
+                            </button>
+                            {width
+                              ? resizer(width, label)
+                              : key === "description" && resizer("description", label, "category")}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody onKeyDown={rows.onKeyDown}>
+                      {drawn.map((item) => (
+                        <ExplorerRow
+                          key={item.id}
+                          item={item}
+                          showYear={everywhere}
+                          selecting={selecting}
+                          selected={
+                            selecting ? picked.has(storeEntryId(item)) : item.id === selectedId
+                          }
+                          tabbable={item.id === rows.tabStop}
+                          register={rows.register}
+                          address={address}
+                          actions={rowActions}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                  {filtered.length === 0 && (
+                    <NothingFound
+                      search={shown}
+                      month={month}
+                      category={category}
+                      onEverywhere={searchEverywhere}
+                      onRemoveLimits={removeLimits}
+                      onShowAll={showAll}
+                    />
+                  )}
+                </EntryTableScroll>
+              )}
+              {drawn.length < filtered.length && (
+                <MoreResults left={filtered.length - drawn.length} onMore={drawMore} />
               )}
             </section>
-          </aside>
-        </div>
-        <SpendingTrend />
+            {!everywhere && !nothingRecorded && (
+              <aside className="explorer-aside panel" aria-label="The month at a glance">
+                <div className="explorer-day-filters">
+                  {currents.map((item) => (
+                    <ExplorerDayFilter
+                      key={item.currency}
+                      mixed={currents.length > 1}
+                      month={month}
+                      current={item}
+                      day={day}
+                      onDay={setDay}
+                    />
+                  ))}
+                </div>
+                <section className="aside-section">
+                  <div className="aside-section-head">
+                    <h3>Categories</h3>
+                    <p>
+                      <span className="key key-current" />
+                      {monthName(month)}
+                      {(previous || currents.some((item) => item.comparison)) && (
+                        <>
+                          {" "}
+                          <span className="key key-previous" />
+                          {monthName(currents.find((item) => item.comparison)!.comparison!.month)}
+                        </>
+                      )}{" "}
+                      · {comparisonPeriod}
+                      {currents.length > 1 &&
+                        ` · ${currents.map((item) => item.currency).join(" and ")} shown separately.`}
+                    </p>
+                  </div>
+                  {currents.length > 1 ? (
+                    <MixedCategories currents={currents} />
+                  ) : (
+                    <CategoryComparison current={current} previous={previous} />
+                  )}
+                </section>
+              </aside>
+            )}
+          </div>
+        )}
+        {!everywhere && !nothingRecorded && <SpendingTrend />}
       </section>
+      {everywhere && <ResultsPlace search={place} count={reachedCount} />}
       <TransactionDetails
         transaction={selected}
         onClose={close}
@@ -3096,6 +3238,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
     const onStep = (event: KeyboardEvent) => {
       if (
         (event.key !== "[" && event.key !== "]") ||
+        !monthKeysOn() ||
         event.metaKey ||
         event.ctrlKey ||
         isTyping(event.target) ||
@@ -3143,9 +3286,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
   );
   return (
     <LiveDraftsContext.Provider value={live}>
-      <main
-        className={`app ${view === "add" || view === "queue" ? "live-view" : ""}${live.ledgerCheck?.item ? " has-ledger-banner" : ""}`}
-      >
+      <main className={`app ${view === "add" || view === "queue" ? "live-view" : ""}`}>
         <a
           className="skip-link"
           href="#main-content"
@@ -3168,6 +3309,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
           onHelp={openHelp}
           onSettings={openSettings}
           trashCount={live.trashCount}
+          ledgerCheck={live.ledgerCheck}
         />
         <p
           className="sr-only navigation-status"
@@ -3185,6 +3327,7 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
               </span>
               AgentExpense
             </span>
+            <LedgerCheckBanner status={live.ledgerCheck} />
             <Identity ready={ready} />
             <SettingsButton ready={ready} onSettings={openSettings} />
           </header>
@@ -3249,7 +3392,6 @@ export default function Dashboard({ view, loading }: { view: View; loading?: str
             </div>
           )}
         </div>
-        <LedgerCheckBanner status={live.ledgerCheck} />
         {ready && dataStatus?.data_stale && (
           <aside className="data-refresh-notice" role="status" aria-label="Dashboard data status">
             {savedViewsNote && `${savedViewsNote} `}

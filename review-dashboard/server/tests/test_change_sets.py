@@ -1,7 +1,10 @@
 """Several changes in one save: preview, approval, the limits of single edits and replay."""
 
 from copy import deepcopy
+from itertools import permutations
+from decimal import Decimal
 from secrets import token_hex
+from typing import Any
 
 from support import Fixture, meta, posting, png
 from support import entry as store_entry
@@ -11,11 +14,12 @@ import audit
 from change_sets import apply, preview
 from corrections import apply as correct
 from corrections import wire_entry
-from replacements import entry_hash
+from replacements import correction_rules, entry_hash
 from rules_service import chosen_links
-from store import dump, entries
+from store import dump, entries, load
 
 SALARY, CHECK, LUNCH, GYM, SPLIT, INTEREST, NEXT = (str(i) * 16 for i in range(1, 8))
+AUGUST, SEPTEMBER = "8" * 16, "9" * 16
 RULE = "f" * 16
 
 
@@ -212,12 +216,122 @@ class ChangeSetTests(Fixture):
     def test_a_payment_that_leaves_its_rule_behind_shows_the_lost_link(self):
         self.seed()
         request = self.request(GYM)
-        (shown,) = preview(self.settings, request)["changes"]
+        shown, rule = preview(self.settings, request)["changes"]
         self.assertEqual(shown["link"], ["Cedar club, due 2026-10-29", None])
+        # The payment's due date is unpaid again.
+        self.assertEqual(rule["before"]["date"], "2026-11-29")
+        self.assertEqual(rule["after"]["date"], "2026-10-29")
         apply(self.settings, self.approved(request))
         self.assertIsNone(self.rows()[GYM]["rule"])
         rule = self.stored("data/forecast.json")[0]
+        self.assertEqual(rule["date"], "2026-10-29")
         self.assertEqual(rule["postings"][0]["account"], "Expenses:Food")
+
+    def seed_months(self, *, paid="50.00", rule="50.00", unlinked=()):
+        """The club paid in August, September and October, and due next in November."""
+        self.seed()
+        year = self.ledger / "data/expenses/2026.json"
+        rows = self.stored("data/expenses/2026.json")
+        gym = next(e for e in rows if e["id"] == GYM)
+        check = next(e for e in rows if e["id"] == CHECK)
+        earlier = []
+        for identity, day in ((AUGUST, "2026-08-29"), (SEPTEMBER, "2026-09-29")):
+            row: dict[str, Any] = {**deepcopy(gym), "id": identity, "date": day}
+            row["rule"]["occurrence"] = day
+            earlier.append(row)
+        for payment in (*earlier, gym):
+            for leg, sign in zip(payment["postings"], ("", "-"), strict=True):
+                leg["amount"] = sign + paid
+            if payment["id"] in unlinked:
+                payment["rule"] = None
+        # The opening balance at the end of September follows the two older payments.
+        spent = Decimal(paid) - Decimal("50.00")
+        amount = Decimal(check["postings"][0]["assert"]["amount"]) - spent
+        check["postings"][0]["assert"]["amount"] = str(amount)
+        opening = rows[0]
+        opening["postings"][0]["amount"] = str(Decimal("1000.00") + 2 * Decimal(paid))
+        opening["postings"][1]["amount"] = "-" + opening["postings"][0]["amount"]
+        dump(year, [*earlier, *rows])
+        forecast = self.stored("data/forecast.json")
+        for leg, sign in zip(forecast[0]["postings"], ("", "-"), strict=True):
+            leg["amount"] = sign + rule
+        dump(self.ledger / "data/forecast.json", forecast)
+
+    def test_the_rule_returns_to_one_date_whatever_order_payments_are_picked_in(self):
+        for chosen, unlinked, due in (
+            ((SEPTEMBER, GYM), (), "2026-09-29"),
+            ((AUGUST, SEPTEMBER, GYM), (), "2026-08-29"),
+            # September still counts, so August does not come back.
+            ((AUGUST, GYM), (), "2026-10-29"),
+            ((AUGUST, SEPTEMBER), (), "2026-11-29"),
+            # A payment without a link counts until its category changes with the others.
+            ((SEPTEMBER, GYM), (GYM,), "2026-09-29"),
+            ((AUGUST, SEPTEMBER, GYM), (SEPTEMBER, GYM), "2026-08-29"),
+            ((AUGUST, SEPTEMBER), (GYM,), "2026-11-29"),
+        ):
+            for order in permutations(chosen):
+                with self.subTest(due=due, order=order, unlinked=unlinked):
+                    self.fresh_ledger()
+                    self.seed_months(unlinked=unlinked)
+                    request = self.request(*order)
+                    shown = preview(self.settings, request)["changes"]
+                    dates = [c["after"]["date"] for c in shown if c["kind"] == "rule"]
+                    self.assertEqual(dates, [due] if due != "2026-11-29" else [])
+                    apply(self.settings, self.approved(request))
+                    rule = self.stored("data/forecast.json")[0]
+                    self.assertEqual(rule["date"], due)
+                    rows = self.rows()
+                    for identity in (AUGUST, SEPTEMBER, GYM):
+                        link = rows[identity]["rule"]
+                        gone = identity in chosen or identity in unlinked
+                        self.assertEqual(link is None, gone)
+
+    def test_a_payment_of_another_amount_keeps_its_link_when_its_rule_moves_too(self):
+        for order in permutations((AUGUST, SEPTEMBER, GYM)):
+            with self.subTest(order=order):
+                self.fresh_ledger()
+                self.seed_months(paid="55.00")
+                before = self.rows()
+                old = self.stored("data/forecast.json")[0]
+                request = self.request(*order, linked=True)
+                shown = preview(self.settings, request)["changes"]
+                self.assertEqual([c for c in shown if c.get("link")], [])
+                apply(self.settings, self.approved(request))
+                rows = self.rows()
+                for identity in order:
+                    self.assertEqual(rows[identity]["rule"], before[identity]["rule"])
+                rule = self.stored("data/forecast.json")[0]
+                wanted = deepcopy(old)
+                wanted["postings"][0]["account"] = "Expenses:Learning"
+                self.assertEqual(rule, wanted)
+
+    def test_only_a_category_that_follows_the_rule_keeps_another_amount(self):
+        """Edit entry, after the rule got the new category."""
+        for change, status in (
+            (dict(), "kept"),
+            (dict(description="Pine club"), "dropped"),
+            (dict(amount="56.00"), "dropped"),
+        ):
+            with self.subTest(change=change):
+                self.fresh_ledger()
+                self.seed_months(paid="55.00")
+                forecast = self.stored("data/forecast.json")
+                forecast[0]["postings"][0]["account"] = "Expenses:Learning"
+                dump(self.ledger / "data/forecast.json", forecast)
+                gym = self.rows()[GYM]
+                after: Any = {**deepcopy(gym), **change}
+                amount = after.pop("amount", None)
+                after["postings"][0]["account"] = "Expenses:Learning"
+                if amount:
+                    after["postings"][0]["amount"] = amount
+                    after["postings"][1]["amount"] = "-" + amount
+                self.activate_format3()
+                documents = load(self.view)
+                outcome = correction_rules(documents, self.view, gym, after)
+                self.assertEqual(outcome["status"], status)
+                self.assertEqual(
+                    after["rule"], gym["rule"] if status == "kept" else None
+                )
 
     def test_a_link_that_followed_a_changed_date_follows_it_back(self):
         """Only Match chooses a due date; a change set's dates behave as in Edit entry."""

@@ -146,19 +146,6 @@ pub(super) fn write(root: &Path, path: &str, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn sync(root: &Path) -> Result<()> {
-    for child in fs::read_dir(root)? {
-        let child = child?;
-        if child.file_type()?.is_dir() {
-            sync(&child.path())?;
-        } else {
-            File::open(child.path())?.sync_all()?;
-        }
-    }
-    File::open(root)?.sync_all()?;
-    Ok(())
-}
-
 struct Staging(PathBuf);
 impl Drop for Staging {
     fn drop(&mut self) {
@@ -317,8 +304,8 @@ pub(super) fn publish(
         write(&stage.0, NO_EVIDENCE_MARKER, b"")?;
     }
     if backup {
+        // Not synced here: the caller holds the ledger lock, and syncs what it publishes.
         fs::rename(stage.0.join(".backup-db"), stage.0.join("ledger.sqlite3"))?;
-        sync(&stage.0)?;
     } else {
         let mut inventory = Vec::new();
         collect_inventory(&stage.0, &stage.0, &mut inventory)?;

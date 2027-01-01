@@ -30,9 +30,10 @@ function savedDraftHarness(api, onAction = async () => {}) {
     "./answers": { useAnswer: () => ({ flush: async () => {}, clear() {} }) },
     "./direct-writes": { subscribeWrites: () => () => {}, writeSnapshot: () => [] },
     "./edit-recovery": { editSaveReason: () => null },
+    "../review/effect-action": { EffectAction: "button" },
     "./builder": { LABELS, SOURCES, buildDraftPieces },
     "../../scripts/formatting.mjs": { commodityAmount },
-    "./api": { api },
+    "./api": { api, request: async () => ({ trash_days: 30 }) },
   });
   delete deps["./write-completion"];
   const h = hookHarness(file, deps);
@@ -266,8 +267,11 @@ test("Queue excludes saved payments from its totals and shows live details while
       money: (v, c) => `${v} ${c}`,
     },
     "../data": { dashboard: { meta: { ledger: { defaultCurrency: "USD" }, accounts: {} } } },
-    "./statements-api": { statementHref: (id) => "/expenses/queue/?session=" + id },
-    "./api": { isRemoved: () => false },
+    "./statements-api": {
+      isStoppedReading: () => false,
+      statementHref: (id) => "/expenses/queue/?session=" + id,
+    },
+    "./api": { isRemoved: () => false, isStopped: () => false },
     "./agent-status": { agentBlocked: () => false },
     "./interaction": {
       useInteractionSnapshot: (v) => [{ ...v, drafts: heldDrafts ?? v.drafts }, {}, () => {}],

@@ -316,6 +316,41 @@ class FinishTests(Fixture):
             with self.assertRaises(ValueError):
                 validate_consent(tampered)
 
+    def test_the_form_starts_with_the_money_going_the_right_way(self):
+        from hand_finish import prefill
+
+        def amounts(pattern, category, amount="640"):
+            fields = dict(
+                category=dict(value=category),
+                pay=dict(value="Assets:Bank:Example"),
+                amount=dict(value=amount),
+                currency=dict(value="INR"),
+            )
+            draft = dict(
+                text="Fictional words",
+                client_time="2026-11-02T10:00:00+05:30",
+                files=[],
+                pieces=dict(pattern=pattern, fields=fields),
+            )
+            entry = prefill(self.settings, draft)["entry"]
+            return [posting["amount"] for posting in entry["postings"]]
+
+        person = "Assets:Reimbursements:Example"
+        for came_in in [
+            ("new", "Income:Salary"),
+            ("payback", person),
+            ("rewards", "Income:Cashback"),
+        ]:
+            self.assertEqual(amounts(*came_in), ["-640", "640"], came_in)
+        self.assertEqual(amounts("payback", person, ""), ["-", ""])
+        for paid in [
+            ("new", "Expenses:Food"),
+            ("cardbill", "Liabilities:Card:Example"),
+            ("new", ""),
+        ]:
+            self.assertEqual(amounts(*paid), ["640", "-640"], paid)
+        self.assertEqual(amounts("new", "Expenses:Food", ""), ["", ""])
+
     def test_hand_add_queues_corrected_amount_when_claimed_again(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)
@@ -402,11 +437,12 @@ class FinishTests(Fixture):
             self.assertEqual(response.status_code, 200, response.text)
             self.wait(client, identity, "added")
         line = records(self.view)[0]
-        self.assertEqual(line["proposal"]["review-checks"][0]["kind"], "repayment")
+        self.assertNotIn("review-checks", line["proposal"])
+        self.assertEqual(line["doubts"], [])
         from proposal_consent import validate_consent
 
         validate_consent(line)
-        line["proposal"]["doubts"] = []
+        line["proposal"]["doubts"] = ["Check this entry."]
         with self.assertRaises(ValueError):
             validate_consent(line)
 

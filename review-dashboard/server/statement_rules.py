@@ -3,6 +3,7 @@
 from collections import Counter
 from decimal import ROUND_FLOOR, Decimal
 import re
+from ledger_manifest import read_manifest
 from reconcile_statement import merchant_name as normal
 from statement_readers import money_text
 from reconcile_statement import (
@@ -216,17 +217,22 @@ def _reversal(pair, by_id, account, currency, amount):
     ] + [posting(account, money_text(amount), currency)]
 
 
+def ledger_start_date(documents, root):
+    """The ledger's startDate: committed documents hold the settings, an export has a file."""
+    manifest = documents.get(root / "ledger.json") or read_manifest(root)
+    return manifest.get("startDate")
+
+
 def plan(documents, statement, root, *, fixed=None):
     fixed = fixed or {}
     if statement.get("kind") == "bank":
         from reconcile_bank import bank_plan
-        from ledger_manifest import read_manifest
 
         result = bank_plan(
             documents,
             statement,
             root,
-            read_manifest(root).get("startDate"),
+            ledger_start_date(documents, root),
             fixed=fixed,
             reserved=fixed_matches(fixed),
         )
@@ -443,7 +449,7 @@ def billed_shares(amounts, billed):
     net = sum(amounts, Decimal(0))
     if net == 0 or billed <= 0:
         raise ValueError(
-            "The billed amount can't be split across postings that net to zero. Use Edit entry."
+            "The billed amount can’t be split across postings that net to zero. Use Edit entry."
         )
     step = Decimal(1).scaleb(min(billed.as_tuple().exponent, -2))
     exact = [amount * billed / abs(net) / step for amount in amounts]
@@ -461,7 +467,7 @@ def billed_shares(amounts, billed):
         for share, amount in zip(shares, amounts)
     ):
         raise ValueError(
-            "The billed amount can't be split across these postings exactly. Use Edit entry."
+            "The billed amount can’t be split across these postings exactly. Use Edit entry."
         )
     return shares
 
@@ -472,7 +478,7 @@ def conversion_allocation(entry, row, account):
     )
     if len(card_payments(entry, account)) != 1:
         raise ValueError(
-            "This entry has several card payments, so the billed amount can't replace one. Use Edit entry."
+            "This entry has several card payments, so the billed amount can’t replace one. Use Edit entry."
         )
     old = card_amount(entry, account)
     original = foreign(entry, currency)
@@ -489,7 +495,7 @@ def conversion_allocation(entry, row, account):
     )
     if (net > 0) != (row["direction"] == "Debit"):
         raise ValueError(
-            "The billed amount can't balance these postings: the card charge and the foreign amount point opposite ways. Use Edit entry."
+            "The billed amount can’t balance these postings: the card charge and the foreign amount point opposite ways. Use Edit entry."
         )
     return currency, old, [format(abs(share), "f") for share in shares]
 

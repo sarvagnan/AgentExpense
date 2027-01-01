@@ -43,6 +43,22 @@ class SaveProgressTests(Fixture):
             acquired = snapshot(target, other, cursor=waiting["cursor"])
             self.assertEqual(acquired["stages"], {target: "Writing"})
 
+    def test_a_wait_for_another_lock_is_not_called_the_ledger(self):
+        import fcntl
+        from threading import Timer
+        from format3_store import export_lock
+        from ledger_lock import lock_progress
+
+        self.activate_format3()
+        stages = []
+        with (self.ledger / ".format3/export.lock").open("a+b") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            timer = Timer(0.2, fcntl.flock, (other, fcntl.LOCK_UN))
+            timer.start()
+            with lock_progress.set(stages.append), export_lock(self.ledger):
+                timer.join()
+        self.assertEqual(stages, [])
+
     def test_publication_wakes_for_completed_and_failed_builds(self):
         with self.client(worker=False) as client:
             job = client.app.state.data_refresh

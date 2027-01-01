@@ -2,9 +2,10 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from support import (
     Fixture,
+    hook_route_reads,
     ready,
     entry as store_entry,
     posting,
@@ -465,7 +466,7 @@ class CurrencyTests(Fixture):
                 posting(card, "-1.00", "INR"),
             ],
         )
-        with self.assertRaisesRegex(ValueError, "can't be split"):
+        with self.assertRaisesRegex(ValueError, "can’t be split"):
             conversion_allocation(
                 value,
                 dict(
@@ -665,7 +666,10 @@ class CommittedSettingsTests(Fixture):
 
         with self.client(worker=False) as client:
             expected = dict(
-                name="Offline fixture", currency="INR", commit_id=self.head()
+                name="Offline fixture",
+                currency="INR",
+                timeZone=None,
+                commit_id=self.head(),
             )
             for query, paths, extra in (
                 ("", ["ledger.json"], {}),
@@ -676,13 +680,11 @@ class CommittedSettingsTests(Fixture):
                     dict(account="Assets:Cash", account_currency="INR"),
                 ),
             ):
+                read = Mock(wraps=format3_committed_read)
                 with (
                     self.subTest(query=query),
                     patch("format3_server.pinned_export", side_effect=AssertionError),
-                    patch(
-                        "agentexpense_core.format3_committed_read",
-                        wraps=format3_committed_read,
-                    ) as read,
+                    hook_route_reads(read),
                 ):
                     response = client.get("/api/settings" + query)
                     self.assertEqual(response.status_code, 200, response.text)

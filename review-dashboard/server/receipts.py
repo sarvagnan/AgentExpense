@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from hashlib import file_digest
 import secrets
 import re
 import logging
@@ -36,7 +37,29 @@ def printed_payment_time(raw):
     return payment.replace(tzinfo=ZoneInfo(zone))
 
 
-def validate_reading(answer, client_zone=None):
+# Where a printed 04/05/2026 has one usual reading. Other places print it both ways, or
+# put the year first, so there the date stays unknown.
+MONTH_FIRST = {"US"}
+DAY_FIRST = set(
+    "AE AR AT AU BD BE BR CH CL CO CZ DE DK EG ES FI FR GB GR ID IE IL IN IT LK LU MX MY NL "
+    "NO NZ PE PK PL PT RO SA SG TH TR UA VN".split()
+)
+
+
+def usual_reading(first, second, year, locale, client_zone):
+    """The day such a date names by the ledger's locale, unless that day is still to come."""
+    region = re.search(r"[-_]([A-Z]{2})(?![A-Z0-9])", (locale or "").upper())
+    if not region or region[1] not in MONTH_FIRST | DAY_FIRST:
+        raise ValueError("Day and month could be either way round")
+    month, day = (first, second) if region[1] in MONTH_FIRST else (second, first)
+    result = date(year, month, day)
+    zone = ZoneInfo(client_zone) if client_zone else timezone.utc
+    if result > datetime.now(zone).date():
+        raise ValueError("This payment date is in the future")
+    return result
+
+
+def validate_reading(answer, client_zone=None, locale=None):
     """Normalize uncertain printed facts independently; one bad fact never loses a receipt."""
     # Only notes are free text. Check names and printed identifiers before normalizing facts.
     reject_invisible(answer, text_fields=("answer.notes",), strict_lines=True)
@@ -63,12 +86,12 @@ def validate_reading(answer, client_zone=None):
                     raise ValueError()
                 first, second, year = map(int, match.groups())
                 if first > 12:
-                    day, month = first, second
+                    printed = date(year, second, first)
                 elif second > 12:
-                    month, day = first, second
-                else:  # Day and month could be either way round.
-                    raise ValueError()
-                answer["date"] = date(year, month, day).isoformat()
+                    printed = date(year, first, second)
+                else:
+                    printed = usual_reading(first, second, year, locale, client_zone)
+                answer["date"] = printed.isoformat()
         except (ValueError, TypeError, LookupError):
             unknown("date", "date")
     if answer.get("amount") is not None:
@@ -166,6 +189,56 @@ def compare_entry(reading, entry, accounts):
     )
 
 
+def entry_changed(reading, entry, accounts):
+    """Compare a waiting question with its entry as it is now."""
+    compare_entry(reading, entry, accounts)
+    reading.pop("refusal", None)
+    reading["reask"] = "The entry changed. Check the updated details."
+
+
+def recheck_questions(settings, drafts):
+    """After an edit, a waiting question shows the entry as it is now, or ends when they agree."""
+    from agentexpense_core import format3_committed_entry
+    from ledger_manifest import SQLITE_DATABASE
+    from read_cache import committed_inputs
+
+    with drafts.mutex:
+        for draft in drafts.all():
+            reading = draft.get("receipt_reading", {})
+            if reading.get("state") != "question" or not reading.get("version"):
+                continue
+            entry = format3_committed_entry(
+                settings.ledger / SQLITE_DATABASE, reading["entry_id"]
+            )
+            if not entry or entry_hash(entry) == reading["version"]:
+                continue
+            path = "data/accounts.json"
+            documents = committed_inputs(settings.ledger, [path])[1]
+            entry_changed(reading, entry, documents[settings.ledger / path]["accounts"])
+            drafts.put(draft)
+
+
+def digest(path):
+    with path.open("rb") as handle:
+        return file_digest(handle, "sha256").hexdigest()
+
+
+def filed_receipts(root, reading, entry):
+    """The files attached with the payment, where its entry has them now.
+    A changed date renames them, so their contents identify them. A paid bill, a statement
+    and files attached later are not this payment's receipt."""
+
+    def receipt(source):
+        path = root / source
+        return source in reading["sources"] or (
+            source.startswith("Bills/")
+            and path.is_file()
+            and digest(path) in reading.get("digests", [])
+        )
+
+    return [source for source in entry["evidence"] if receipt(source)]
+
+
 def resume_cancelled(worker, identity, run=None):
     with worker.drafts.mutex:
         latest = worker.drafts.get(identity, include_discarded=True)
@@ -175,6 +248,10 @@ def resume_cancelled(worker, identity, run=None):
             if run:
                 run.update(outcome="interrupted", error="Receipt reading interrupted")
                 reading["run"] = run
+            if worker.drafts.stops.stopping(identity):  # The owner's Stop still holds.
+                reading["state"] = "reading"
+                worker.drafts.stopped(latest)
+                return
             worker.drafts.put(latest)
 
 
@@ -200,15 +277,35 @@ def read(worker, draft):
     if ready:
         choose(settings, worker.drafts, draft, "agree")
         return
+    from read_cache import committed_inputs
+
+    documents = committed_inputs(settings.ledger)[1]
+    entry = next(
+        (e for e in entries(documents) if e["id"] == reading["entry_id"]), None
+    )
+    if entry:
+        # An edit since the payment was saved may have moved or removed its receipt.
+        reading["sources"] = filed_receipts(settings.ledger, reading, entry)
+        if not reading["sources"]:
+            reading.update(
+                state="dismissed",
+                message="The receipt is no longer attached to this entry.",
+            )
+            worker.drafts.put(draft)
+            return
     for source in reading["sources"]:
         safe_evidence(settings.ledger, source)
+    from agent_stop import FINISHED, SAVING
+
     cancel = threading.Event()
+    stop = worker.drafts.agent_run(draft, cancel)
     worker.receipt_cancellations[reading["entry_id"]] = cancel
     task = {**draft, "receipt_task": reading}
     try:
         answer, run = agent.run(
-            settings, task, worker.drafts.folder(draft["id"]), cancel=cancel
+            settings, task, worker.drafts.folder(draft["id"]), cancel=stop
         )
+        stop.accept(run, SAVING)
     except agent.AgentFailure as exc:
         worker.receipt_cancellations.pop(reading["entry_id"], None)
         if cancel.is_set():
@@ -217,6 +314,9 @@ def read(worker, draft):
         reading["run"] = exc.record
         reading.setdefault("runs", []).append(exc.record)
         reading.setdefault("attempt_runs", []).append(exc.record)
+        if stop.settle(FINISHED):
+            worker.drafts.stopped(draft)
+            return
         if exc.kind == "timeout":
             if agent_timeouts.failed(reading, exc.kind):
                 message = agent_timeouts.reason(settings.timeout, receipt=True)
@@ -270,8 +370,6 @@ def read(worker, draft):
         worker.drafts.put(draft)
         return
     with ledger_lock(settings.ledger):
-        from read_cache import committed_inputs
-
         documents = committed_inputs(settings.ledger)[1]
         entry = next(
             (e for e in entries(documents) if e["id"] == reading["entry_id"]), None
@@ -315,9 +413,7 @@ def choose(settings, drafts, draft, choice, version=None):
         nonlocal choice
         accounts = documents[settings.ledger / "data/accounts.json"]["accounts"]
         if entry_hash(current) != reading["version"]:
-            compare_entry(reading, current, accounts)
-            reading.pop("refusal", None)
-            reading["reask"] = "The entry changed. Check the updated details."
+            entry_changed(reading, current, accounts)
             draft["waiting"] = None
             drafts.put(draft)
             if reading["state"] == "question":

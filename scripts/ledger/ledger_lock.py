@@ -56,11 +56,12 @@ def ledger_contended(root, *, external_only=False):
     return False
 
 
-def acquire_flock(fd, mode, *, blocking=True):
+def acquire_flock(fd, mode, *, blocking=True, progress=None):
+    """`progress` hears about a wait. Only the ledger lock has one: other locks are not
+    "the ledger" to the person who reads it."""
     if not blocking:
         return fcntl.flock(fd, mode | fcntl.LOCK_NB)
     observer = wait_observer
-    progress = lock_progress.get() if mode == fcntl.LOCK_EX else None
     waited = False
     started = time.perf_counter() if observer is not None else 0
     try:
@@ -129,7 +130,12 @@ def ledger_lock(root: Path, *, blocking=True):
     with path.open("a+b") as handle:
         stat = os.fstat(handle.fileno())
         key = stat.st_dev, stat.st_ino
-        acquire_flock(handle.fileno(), fcntl.LOCK_EX, blocking=blocking)
+        acquire_flock(
+            handle.fileno(),
+            fcntl.LOCK_EX,
+            blocking=blocking,
+            progress=lock_progress.get(),
+        )
         with _holders_mutex:
             _local_holders[key] += 1
         try:

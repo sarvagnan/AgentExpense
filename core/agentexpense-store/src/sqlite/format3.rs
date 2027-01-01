@@ -432,6 +432,7 @@ impl<H: Compatibility> Format3<H> {
         Ok(format!("{incarnation}-{number:020}"))
     }
 
+    /// A checked copy of the database and its evidence. The caller syncs it before it counts.
     pub fn backup(&self, output: &Path) -> Result<PathBuf> {
         export::publish(self, output, true, true, None)
     }

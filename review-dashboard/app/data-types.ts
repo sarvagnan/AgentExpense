@@ -5,6 +5,8 @@ export type LedgerManifest = {
   name: string;
   defaultCurrency: string;
   locale?: string;
+  /** The home time zone; absent means the server's. */
+  timeZone?: string;
   startDate?: string;
   modules: Record<string, unknown>;
   extensions: Record<string, { ask: boolean }>;
@@ -60,6 +62,9 @@ export type DashboardTransaction = {
   sourceReference: string;
   classification: string;
   originalAmount: string;
+  notes: string[];
+  /** The payment or bank reference and the order numbers printed on the evidence. */
+  references: string[];
   fuelLog: { litres: number; tripKm: number | null; confirmed: boolean } | null;
   postings: {
     account: string;
@@ -105,6 +110,7 @@ export type DashboardData = {
     currentMonth: string;
     daysPassed: number;
     variableAfterDay: number;
+    variableSpent: number;
     start: string;
     end: string;
     firstFullMonth: string;
@@ -129,6 +135,7 @@ export type DashboardData = {
       month: string;
       description: string;
       rule: string;
+      ruleId: string;
       kind: string;
       category: string;
       account: string;

@@ -90,6 +90,37 @@ def update_name(settings, name):
         return save()
 
 
+def known_zone(name):
+    """The current IANA name of a zone a browser reports."""
+    from draft_time import client_zone_name
+
+    try:
+        return client_zone_name(name)
+    except ValueError:
+        raise ValueError("Choose a time zone from the list.") from None
+
+
+def update_time_zone(settings, name):
+    """Set the ledger's home time zone; None goes back to the server's."""
+    zone = None if name is None else known_zone(name)
+
+    def changes(session):
+        manifest = session.documents("ledger.json")["ledger.json"]
+        if manifest.get("timeZone") == zone:
+            return {}
+        rest = {key: value for key, value in manifest.items() if key != "timeZone"}
+        return {
+            settings.ledger / "ledger.json": rest | ({"timeZone": zone} if zone else {})
+        }
+
+    return update_settings(
+        settings,
+        changes,
+        dict(timeZone=zone),
+        f"Change home time zone to {zone or 'the server’s'}",
+    )
+
+
 def update_weekly_review(settings, enabled, day, operation_id, today):
     from ledger_manifest import manifest_schema, validate_manifest
 

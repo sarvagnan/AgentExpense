@@ -35,6 +35,9 @@ class RowDateError(ValueError):
     """A row's printed date cannot belong to this statement."""
 
 
+OPENING_CONTINUITY = "Continuity with opening balance"
+
+
 def card_debt(statement):
     """A card statement printing positive debt, before or after signed normalization.
 
@@ -424,7 +427,7 @@ def check_statement(
                 decimal(s["openingBalance"]) + overlap == decimal(anchor["balance"]),
                 "Continuity with previous closing balance"
                 if previous
-                else "Continuity with opening balance",
+                else OPENING_CONTINUITY,
             )
             if previous and start > previous["end"]:
                 test(

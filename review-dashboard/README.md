@@ -18,6 +18,8 @@ and redemptions contribute their recorded money value to spending.
 
 Vite development uses `/`; production builds use `/expenses/`. `scripts/build-static-views.mjs` writes a directory index for every route because plain file servers have no SPA fallback. A [release](../docs/RELEASING.md#the-dashboard-page) ships its build. The server provides the generated payloads and ledger evidence at runtime.
 
+Typing in Explorer's search looks through every month (`app/explorer-search.ts`): each word must match a description, note, account, category or reference, or be an exact amount. The address holds the search and its limits (`in=all`, `q`, `account`, `from`, `to`, `category`); without `in=all`, `q` searches the month shown.
+
 The sidebar and phone navigation return to the last place in Explorer, Atlas, Journal, Forecast, Accounts and Review without replaying one-time messages or opening forms. Live views such as Add, Queue and Trash open at their default addresses.
 
 The Python server serves the built dashboard, evidence and API; see [server/README.md](server/README.md). For local development, `EXPENSES_DEV=1 EXPENSES_PORT=8701` enables Vite's `/api/` proxy to a local server. Evidence may contain private data: use trusted access controls on any real deployment.

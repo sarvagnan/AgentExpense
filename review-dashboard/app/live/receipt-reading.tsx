@@ -4,6 +4,8 @@ import { ActionFeedback, useWriteOwner } from "./pending-actions";
 import { useState } from "react";
 import { ErrorText, dayLabel, money } from "../ui";
 import { dashboard } from "../data";
+import { EffectAction } from "../review/effect-action";
+import { StopAgent } from "./stop-agent";
 import { BalanceNotice, type BalanceRefusal } from "./balance-refusal";
 import { api, ApiError, type Draft } from "./api";
 export default function ReceiptReading({
@@ -94,12 +96,22 @@ export default function ReceiptReading({
               detail
             )}
             <div className="detail-footer">
-              <button className="button primary" disabled={busy} onClick={() => void choose("use")}>
+              <EffectAction
+                effect={compact ? undefined : "Changes the entry to match the receipt."}
+                className="button primary"
+                disabled={busy}
+                onClick={() => void choose("use")}
+              >
                 Use the receipt
-              </button>
-              <button className="button" disabled={busy} onClick={() => void choose("keep")}>
+              </EffectAction>
+              <EffectAction
+                effect={compact ? undefined : "Leaves the entry as it is and keeps the receipt."}
+                className="button"
+                disabled={busy}
+                onClick={() => void choose("keep")}
+              >
                 Keep the entry
-              </button>
+              </EffectAction>
             </div>
             {compact && (
               <>
@@ -118,27 +130,40 @@ export default function ReceiptReading({
         ) : (
           <p role="status">
             {reading.message ||
-              (["queued", "reading"].includes(reading.state)
+              (reading.state === "queued"
                 ? "The payment is saved. Its filed receipt is waiting to be read."
-                : "Receipt details are being saved.")}
+                : reading.state === "reading"
+                  ? "The payment is saved. The agent is reading its receipt."
+                  : "Receipt details are being saved.")}
           </p>
+        )}
+        {reading.state === "reading" && (
+          <StopAgent
+            attempt={reading.queued_at || ""}
+            requested={draft.stop_requested}
+            effect={compact ? undefined : "Ends the reading. The payment and its receipt stay."}
+            stop={(attempt) => api.stop(draft.id, attempt)}
+            onAction={onAction}
+          />
         )}
         {reading.state === "failed" && (
           <div className="detail-footer">
-            <button
+            <EffectAction
+              effect={compact ? undefined : "Reads the receipt again."}
               className="button"
               disabled={busy}
               onClick={() => act(() => api.retry(draft.id))}
             >
               Retry
-            </button>
-            <button
+            </EffectAction>
+            <EffectAction
+              effect={compact ? undefined : "Leaves the entry as it is and stops asking."}
               className="button"
               disabled={busy}
               onClick={() => act(() => api.receiptDismiss(draft.id))}
             >
               Dismiss
-            </button>
+            </EffectAction>
           </div>
         )}
         {reading.state !== "done" && (

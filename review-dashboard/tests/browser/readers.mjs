@@ -51,8 +51,26 @@ export async function runReaderWorkflows({
     });
     await expect(page.locator(".pending-upload")).toHaveCount(0);
     await expect(page.locator(".file-interpretation")).toContainText("Statement");
-    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    if (extension === "csv") {
+      // Words without an amount are about the file. With one they are an expense of their own.
+      const words = page.locator("#expense-words"),
+        understood = page.locator(".understood-body");
+      await words.fill("Fern lunch 12");
+      await expect(understood).toContainText("Your words become a separate expense.");
+      await words.fill("The new export");
+      await expect(understood).toContainText("Your words only describe the statement.");
+      await expect(understood.getByRole("group", { name: "Expense details" })).toHaveCount(0);
+      await overflow("words beside a statement");
+      await snap("add-statement-words");
+    }
+    const next = page.getByRole("button", { name: "Continue", exact: true });
+    const ready = await next.boundingBox();
+    await next.click();
+    await expect(page.locator(".file-interpretation")).toHaveCount(0);
+    const { y } = await next.boundingBox();
+    assert.ok(Math.abs(y - ready.y) < 1, `Continue stays put as reading starts: ${ready.y} ${y}`);
     let session = await foundStatement(expect, get, name, 30000);
+    assert.deepEqual(await get("drafts?include_added=true"), []);
     assert.equal(session.statement.account, config.account);
     assert.equal(session.statement.readerName, config.reader);
     assert.ok(session.checks.every((c) => c.ok));
@@ -84,6 +102,15 @@ export async function runReaderWorkflows({
       .getByRole("combobox", { name: "Decision for " + unmatched.row.description, exact: true })
       .selectOption("pending");
     await expect(page.getByRole("button", { name: "Review apply", exact: true })).toBeEnabled();
+    if (extension === "csv") {
+      // Another save makes the open checklist out of date. The page reads it again by itself.
+      await control("unrelated-change", {});
+      await expect(page.locator(".statement-replanned")).toContainText(
+        "Your earlier choices are kept.",
+      );
+      await expect(matchChoice).toHaveValue(`match:${delayed.candidates[0].entryId}`);
+      await expect(page.getByRole("button", { name: "Review apply", exact: true })).toBeEnabled();
+    }
     await page.locator(".statement-automatic > summary").click();
     await expect(page.locator(".statement-automatic")).toContainText("Covered by opening balances");
     await page.locator(".statement-row-details").first().locator("summary").click();

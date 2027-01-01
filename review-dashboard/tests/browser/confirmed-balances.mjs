@@ -31,7 +31,7 @@ export async function runConfirmedBalances({
   const responsePromise = page.waitForResponse(
     (r) => r.url().endsWith("/usual") && r.request().method() === "POST",
   );
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   const response = await responsePromise;
   assert.equal(response.status(), 200);
   assert.equal((await response.json()).refusal.kind, "confirmed_balance");
@@ -41,6 +41,10 @@ export async function runConfirmedBalances({
   await expect(words).toHaveValue("Cedar tutoring 100 on 30 October");
   await expect(notice.getByRole("button", { name: "Change account or date" })).toBeVisible();
   await expect(notice.getByRole("button", { name: "Keep in Queue" })).toBeVisible();
+  await expect(
+    page.locator(".action-state.failed"),
+    "The notice gives the refusal; the save status does not repeat it",
+  ).toHaveCount(0);
   await overflow("confirmed Add refusal");
   await snap("confirmed-usual-refusal");
   let failed = (await get("drafts")).find((d) => d.refusal);
@@ -49,14 +53,14 @@ export async function runConfirmedBalances({
   await expect(notice).toHaveCount(0);
   await expect(words).toHaveValue("Cedar tutoring 100 on 30 October");
   assert.equal((await get("drafts/" + failed.id)).state, "editing");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   await expect(notice).toBeVisible();
   await notice.getByRole("button", { name: "Keep in Queue" }).click();
   await expect(notice).toHaveCount(0);
   assert.equal((await get("drafts/" + failed.id)).state, "editing");
-  await expect(guess.getByRole("button", { name: "Add as usual" })).toBeEnabled();
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await expect(page.getByRole("button", { name: "Add as usual" })).toBeEnabled();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   await expect(notice).toBeVisible();
   // Discard moves the item to Trash in a verified commit, which can take seconds under load.
   // Hold that request: the input is free for the next expense at once, the notice cannot act
@@ -104,7 +108,7 @@ export async function runConfirmedBalances({
   await expect(guess).toBeVisible();
   await guess.getByLabel("Payment date").fill("2026-10-30");
   await guess.getByRole("checkbox", { name: /Add another anyway/ }).check();
-  await guess.getByRole("button", { name: "Add as usual" }).click();
+  await page.getByRole("button", { name: "Add as usual" }).click();
   await expect(notice).toBeVisible();
   failed = (await get("drafts")).find((d) => d.refusal);
   assert.ok(failed);
@@ -153,6 +157,9 @@ export async function runConfirmedBalances({
   await expect(form).toContainText(
     "Amount and paying account are locked by the Cedar Current statement to",
   );
+  await expect(form.getByLabel(/^Amount/)).toHaveAttribute("readonly", "");
+  await expect(form.getByLabel("Paid from", { exact: true })).toHaveAttribute("readonly", "");
+  await form.getByRole("button", { name: "Show all postings", exact: true }).click();
   await expect(
     form
       .getByRole("group", { name: "Posting 2", exact: true })

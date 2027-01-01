@@ -3,7 +3,14 @@ import { isCurrency } from "../scripts/formatting.mjs";
 import { moduleSettings } from "../scripts/ledger-modules.mjs";
 import { money as formatMoney, moneyCode } from "../scripts/formatting.mjs";
 import { commodityAmount as money } from "../scripts/formatting.mjs";
-import { fromMinor, groupSign, groupView, toMinor, type GroupRow } from "./account-groups";
+import {
+  fromMinor,
+  groupSign,
+  groupView,
+  type GroupActivity,
+  toMinor,
+  type GroupRow,
+} from "./account-groups";
 import { displayAccountLabel } from "./account-labels";
 import { defaultAccount } from "../scripts/account-metadata.mjs";
 import {
@@ -44,7 +51,12 @@ import {
 import { TransactionDetails, entryMenu, navigate } from "./dashboard";
 import {
   plainClick,
-  EntryLink,
+  EntryRow,
+  EntryRowLink,
+  type EntryRowProps,
+  viewAddress,
+  useLatest,
+  ALL_MONTHS,
   Icon,
   PageHeader,
   announce,
@@ -735,6 +747,9 @@ function CurrencyGroups({
 }
 function OpeningAccounts() {
   const snapshot = useDashboard();
+  useEffect(() => {
+    document.title = "Accounts — Ledger";
+  }, []);
   const [detailsAccount, setDetailsAccount] = useState<string | null>(null);
   const { date, points, monetary, mixed } = useMemo(() => {
     let last = "";
@@ -1085,6 +1100,136 @@ const AccountListNav = memo(function AccountListNav({
   );
 });
 
+/** One movement of an account, with the balance after it. */
+const ActivityRow = memo(function ActivityRow({
+  row,
+  account,
+  currency,
+  fund,
+  card,
+  showYear,
+  ...state
+}: EntryRowProps & {
+  row: ReturnType<typeof accountActivity<Transaction>>[number];
+  account: string;
+  currency: string;
+  fund: boolean;
+  card: boolean;
+  showYear: boolean;
+}) {
+  const { entry, date, change, balance } = row;
+  const dateLabel = dayLabel(date);
+  const changeText = money(change, currency);
+  return (
+    <EntryRow entryId={entry.id} selected={state.selected} actions={state.actions}>
+      <td className="date">
+        <time dateTime={date} aria-label={dateLabel}>
+          {showYear ? dateLabel : dayShort(date)}
+        </time>
+      </td>
+      <td>
+        <EntryRowLink
+          {...state}
+          entryId={entry.id}
+          data-copy={`${dateLabel}\t${entry.description}\t${changeText}\t${account}`}
+        >
+          <span className="row-title">{entry.description}</span>
+          <span className="row-sub">{entry.status === "Pending" ? "Unclassified" : "Cleared"}</span>
+        </EntryRowLink>
+      </td>
+      {fund ? (
+        <>
+          <td className={`num${change > 0 ? " credit" : ""}`} data-label="Units">
+            {change > 0 ? "+" : ""}
+            {units(change)}
+          </td>
+          <td className="num" data-label="Cost per unit">
+            {change
+              ? moneyTotal(
+                  Object.fromEntries(
+                    Object.entries(row.costChanges).map(([code, value]) => [
+                      code,
+                      Math.abs(value / change),
+                    ]),
+                  ),
+                  4,
+                )
+              : ""}
+          </td>
+          <td className="num" data-label="Cost">
+            {moneyTotal(row.costChanges)}
+          </td>
+          <td className="num activity-balance" data-label="Units held">
+            {units(balance)}
+          </td>
+        </>
+      ) : (
+        <>
+          <td className="num credit" data-label={card ? "Paid" : "In"}>
+            {change > 0 ? changeText : ""}
+          </td>
+          <td className="num" data-label={card ? "Charged" : "Out"}>
+            {change < 0 ? money(-change, currency) : ""}
+          </td>
+          <td className="num activity-balance" data-label={card ? "Owed" : "Balance"}>
+            {money(card ? -balance : balance, currency)}
+          </td>
+        </>
+      )}
+    </EntryRow>
+  );
+});
+
+/** One movement of a group, with the accounts it moved. */
+const GroupActivityRow = memo(function GroupActivityRow({
+  row,
+  showYear,
+  ...state
+}: EntryRowProps & {
+  row: GroupActivity<Transaction>;
+  showYear: boolean;
+}) {
+  const dateLabel = dayLabel(row.date);
+  const changes = Object.entries(row.changes);
+  const codes = changes.map(([code]) => code);
+  const names = row.accounts.map((name) => short(name));
+  return (
+    <EntryRow
+      entryId={row.entry.id}
+      selected={state.selected}
+      actions={state.actions}
+      data-internal={row.internal ? "true" : undefined}
+    >
+      <td className="date">
+        <time dateTime={row.date} aria-label={dateLabel}>
+          {showYear ? dateLabel : dayShort(row.date)}
+        </time>
+      </td>
+      <td>
+        <EntryRowLink
+          {...state}
+          entryId={row.entry.id}
+          data-copy={[
+            dateLabel,
+            row.entry.description,
+            ...changes.map(([code, value]) => money(value, code)),
+          ].join("\t")}
+        >
+          <span className="row-title">{row.entry.description}</span>
+          <span className="row-sub">
+            {row.internal ? `Transfer between ${names.join(" and ")}` : names.join(", ")}
+          </span>
+        </EntryRowLink>
+      </td>
+      <td className="num group-change" data-label="Change">
+        {(codes.length > 1 ? currencyOrder(codes) : codes).map((code: string) => (
+          <span key={code}>{signedMoney(row.changes[code], code)}</span>
+        ))}
+      </td>
+    </EntryRow>
+  );
+});
+
 function DetailedAccounts() {
   const snapshot = useDashboard();
   const [detailsAccount, setDetailsAccount] = useState<string | null>(null);
@@ -1355,17 +1500,6 @@ function DetailedAccounts() {
     </th>
   );
   const menu = useContextMenu();
-  const openEntryMenu = (
-    event: Parameters<typeof menu.open>[0],
-    entry: Transaction,
-    anchor: HTMLElement | null,
-  ) =>
-    menu.open(
-      event,
-      entryMenu(entry, () => setSelectedId(entry.id), "journal", entry.date.slice(0, 7)),
-      anchor,
-    );
-
   const datePicker = useRef<HTMLInputElement>(null);
   const selectionHeading = useRef<HTMLHeadingElement>(null);
   const focusDrill = useRef(false);
@@ -1418,9 +1552,7 @@ function DetailedAccounts() {
         {
           label: "Find Its Entries in Explorer",
           action: () =>
-            navigate(
-              `explorer/?q=${encodeURIComponent(short(account.account).split(" · ").at(-1) || "")}`,
-            ),
+            navigate(`explorer/?in=${ALL_MONTHS}&account=${encodeURIComponent(account.account)}`),
         },
         "separator",
         {
@@ -1484,6 +1616,28 @@ function DetailedAccounts() {
     0,
     rowDescription,
   );
+  const address = viewAddress();
+  const rowActions: EntryRowProps["actions"] = useLatest({
+    open(id: string) {
+      setSelectedId(id);
+      entryNav.focusRow(id);
+    },
+    menu(event, id, row) {
+      const entry = detailEntries.find((item) => item.id === id)!;
+      menu.open(
+        event,
+        entryMenu(entry, () => setSelectedId(id), "journal", entry.date.slice(0, 7)),
+        row,
+      );
+    },
+  });
+  const rowState = (id: string): EntryRowProps => ({
+    selected: id === selectedId,
+    tabbable: id === entryNav.tabStop,
+    register: entryNav.register,
+    address,
+    actions: rowActions,
+  });
   const close = useCallback(() => {
     const id = selectedId;
     setSelectedId("");
@@ -2319,80 +2473,14 @@ function DetailedAccounts() {
                               </tr>
                             </thead>
                             <tbody onKeyDown={entryNav.onKeyDown}>
-                              {groupRows.map((row) => {
-                                const dateLabel = dayLabel(row.date);
-                                const isSelected = selectedId === row.entry.id;
-                                const changeEntries = Object.entries(row.changes);
-                                const changeCodes =
-                                  changeEntries.length <= 1
-                                    ? changeEntries.map(([code]) => code)
-                                    : currencyOrder(changeEntries.map(([code]) => code));
-                                const copyChanges = changeEntries.map(([code, value]) =>
-                                  money(value, code),
-                                );
-                                return (
-                                  <tr
-                                    key={row.entry.id}
-                                    className="interactive"
-                                    data-selected={isSelected}
-                                    data-internal={row.internal ? "true" : undefined}
-                                    onClick={(event) => {
-                                      if (hasSelectedText(event)) return;
-                                      setSelectedId(row.entry.id);
-                                      entryNav.focusRow(row.entry.id);
-                                    }}
-                                    onContextMenu={(event) =>
-                                      openEntryMenu(event, row.entry, event.currentTarget)
-                                    }
-                                  >
-                                    <td className="date">
-                                      <time dateTime={row.date} aria-label={dateLabel}>
-                                        {showYear ? dateLabel : dayShort(row.date)}
-                                      </time>
-                                    </td>
-                                    <td>
-                                      <EntryLink
-                                        entryId={row.entry.id}
-                                        className="row-open"
-                                        {...entryNav.rowProps(row)}
-                                        aria-current={isSelected ? "true" : undefined}
-                                        aria-controls="transaction-inspector"
-                                        data-copy={[
-                                          dateLabel,
-                                          row.entry.description,
-                                          ...copyChanges,
-                                        ].join("\t")}
-                                        onOpen={() => {
-                                          setSelectedId(row.entry.id);
-                                          entryNav.focusRow(row.entry.id);
-                                        }}
-                                        onKeyDown={(event) => {
-                                          if (menu.keyOpens(event))
-                                            openEntryMenu(
-                                              event,
-                                              row.entry,
-                                              event.currentTarget.closest("tr"),
-                                            );
-                                        }}
-                                      >
-                                        <span className="row-title">{row.entry.description}</span>
-                                        <span className="row-sub">
-                                          {row.internal
-                                            ? `Transfer between ${row.accounts.map((name) => short(name)).join(" and ")}`
-                                            : row.accounts.map((name) => short(name)).join(", ")}
-                                        </span>
-                                      </EntryLink>
-                                    </td>
-                                    <td className="num group-change" data-label="Change">
-                                      {changeCodes.map((code) => (
-                                        <span key={code}>
-                                          {signedMoney(row.changes[code], code)}
-                                        </span>
-                                      ))}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
+                              {groupRows.map((row) => (
+                                <GroupActivityRow
+                                  key={row.entry.id}
+                                  row={row}
+                                  showYear={showYear}
+                                  {...rowState(row.entry.id)}
+                                />
+                              ))}
                             </tbody>
                           </table>
                         </div>
@@ -2601,106 +2689,18 @@ function DetailedAccounts() {
                           </tr>
                         </thead>
                         <tbody onKeyDown={entryNav.onKeyDown}>
-                          {rows.map((row) => {
-                            const dateLabel = dayLabel(row.date);
-                            const isSelected = selectedId === row.entry.id;
-                            const changeText = money(row.change, selected.currency);
-                            return (
-                              <tr
-                                key={`${row.entry.id}-${row.date}`}
-                                className="interactive"
-                                data-selected={isSelected}
-                                onClick={(event) => {
-                                  if (hasSelectedText(event)) return;
-                                  setSelectedId(row.entry.id);
-                                  entryNav.focusRow(row.entry.id);
-                                }}
-                                onContextMenu={(event) =>
-                                  openEntryMenu(event, row.entry, event.currentTarget)
-                                }
-                              >
-                                <td className="date">
-                                  <time dateTime={row.date} aria-label={dateLabel}>
-                                    {showActivityYear ? dateLabel : dayShort(row.date)}
-                                  </time>
-                                </td>
-                                <td>
-                                  <EntryLink
-                                    entryId={row.entry.id}
-                                    className="row-open"
-                                    {...entryNav.rowProps(row)}
-                                    aria-current={isSelected ? "true" : undefined}
-                                    aria-controls="transaction-inspector"
-                                    data-copy={`${dateLabel}\t${row.entry.description}\t${changeText}\t${selected.account}`}
-                                    onOpen={() => {
-                                      setSelectedId(row.entry.id);
-                                      entryNav.focusRow(row.entry.id);
-                                    }}
-                                    onKeyDown={(event) => {
-                                      if (menu.keyOpens(event))
-                                        openEntryMenu(
-                                          event,
-                                          row.entry,
-                                          event.currentTarget.closest("tr"),
-                                        );
-                                    }}
-                                  >
-                                    <span className="row-title">{row.entry.description}</span>
-                                    <span className="row-sub">
-                                      {row.entry.status === "Pending" ? "Unclassified" : "Cleared"}
-                                    </span>
-                                  </EntryLink>
-                                </td>
-                                {holding ? (
-                                  <>
-                                    <td
-                                      className={`num${row.change > 0 ? " credit" : ""}`}
-                                      data-label="Units"
-                                    >
-                                      {row.change > 0 ? "+" : ""}
-                                      {units(row.change)}
-                                    </td>
-                                    <td className="num" data-label="Cost per unit">
-                                      {row.change
-                                        ? moneyTotal(
-                                            Object.fromEntries(
-                                              Object.entries(row.costChanges).map(
-                                                ([code, value]) => [
-                                                  code,
-                                                  Math.abs(value / row.change),
-                                                ],
-                                              ),
-                                            ),
-                                            4,
-                                          )
-                                        : ""}
-                                    </td>
-                                    <td className="num" data-label="Cost">
-                                      {moneyTotal(row.costChanges)}
-                                    </td>
-                                    <td className="num activity-balance" data-label="Units held">
-                                      {units(row.balance)}
-                                    </td>
-                                  </>
-                                ) : (
-                                  <>
-                                    <td className="num credit" data-label={card ? "Paid" : "In"}>
-                                      {row.change > 0 ? changeText : ""}
-                                    </td>
-                                    <td className="num" data-label={card ? "Charged" : "Out"}>
-                                      {row.change < 0 ? money(-row.change, selected.currency) : ""}
-                                    </td>
-                                    <td
-                                      className="num activity-balance"
-                                      data-label={card ? "Owed" : "Balance"}
-                                    >
-                                      {money(shown(row.balance), selected.currency)}
-                                    </td>
-                                  </>
-                                )}
-                              </tr>
-                            );
-                          })}
+                          {rows.map((row) => (
+                            <ActivityRow
+                              key={`${row.entry.id}-${row.date}`}
+                              row={row}
+                              account={selected.account}
+                              currency={selected.currency}
+                              fund={!!holding}
+                              card={card}
+                              showYear={showActivityYear}
+                              {...rowState(row.entry.id)}
+                            />
+                          ))}
                         </tbody>
                       </table>
                     </div>

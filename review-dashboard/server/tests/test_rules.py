@@ -29,9 +29,22 @@ from audit import append, event, records
 from build_dashboard_data import build_data
 from drafts import Drafts
 from ledger_lock import ledger_lock
-from rules_service import compact_rule, digest, queue_bill, queue_usual, snapshot
+from rules_service import (
+    compact_rule,
+    digest,
+    linked_rule,
+    queue_bill,
+    queue_usual,
+    snapshot,
+)
 from transactions import Transaction
-from payment_matches import options, preview, rule_candidates
+from payment_matches import (
+    common_words,
+    due_choices,
+    options,
+    preview,
+    rule_candidates,
+)
 from replacements import correction_rules, entry_hash
 from corrections import apply, wire_entry
 from retention_service import Retention
@@ -130,6 +143,56 @@ class RuleTests(Fixture):
             dict(rule, bill={"amount": "10.00"}),
         ]:
             self.assertFalse(rule_candidates(bad, [paid], accounts))
+
+    def test_offers_require_more_than_paying_account_or_common_word(self):
+        payer = "Liabilities:Card:Harbour"
+        accounts = {
+            payer: metadata(
+                payer,
+                kind="card",
+                currency="INR",
+                label="Harbour Credit",
+                aliases=["Blue Pass"],
+            )
+        }
+        rule = payment_rule()
+        rule["description"] = "Flat rent — Harbour Credit — Blue Pass"
+        rule["postings"] = [
+            posting("Expenses:Food", "100.00"),
+            posting(payer, "-100.00"),
+        ]
+        candidates = [
+            as_entry(
+                dict(rule, description="Corner shop — Harbour Credit"), id="1" * 16
+            ),
+            as_entry(dict(rule, description="Flat painting — Blue Pass"), id="2" * 16),
+            as_entry(dict(rule, description="Flat maintenance — Harbour"), id="3" * 16),
+            as_entry(dict(rule, description="Flat rent — Blue Pass"), id="4" * 16),
+            as_entry(dict(rule, description="Payment — Blue Pass"), id="5" * 16),
+            as_entry(dict(rule, description="Stationery — Blue Pass"), id="6" * 16),
+        ]
+        for index in (0, 1, 2, 5):
+            candidates[index]["postings"][0]["account"] = "Expenses:Travel"
+        candidates[1]["postings"][0]["amount"] = "80.00"
+        candidates[1]["postings"][1]["amount"] = "-80.00"
+        candidates[2]["date"] = "2026-10-16"
+        candidates[2]["postings"][0]["amount"] = "90.00"
+        candidates[2]["postings"][1]["amount"] = "-90.00"
+        self.assertEqual(
+            [item["id"] for item in rule_candidates(rule, candidates, accounts)],
+            ["4" * 16, "5" * 16],
+        )
+        # The dialog stays broader, with the real matches first.
+        common = common_words([rule, *candidates], accounts)
+        listed = [c["id"] for c in due_choices(rule, candidates, accounts, [], common)]
+        self.assertEqual(listed[:2], ["4" * 16, "5" * 16])
+        self.assertIn("1" * 16, listed[2:])
+
+    def test_automatic_varying_link_ignores_the_paying_accounts_name(self):
+        rule = dict(payment_rule(), amount="varies", description="Willow club — Cash")
+        paid = as_entry(dict(rule, description="Corner shop — Cash"), id="d" * 16)
+        accounts = {"Assets:Cash": metadata("Assets:Cash", kind="cash", currency="INR")}
+        self.assertIsNone(linked_rule(paid, [rule], accounts, set()))
 
     def test_match_combined_keeps_one_charge_and_two_histories(self):
         self.match_combined()
@@ -346,6 +409,354 @@ class RuleTests(Fixture):
                 before = pending.result(timeout=5).json()
             self.assertEqual([r["target"] for r in before["rules"]], [rule["id"]])
             self.assertEqual(client.get(path).json(), {"rules": []})
+
+    def test_dismiss_payment_is_checked_replayable_and_reversible(self):
+        path = "/api/payment-matches"
+        rule = self.match_ledger("2026-11-15", ("2", "2026-11-11"), ("1", "2026-11-15"))
+        target = rule["id"]
+        identity = "1" * 16
+        with self.client(worker=False) as client:
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(offer["id"], identity)
+            body = dict(
+                operation=secrets.token_hex(16),
+                target=target,
+                issue="",
+                version=offer["version"],
+                selection=dict(payment=identity, action="dismiss"),
+            )
+            self.assertEqual(
+                client.post(path, json=dict(body, version="old")).status_code, 409
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertTrue(client.post(path, json=body).json()["replayed"])
+            next_offer = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(next_offer["id"], "2" * 16)
+            self.assertEqual(
+                client.get(path, params=dict(payment=identity)).json(), {"rules": []}
+            )
+        with self.client(worker=False) as client:
+            data = client.get(path, params=dict(target=target)).json()
+            self.assertEqual(data["candidates"][-1]["id"], identity)
+            self.assertTrue(data["candidates"][-1]["dismissed"])
+            undo = dict(
+                body,
+                operation=secrets.token_hex(16),
+                version=saved.json()["version"],
+                selection=dict(payment=identity, action="undo"),
+            )
+            undone = client.post(path, json=undo)
+            self.assertEqual(undone.status_code, 200, undone.text)
+            self.assertTrue(client.post(path, json=undo).json()["replayed"])
+            self.assertEqual(
+                client.get(path).json()["rules"][0]["candidate"]["id"], identity
+            )
+            restored = client.get(path).json()["rules"][0]["candidate"]
+            again = client.post(
+                path,
+                json=dict(
+                    body, operation=secrets.token_hex(16), version=restored["version"]
+                ),
+            )
+            self.assertEqual(again.status_code, 200, again.text)
+
+            def set_notes(tree):
+                file = tree / "data/expenses/2026.json"
+                rows = read_json(file)
+                next(e for e in rows if e["id"] == identity)["notes"] = [
+                    "Checked receipt"
+                ]
+                dump(file, rows)
+
+            self.hand_edit(set_notes)
+            self.assertEqual(
+                client.get(path, params=dict(payment=identity)).json(), {"rules": []}
+            )
+            # Undo still works after a note edit, and only once.
+            late = dict(
+                undo, operation=secrets.token_hex(16), version=again.json()["version"]
+            )
+            self.assertEqual(client.post(path, json=late).status_code, 200)
+            repeated = client.post(path, json=dict(late, operation="e" * 32))
+            self.assertEqual(repeated.status_code, 409)
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            last = client.post(
+                path,
+                json=dict(
+                    body, operation=secrets.token_hex(16), version=offer["version"]
+                ),
+            )
+            self.assertEqual(last.status_code, 200, last.text)
+            history = client.get("/api/review/details").json()["observations"]
+            self.assertIn("isn’t the payment for", history[-1]["detail"])
+            result = self.settle(client, "1", rule["date"])
+            self.assertEqual(result.status_code, 200, result.text)
+
+        from payment_matches import match_decisions
+
+        self.assertNotIn(
+            (target, identity), match_decisions(records(self.view, check=True))
+        )
+
+    def test_dismissed_payment_no_longer_counts_as_the_rules_own(self):
+        from rules_service import preview_bulk
+
+        rule = self.match_ledger("2026-11-15", ("1", "2026-11-15"))
+        path = "/api/payment-matches"
+
+        def shown():
+            row = snapshot(self.settings)["rules"][0]
+            return row["rule_status"], (row["last_payment"] or {}).get("id")
+
+        self.assertEqual(shown(), ("stale", "1" * 16))
+        self.assertEqual(len(preview_bulk(self.view, "catch-up")), 1)
+        with self.client(worker=False) as client:
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            body = dict(
+                operation=secrets.token_hex(16),
+                target=rule["id"],
+                issue="",
+                version=offer["version"],
+                selection=dict(payment="1" * 16, action="dismiss"),
+            )
+            saved = client.post(path, json=body)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            status, last = shown()
+            self.assertNotEqual(status, "stale")
+            self.assertIsNone(last)
+            self.assertEqual(preview_bulk(self.view, "catch-up"), [])
+            undo = dict(
+                body,
+                operation=secrets.token_hex(16),
+                version=saved.json()["version"],
+                selection=dict(payment="1" * 16, action="undo"),
+            )
+            self.assertEqual(client.post(path, json=undo).status_code, 200)
+        self.assertEqual(shown(), ("stale", "1" * 16))
+
+    def decide_match(self, client, digit, action="dismiss", version=None):
+        """Turn an offered payment down, or undo that, as Forecast does."""
+        path = "/api/payment-matches"
+        rule_id = payment_rule()["id"]
+        if version is None:
+            offer = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(offer["id"], digit * 16)
+            version = offer["version"]
+        saved = client.post(
+            path,
+            json=dict(
+                operation=secrets.token_hex(16),
+                target=rule_id,
+                issue="",
+                version=version,
+                selection=dict(payment=digit * 16, action=action),
+            ),
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        return saved.json()["version"]
+
+    def published_rule(self, day="2026-10-10"):
+        """The rule as the dashboard core builds it for Add and for Forecast."""
+        output = self.base / ("published-" + secrets.token_hex(4))
+        build_data(self.view, output, day, self.application)
+        rule = read_json(output / "app/data/add-patterns.json")["rules"][0]
+        items = read_json(output / "app/data/dashboard.json")["forecast"]["items"]
+        return rule, next(i for i in items if i["description"] == rule["description"])
+
+    def readers(self):
+        """The unlinked and linked payments each reader counts for the rule."""
+        shown = snapshot(self.settings)["rules"][0]
+        add, forecast = self.published_rule()
+        # Any edit saves the estimate the core works out from the same payments.
+        self.op("edited", rule_id=shown["id"], rule={"notes": [secrets.token_hex(4)]})
+        estimate = self.stored("data/forecast.json")[0]["postings"][0]["amount"]
+        ranges = {
+            tuple(float(source["varying"][key]) for key in ("min", "max"))
+            for source in (shown, add, forecast)
+        }
+        ids = {
+            tuple(sorted(row["id"][0] for row in source["payments"]))
+            for source in (shown, add)
+        }
+        return ranges, ids, float(estimate)
+
+    def test_every_reader_leaves_out_the_same_dismissed_payment(self):
+        rule = dict(payment_rule(), amount="varies")
+        paid = [
+            as_entry(rule, id="1" * 16, date="2026-09-15"),
+            as_entry(
+                dict(rule, description="Willow gifts"), id="2" * 16, date="2026-10-14"
+            ),
+        ]
+        paid[0]["rule"] = dict(id=rule["id"], occurrence="2026-09-15")
+        for row, value in zip(paid[1]["postings"], ("900.00", "-900.00"), strict=True):
+            row["amount"] = value
+        self.seed(rule, paid)
+        counted = ({(100.0, 900.0)}, {("1", "2")}, 500.0)
+        left_out = ({(100.0, 100.0)}, {("1",)}, 100.0)
+
+        def rename(tree):
+            file = tree / "data/expenses/2026.json"
+            rows = read_json(file)
+            rows[1]["description"] = "Willow club gifts"
+            dump(file, rows)
+
+        with self.client(worker=False) as client:
+            self.assertEqual(self.readers(), counted)
+            version = self.decide_match(client, "2")
+            self.assertEqual(self.readers(), left_out)
+            self.decide_match(client, "2", "undo", version)
+            self.assertEqual(self.readers(), counted)
+            self.decide_match(client, "2")
+            self.assertEqual(self.readers(), left_out)
+            self.hand_edit(rename)
+            self.assertEqual(self.readers(), counted)
+            self.decide_match(client, "2")
+            self.assertEqual(self.readers(), left_out)
+        # The period is free, so the real payment is added without "another anyway".
+        self.add_direct(date="2026-10-15", amount="110.00")
+        saved = self.stored("data/forecast.json")[0]
+        self.assertEqual(saved["date"], "2026-11-15")
+        self.assertEqual(saved["postings"][0]["amount"], "105.00")
+
+    def test_turning_a_payment_down_corrects_the_saved_estimate_at_once(self):
+        postings = [
+            posting("Expenses:Food", "500.00"),
+            posting("Assets:Cash", "-500.00"),
+        ]
+        rule = dict(payment_rule("2026-10-15"), amount="varies", postings=postings)
+        paid = [as_entry(payment_rule(), id="1" * 16, date="2026-09-15")]
+        paid[0]["rule"] = dict(id=rule["id"], occurrence="2026-09-15")
+        paid.append(as_entry(payment_rule(), id="2" * 16, date="2026-10-14"))
+        for row, value in zip(paid[1]["postings"], ("900.00", "-900.00"), strict=True):
+            row["amount"] = value
+        self.seed(rule, paid)
+
+        def amounts():
+            saved = self.stored("data/forecast.json")[0]
+            forecast = self.published_rule()[1]
+            return saved["postings"][0]["amount"], float(forecast["amount"])
+
+        with self.client(worker=False) as client:
+            self.assertEqual(amounts(), ("500.00", 500.0))
+            version = self.decide_match(client, "2")
+            self.assertEqual(amounts(), ("100.00", 100.0))
+            version = self.decide_match(client, "2", "undo", version)
+            self.assertEqual(amounts(), ("500.00", 500.0))
+            self.decide_match(client, "2", version=version)
+            self.assertEqual(amounts(), ("100.00", 100.0))
+        changes = [
+            [(c["id"], c["after"]["postings"][0]["amount"]) for c in r["rule_changes"]]
+            for r in records(self.view, check=True)
+            if r["kind"] == "rule"
+        ]
+        self.assertEqual(
+            changes, [[(rule["id"], value)] for value in ("100.00", "500.00", "100.00")]
+        )
+
+    def test_the_real_payment_is_added_after_the_wrong_one_was_dismissed(self):
+        self.match_ledger("2026-10-15", ("1", "2026-10-14"))
+        with self.client(worker=False) as client:
+            self.decide_match(client, "1")
+        self.add_direct(date="2026-10-16")
+        saved = entries(self.load())[-1]
+        self.assertEqual(saved["rule"]["occurrence"], "2026-10-15")
+        self.assertEqual(self.stored("data/forecast.json")[0]["date"], "2026-11-15")
+
+    def test_catch_up_never_moves_past_a_dismissed_payment(self):
+        from rules_service import preview_bulk
+
+        for bulk in (False, True):
+            with self.subTest(bulk=bulk):
+                self.match_ledger(
+                    "2026-11-15", ("1", "2026-10-16"), ("2", "2026-11-16")
+                )
+                with self.client(worker=False) as client:
+                    self.decide_match(client, "2")
+                self.op(
+                    "edited", rule_id=payment_rule()["id"], rule={"date": "2026-10-15"}
+                )
+                proposed = preview_bulk(self.view, "catch-up")
+                self.assertEqual([row["after"] for row in proposed], ["2026-11-15"])
+                if bulk:
+                    self.op("catch-up", selected=[row["key"] for row in proposed])
+                else:
+                    self.op("catch-up", rule_id=payment_rule()["id"])
+                self.assertEqual(
+                    self.stored("data/forecast.json")[0]["date"], "2026-11-15"
+                )
+
+    def test_a_dismissed_payment_can_start_a_rule_of_its_own(self):
+        from recurring import detect
+        from rules_commands import effect, ledger_facts
+
+        rule = payment_rule(life="paused")
+        rows = [
+            as_entry(rule, id=digit * 16, date=day)
+            for digit, day in (("1", "2026-09-15"), ("2", "2026-10-15"))
+        ]
+        documents = self.load()
+        documents[self.ledger / "data/forecast.json"] = [rule]
+        accounts = documents[self.ledger / "data/accounts.json"]["accounts"]
+        for dismissed, found in (({}, 0), ({rule["id"]: {"1" * 16, "2" * 16}}, 1)):
+            with self.subTest(found=found):
+                made, suggested = detect(
+                    rows, [rule], accounts, {}, "2026-10-20", dismissed
+                )
+                self.assertEqual(len(made) + len(suggested), found)
+                facts = ledger_facts(self.ledger, documents, rows, dismissed)
+                result = effect({"detect": "2026-10-20"}, facts)["result"]
+                self.assertEqual(
+                    len(result["rules"]) - 1 + len(result["suggestions"]), found
+                )
+
+    def test_a_rule_named_only_by_payment_words_finds_its_payments(self):
+        rule = dict(payment_rule(), amount="varies", description="Loan — Cash")
+        names = (
+            ("1", "Loan", "120"),
+            ("2", "Home loan", "900"),
+            ("3", "Corner — Cash", "900"),
+        )
+        rows = []
+        for digit, name, value in names:
+            row = as_entry(
+                dict(rule, description=name), id=digit * 16, date="2026-09-15"
+            )
+            row["postings"][0]["amount"] = value + ".00"
+            row["postings"][1]["amount"] = "-" + value + ".00"
+            rows.append(row)
+        self.seed(rule, rows)
+        self.assertEqual(self.readers(), ({(120.0, 120.0)}, {("1",)}, 120.0))
+
+    def test_payment_amount_change_brings_back_dismissed_offer(self):
+        target = self.match_ledger("2026-11-15", ("1", "2026-11-15"))["id"]
+        path = "/api/payment-matches"
+        with self.client(worker=False) as client:
+            entry = client.get(path).json()["rules"][0]["candidate"]
+            saved = client.post(
+                path,
+                json=dict(
+                    target=target,
+                    version=entry["version"],
+                    issue="",
+                    operation=secrets.token_hex(16),
+                    selection=dict(payment=entry["id"], action="dismiss"),
+                ),
+            )
+            self.assertEqual(saved.status_code, 200, saved.text)
+
+            def change_amount(tree):
+                file = tree / "data/expenses/2026.json"
+                rows = read_json(file)
+                rows[0]["postings"][0]["amount"] = "112.00"
+                rows[0]["postings"][1]["amount"] = "-112.00"
+                dump(file, rows)
+
+            self.hand_edit(change_amount)
+            candidate = client.get(path).json()["rules"][0]["candidate"]
+            self.assertEqual(candidate["id"], entry["id"])
+            self.assertEqual(candidate["amount"], "112.00")
 
     def declare_travel(self):
         path = self.ledger / "data/accounts.json"
@@ -631,7 +1042,7 @@ class RuleTests(Fixture):
         from rules_service import ignored_entries
 
         # A payee whose case folds to more letters, paid to the bare Expenses account.
-        rule = {**payment_rule(), "amount": "varies", "description": "Straße"}
+        rule = {**payment_rule(), "amount": "varies", "description": "Straße — Cash"}
         rule["postings"] = [
             posting("Expenses", "50.00"),
             posting("Assets:Cash", "-50.00"),
@@ -641,8 +1052,10 @@ class RuleTests(Fixture):
         accounts["accounts"]["Expenses"] = {"category": None}
         dump(declarations, accounts)
         rows = [
-            as_entry(rule, id=str(i) * 16, date=f"2026-09-0{i}") for i in range(1, 4)
+            as_entry(rule, id=str(i) * 16, date=f"2026-09-0{i}") for i in range(1, 5)
         ]
+        # Another payee from the same account shares only the account's name.
+        rows[3].update(description="Corner shop — Cash", rule=None)
         rows[1].update(description="STRASSE", rule=None)
         rows[1]["postings"] = [
             posting(
@@ -1251,9 +1664,7 @@ class RuleTests(Fixture):
                     ),
                 )
                 reopened = self.stored("data/forecast.json")[0]
-                self.assertEqual(
-                    reopened["date"], "2026-11-15" if bill else "2026-11-25"
-                )
+                self.assertEqual(reopened["date"], "2026-11-15")
                 self.assertEqual(reopened["bill"], rule["bill"])
                 service.operate(
                     secrets.token_hex(16),

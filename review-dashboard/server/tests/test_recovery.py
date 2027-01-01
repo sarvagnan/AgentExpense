@@ -2,10 +2,60 @@ from datetime import datetime, timedelta, timezone
 import secrets
 import time
 from unittest.mock import patch
-from support import Fixture, png
+from support import external_locks, Fixture, png
 
 
 class RecoveryTests(Fixture):
+    def test_startup_answers_while_another_program_holds_the_ledger(self):
+        with self.client(worker=False) as client:
+            identity = self.create(client, upload=False)
+        recovered = []
+        with (
+            external_locks(self.ledger / ".lock") as release,
+            patch("format3_server.finish_drafts", lambda *_: recovered.append(True)),
+        ):
+            with self.client() as client:
+                health = client.get("/api/health")
+                self.assertEqual(health.status_code, 503, health.text)
+                self.assertIn("The ledger is busy", health.json()["detail"])
+                self.assertEqual(client.get("/api/data-status").status_code, 200)
+                self.assertEqual(client.get("/api/drafts").status_code, 503)
+                refused = client.post("/api/drafts", json={"text": "tea"})
+                self.assertEqual(refused.status_code, 409, refused.text)
+                self.assertEqual(recovered, [])
+                release()
+                deadline = time.monotonic() + 30
+                while client.get("/api/health").status_code != 200:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                self.assertEqual(recovered, [True])
+                self.assertEqual(
+                    [d["id"] for d in client.get("/api/drafts").json()], [identity]
+                )
+                self.create(client, "tea", upload=False)
+
+    def test_failed_recovery_after_a_wait_stops_the_server(self):
+        self.activate_format3()
+        failures = []
+
+        def damaged(*_):
+            raise ValueError("Damaged item")
+
+        with (
+            external_locks(self.ledger / ".lock") as release,
+            patch("format3_server.finish_drafts", damaged),
+            self.client() as client,
+        ):
+            client.app.state.start_failed = failures.append
+            release()
+            deadline = time.monotonic() + 30
+            while not failures:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            self.assertEqual(str(failures[0]), "Damaged item")
+            self.assertEqual(client.get("/api/drafts").status_code, 503)
+            self.assertEqual(client.get("/api/health").status_code, 503)
+
     def test_first_queue_read_finishes_cleanup_after_a_saved_time_limit(self):
         with self.client(worker=False) as client:
             identity = self.create(client, upload=False)

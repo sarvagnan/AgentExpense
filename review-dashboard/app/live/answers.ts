@@ -105,12 +105,13 @@ export function useAnswer(d: Draft) {
       void sync(e);
     },
     flush: () => sync(e),
-    clear(discarded = false) {
+    /** Forget the stored answer. The field keeps its words until a sent item moves on. */
+    clear(kept?: "sent" | "discarded") {
       e.generation++;
-      if (!discarded) e.text = "";
-      e.serverText = "";
+      if (!kept) e.text = "";
+      e.serverText = kept === "sent" ? e.text : "";
       e.error = "";
-      e.discarded = discarded;
+      e.discarded = kept === "discarded";
       e.localOK = writeStored(key, null);
       changed();
     },

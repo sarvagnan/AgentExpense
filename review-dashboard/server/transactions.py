@@ -289,7 +289,19 @@ def safe_name(name):
     return name.strip("-_")[:140] or "Evidence"
 
 
-def evidence_paths(answer, draft, root):
+def reserve_evidence_path(folder, name, suffix, used):
+    target = folder / (name + suffix)
+    number = 2
+    while True:
+        key = unicodedata.normalize("NFC", str(target).casefold())
+        if key not in used and not target.exists() and not target.is_symlink():
+            used.add(key)
+            return target
+        target = folder / f"{name}-{number}{suffix}"
+        number += 1
+
+
+def evidence_paths(answer, draft, root, used=None):
     folder = root / "Bills" / answer["entry"]["date"]
     if (
         (root / "Bills").is_symlink()
@@ -297,17 +309,11 @@ def evidence_paths(answer, draft, root):
         or not folder.resolve().is_relative_to((root / "Bills").resolve())
     ):
         raise ValueError("Evidence directory escapes Bills")
-    paths, used = [], set()
-    for base, file in zip(answer["attachment-names"], draft["files"]):
-        name, suffix = safe_name(base), file["extension"]
-        target = folder / (name + suffix)
-        number = 2
-        while target.exists() or target.is_symlink() or target in used:
-            target = folder / f"{name}-{number}{suffix}"
-            number += 1
-        used.add(target)
-        paths.append(target)
-    return paths
+    used = set() if used is None else used
+    return [
+        reserve_evidence_path(folder, safe_name(base), file["extension"], used)
+        for base, file in zip(answer["attachment-names"], draft["files"], strict=False)
+    ]
 
 
 def file_evidence(source, target, *, expected_hash=None):

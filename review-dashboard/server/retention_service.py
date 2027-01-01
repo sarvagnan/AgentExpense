@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import time
+from typing import Any
 
 from audit import older_bill, records
 from draft_time import client_context, saved_local
@@ -29,13 +30,15 @@ from replacements import (
     statement_entry_ids,
     statement_locked,
 )
+from rules_commands import removal
 from rules_service import (
-    chosen_links,
     combined_payments,
     digest,
     ignored_entries,
+    not_counted,
     policy,
-    released_due,
+    skipped_facts,
+    with_second_links,
 )
 from retention import AdditionTimes, limits
 from store import load_readonly, entries
@@ -718,19 +721,16 @@ class Retention:
             return facts
         if entry["rule"]:
             candidate = [e for e in entries(docs) if e["id"] != entry["id"]]
-            if not any(e["rule"] == entry["rule"] for e in candidate):
-                facts["paid_bill"] = paid_bill(lines, entry["id"])
             facts["paired_rule"] = paired_rule(lines, entry)
-            rule = next(
-                (
-                    r
-                    for r in docs[root / "data/forecast.json"]
-                    if r["id"] == entry["rule"]["id"]
-                ),
-                None,
-            )
-            if rule:
-                facts["due"] = released_due(entry, rule, chosen_links(lines))
+            facts["released"] = {}
+            for link in filter(None, (entry["rule"], facts["paired_rule"])):
+                released = removal(root, docs, lines, entry, link)
+                if not released:
+                    continue
+                facts["released"][link["id"]] = released["schedule"]
+                # A saved bill comes back only with its due date.
+                if link == entry["rule"] and not released["passed"]:
+                    facts["paid_bill"] = paid_bill(lines, entry["id"])
             facts["estimate"] = self.estimate_facts(docs, lines, entry, candidate)
         return facts
 
@@ -744,7 +744,7 @@ class Retention:
             ),
             None,
         )
-        facts = dict(kind="restore", files={})
+        facts: dict[str, Any] = dict(kind="restore", files={})
         if item is None:
             return facts
         entry = item["entry"]
@@ -764,9 +764,18 @@ class Retention:
         if not any(facts["files"].values()) and entry["rule"]:
             path = root / f"data/expenses/{entry['date'][:4]}.json"
             rows = list(docs.get(path, []))
-            rows.insert(restore_index(rows, entry, item["index"]), entry)
             facts["paid_bill"] = paid_bill(lines, entry["id"])
             facts["paired_rule"] = paired_rule(lines, entry)
+            ignored = ignored_entries(lines)
+            actual = [e for e in entries(docs) if e["id"] not in ignored]
+            paid = [e["rule"] for e in with_second_links(actual, lines) if e["rule"]]
+            links = [entry["rule"], facts["paired_rule"]]
+            facts["covered"] = [link for link in links if link and link in paid]
+            facts["skipped"] = skipped_facts(lines, [entry, *entries(docs)])
+            restored = (
+                dict(entry, rule=None) if entry["rule"] in facts["covered"] else entry
+            )
+            rows.insert(restore_index(rows, entry, item["index"]), restored)
             facts["estimate"] = self.estimate_facts({**docs, path: rows}, lines, entry)
         return facts
 
@@ -789,6 +798,7 @@ class Retention:
             projected,
             [e for e in actual if e["id"] not in ignored],
             docs[root / "data/accounts.json"]["accounts"],
+            not_counted(root, docs, actual, lines),
         )
         return dict(postings=[p["amount"] for p in projected["postings"]])
 

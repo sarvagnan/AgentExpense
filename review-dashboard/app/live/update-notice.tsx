@@ -58,8 +58,8 @@ export function UpdateNotice({ status }: { status: UpdateStatus | null }) {
       <section className="settings-section update-notice">
         <h3>Updates</h3>
         <p className="live-hint">
-          AgentExpense {status.current}. Daily release checks are off. The operator can enable them
-          to contact the configured release source.
+          AgentExpense {status.current}. Daily release checks are off. Turn them on under updates in
+          local.json.
         </p>
       </section>
     );

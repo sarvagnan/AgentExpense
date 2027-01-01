@@ -37,24 +37,16 @@ export type LedgerCheckStatus = {
 
 export const LEDGER_CHECK_HREF = `${import.meta.env.BASE_URL}queue/?check=ledger`;
 
-/** The persistent banner on every screen. It sits in its own fixed strip at the foot of the
- *  window, so its arrival never moves a heading, an input or the page's main action. */
+/** The warning on every screen. It sits in the sidebar's free space, or beside the phone's
+ *  heading, so it covers nothing and its arrival moves nothing. The open item replaces it. */
 export function LedgerCheckBanner({ status }: { status: LedgerCheckStatus | null }) {
   const item = status?.item;
   if (!item) return null;
   return (
-    <aside
-      className="live-notice failure ledger-check-banner"
-      role="alert"
-      aria-label="Ledger check problem"
-    >
-      <Icon name="alert" />
-      <p>
-        <strong>The second ledger check found a problem.</strong>{" "}
-        <span className="ledger-check-banner-title">{item.title}.</span>
-      </p>
-      <a className="button" href={LEDGER_CHECK_HREF}>
-        Open Ledger check
+    <aside className="ledger-check-banner" role="alert" aria-label="Ledger check problem">
+      <a href={LEDGER_CHECK_HREF} title={`${item.title}. Open Ledger check`}>
+        <Icon name="alert" />
+        <span>The second ledger check found a problem.</span>
       </a>
     </aside>
   );

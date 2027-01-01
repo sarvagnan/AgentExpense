@@ -651,8 +651,12 @@ class ReviewContextTests(Fixture):
         adapter = Mock(run=Mock(side_effect=reply))
         adapter.describe.return_value.isolation = True
         with patch("adapters.get_adapter", return_value=adapter):
-            answer = prepare(
-                weekly, self.head(), question, [owner], time.monotonic() + 15
+            answer, _ = prepare(
+                weekly,
+                self.head(),
+                dict(question, covered_lines=[]),
+                [owner],
+                time.monotonic() + 15,
             )
         self.assertEqual(answer["suggestion"]["kind"], "question-only")
         self.assertEqual(seen[0]["owner_decisions"][-1]["action"], "resolve")

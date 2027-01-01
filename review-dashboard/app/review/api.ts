@@ -10,6 +10,7 @@ export type Decision = {
   notes: string;
   updatedAt: string;
   noteEdits?: NoteEdit[];
+  postingTarget?: { account: string; indexes: number[] };
 };
 export type Entry = {
   id: string;
@@ -68,6 +69,8 @@ export type History = {
   time: string;
   action: string;
   changes: ReviewChange[];
+  /** "These are separate" that still holds: the pair can go back into Review. */
+  check_again?: boolean;
 };
 export type Snapshot = {
   snapshot_revision?: string;

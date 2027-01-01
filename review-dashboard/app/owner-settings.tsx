@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { json, request } from "./live/api";
 import { ErrorText, Icon } from "./ui";
 import {
@@ -13,6 +13,9 @@ import {
 import { AgentSignIn, signsInHere } from "./live/agent-sign-in";
 import { requestId } from "./review/api";
 import { reloadData } from "./data";
+import { AccountPicker, NewAccountFields } from "./account-picker";
+import { accountFieldLabels, searchText } from "./account-labels";
+import type { AccountMetadata } from "./account-metadata";
 import { lineChanges } from "./line-diff";
 import { parseAmount, typedAmount } from "./amount-input";
 import { today, formatTimestamp } from "./date-time";
@@ -36,7 +39,7 @@ type Statement = {
   date_format?: string;
 };
 type Account = {
-  kind?: string;
+  kind?: AccountMetadata["kind"];
   label?: string;
   aliases?: string[];
   currency?: string;
@@ -158,102 +161,106 @@ function localePreview(locale: string) {
   }
 }
 function AccountFields({ data: d, area }: { data: LedgerSettings; area: string }) {
-  const names = Object.keys(d.accounts).filter((n) =>
-    area === "category"
-      ? n.startsWith("Expenses:")
-      : d.accounts[n].kind &&
-        (area !== "reader" || d.readers.some((r) => r.kinds.includes(d.accounts[n].kind!))),
+  const names = useMemo(
+    () =>
+      Object.keys(d.accounts).filter((n) =>
+        area === "category"
+          ? n.startsWith("Expenses:")
+          : d.accounts[n].kind &&
+            (area !== "reader" || d.readers.some((r) => r.kinds.includes(d.accounts[n].kind!))),
+      ),
+    [area, d.accounts, d.readers],
   );
+  const allowed = useMemo(() => new Set(names), [names]);
+  const allow = useCallback((path: string) => allowed.has(path), [allowed]);
   const [name, setName] = useState(names[0] || "");
   const [editing, setEditing] = useState(false);
   const a = d.accounts[name];
-  if (!a) return <p>Create a compatible account first.</p>;
+  if (!names.length) return <p>Create a compatible account first.</p>;
   const opening = d.openings[name];
   return (
     <>
-      <label>
-        {area === "category" ? "Expense category" : "Account"}
-        <select
-          className="field"
-          name="account"
-          value={name}
-          disabled={editing}
-          onChange={(e) => {
-            e.stopPropagation();
-            setName(e.target.value);
-          }}
-        >
-          {names.map(option)}
-        </select>
-      </label>
-      {editing && <input type="hidden" name="account" value={name} />}
-      <div key={name} className="settings-section" onChange={() => setEditing(true)}>
-        {area === "account" && (
-          <>
-            {field("label", "Display name", a.label || "")}
-            {field(
-              "aliases",
-              "Words the agent can recognise, separated by commas",
-              a.aliases?.join(", "),
-            )}
-            <p>The account path stays the same on every payment.</p>
-          </>
-        )}
-        {area === "category" && (
-          <>
-            {field("category", "Report group", a.category || "")}
-            <p>Past and future reports use this group. Leave blank to inherit the parent group.</p>
-            <ul>
-              {names
-                .filter(
-                  (n) =>
-                    n === name ||
-                    (n.startsWith(name + ":") &&
-                      !names.some(
-                        (p) =>
-                          p.startsWith(name + ":") &&
-                          (n === p || n.startsWith(p + ":")) &&
-                          d.accounts[p].category,
-                      )),
-                )
-                .map((n) => (
-                  <li key={n}>{n}</li>
-                ))}
-            </ul>
-          </>
-        )}
-        {area === "reader" && <ReaderFields data={d} account={a} />}
-        {area === "opening" && (
-          <>
-            <label>
-              Opening date
-              <input
-                type="date"
-                className="field"
-                name="start"
-                readOnly={!!(d.start || opening)}
-                defaultValue={d.start || today()}
-                max={today()}
-                required
-              />
-            </label>
-            {field(
-              "amount",
-              "Opening balance in " + a.currency,
-              opening && typedAmount(opening, a.currency!, d.locale || undefined),
-              "text",
-              true,
-            )}
-            {opening && <input type="hidden" name="previous" value={opening} />}
-            <p>
-              Use a positive amount for money owed on cards and loans. Earlier statement rows are
-              reflected in this balance.
-              {opening &&
-                " This corrects the balance the account started with. A later confirmed balance must still agree."}
-            </p>
-          </>
-        )}
-      </div>
+      <AccountPicker
+        label={area === "category" ? "Expense category" : "Account"}
+        name="account"
+        metadata={d.accounts}
+        existing
+        allow={allow}
+        value={name}
+        disabled={editing}
+        onChange={setName}
+      />
+      {a && (
+        <div key={name} className="settings-section" onChange={() => setEditing(true)}>
+          {area === "account" && (
+            <>
+              {field("label", "Display name", a.label || "")}
+              {field(
+                "aliases",
+                "Words the agent can recognise, separated by commas",
+                a.aliases?.join(", "),
+              )}
+              <p>The account path stays the same on every payment.</p>
+            </>
+          )}
+          {area === "category" && (
+            <>
+              {field("category", "Report group", a.category || "")}
+              <p>
+                Past and future reports use this group. Leave blank to inherit the parent group.
+              </p>
+              <ul>
+                {names
+                  .filter(
+                    (n) =>
+                      n === name ||
+                      (n.startsWith(name + ":") &&
+                        !names.some(
+                          (p) =>
+                            p.startsWith(name + ":") &&
+                            (n === p || n.startsWith(p + ":")) &&
+                            d.accounts[p].category,
+                        )),
+                  )
+                  .map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+              </ul>
+            </>
+          )}
+          {area === "reader" && <ReaderFields data={d} account={a} />}
+          {area === "opening" && (
+            <>
+              <label>
+                Opening date
+                <input
+                  type="date"
+                  className="field"
+                  name="start"
+                  readOnly={!!(d.start || opening)}
+                  defaultValue={d.start || today()}
+                  max={today()}
+                  required
+                />
+              </label>
+              {field(
+                "amount",
+                "Opening balance in " + a.currency,
+                opening && typedAmount(opening, a.currency!, d.locale || undefined),
+                "text",
+                true,
+              )}
+              {opening && <input type="hidden" name="previous" value={opening} />}
+              <p>
+                Use a positive amount for money owed on cards and loans. Earlier statement rows are
+                reflected in this balance.
+                {opening &&
+                  " This corrects the balance the account started with. A later confirmed balance must still agree."}
+              </p>
+            </>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -343,8 +350,15 @@ function ReaderFields({ data, account }: { data: LedgerSettings; account: Accoun
     </>
   );
 }
-function CreateAccount({ currency }: { currency: string }) {
+function CreateAccount({
+  currency,
+  accounts,
+}: {
+  currency: string;
+  accounts: LedgerSettings["accounts"];
+}) {
   const [kind, setKind] = useState("bank");
+  const labels = useMemo(() => accountFieldLabels(accounts), [accounts]);
   return (
     <>
       <label>
@@ -372,15 +386,13 @@ function CreateAccount({ currency }: { currency: string }) {
               </select>
             </label>
           )}
-          {field("aliases", "Aliases, separated by commas")}
+          {field("aliases", "Words the agent can recognise, separated by commas")}
         </>
       )}
-      {field(
-        "account",
-        kind ? "Custom account path, optional" : "Category path, such as Expenses:Meals",
-        "",
-        "text",
-        !kind,
+      {kind ? (
+        field("account", "Custom account path, optional")
+      ) : (
+        <NewAccountFields paths={labels} />
       )}
     </>
   );
@@ -404,8 +416,8 @@ function InvestmentFields({ data: d, area }: { data: LedgerSettings; area: strin
           </select>
         </label>
         <p>
-          Hiding investments preserves transactions and recorded prices. The operator controls
-          scheduled updates.
+          Hiding investments preserves transactions and recorded prices. Automatic price updates are
+          set up on the computer that runs AgentExpense.
         </p>
       </>
     );
@@ -514,7 +526,9 @@ function FuelSetup() {
       setInfo(await send({ action: "fuel-setup" }));
       setMessage("");
     } catch {
-      setMessage("Could not check the ledger. Ask the operator to verify it.");
+      setMessage(
+        "The ledger couldn’t be checked. Try again. If it keeps failing, run make verify-data in the AgentExpense folder.",
+      );
     }
   }
   return (
@@ -532,8 +546,8 @@ function FuelSetup() {
                 {info.log ? "present" : "missing"}.
               </p>
               <p>
-                Entries needing an empty fuel group · {info.affected}. The operator must apply and
-                verify the setup. This preview changes nothing.
+                Entries needing an empty fuel group · {info.affected}. To add it, follow
+                docs/EXTENSIONS.md in the AgentExpense folder. This preview changes nothing.
               </p>
             </>
           ))}
@@ -824,22 +838,67 @@ function AgentProfiles({
             ? "Checking new choices uses model quota and fictional data. If a check fails, your settings stay unchanged. Changes apply to the next request."
             : agent.profile_overrides?.length
               ? "Server overrides prevent model selection."
-              : "The server has no approved alternatives. Ask the operator to configure availableAgents."}
+              : "There are no other models to choose from. Add them under availableAgents in local.json."}
         </p>
       )}
     </>
   );
 }
+function ExcludedCategories({ data, categories }: { data: LedgerSettings; categories: string[] }) {
+  const [query, setQuery] = useState("");
+  const labels = useMemo(() => accountFieldLabels(data.accounts), [data.accounts]);
+  const rows = useMemo(
+    () =>
+      Array.from(new Set([...categories, ...data.excluded]), (name) => ({
+        name,
+        label: labels.get(name) ?? name,
+        search: searchText(
+          `${name} ${labels.get(name) ?? ""} ${data.accounts[name]?.aliases?.join(" ") ?? ""}`,
+        ),
+      })),
+    [categories, data.accounts, data.excluded, labels],
+  );
+  const terms = searchText(query).trim().split(/\s+/);
+  return (
+    <>
+      <p>
+        Prevent automatic matches for the categories you select and their subcategories. Existing
+        rules stay unchanged.
+      </p>
+      <label>
+        Filter categories
+        <input
+          className="field"
+          type="search"
+          value={query}
+          onChange={(event) => {
+            event.stopPropagation();
+            setQuery(event.target.value);
+          }}
+        />
+      </label>
+      {rows.map(({ name, label, search }) => (
+        <div key={name} hidden={!terms.every((term) => search.includes(term))}>
+          {check("excluded", label, data.excluded.includes(name), name)}
+        </div>
+      ))}
+    </>
+  );
+}
+
 function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
   const [locale, setLocale] = useState(d.locale);
   const [extra, setExtra] = useState(Object.keys(d.extensions)[0]);
-  const categories = Object.keys(d.accounts).filter((n) => n.startsWith("Expenses:"));
+  const categories = useMemo(
+    () => Object.keys(d.accounts).filter((name) => name.startsWith("Expenses:")),
+    [d.accounts],
+  );
   switch (area) {
     case "instructions":
       return d.instructions === null ? (
         <p>
-          This older ledger can send the entire instructions file to Add. Ask the operator to split
-          out a Rules for entries section first.
+          This older ledger can send the entire instructions file to Add. To edit your rules here,
+          first add a “Rules for entries” heading to its AGENTS.md.
         </p>
       ) : (
         <>
@@ -905,10 +964,10 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
       return (
         <p>
           {d.history === "missing"
-            ? "No readable older journal is configured. The operator chooses this file."
+            ? "No older journal is set up, or it can’t be read."
             : d.history === "on"
               ? "Agents can search the older journal. Withdraw access for future runs."
-              : "Older history is disabled. Allowing access lets future runs send matching records from the operator’s journal to the configured provider."}
+              : "Older history is disabled. Allowing access lets future runs send matching records from your older journal to the configured provider."}
         </p>
       );
     case "account":
@@ -917,19 +976,9 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
     case "opening":
       return <AccountFields data={d} area={area} />;
     case "create":
-      return <CreateAccount currency={d.currency} />;
+      return <CreateAccount currency={d.currency} accounts={d.accounts} />;
     case "exclude":
-      return (
-        <>
-          <p>
-            Prevent automatic matches for the categories you select and their subcategories.
-            Existing rules stay unchanged.
-          </p>
-          {Array.from(new Set([...categories, ...d.excluded])).map((n) =>
-            check("excluded", n, d.excluded.includes(n), n),
-          )}
-        </>
-      );
+      return <ExcludedCategories data={d} categories={categories} />;
     case "backfill":
       return (
         <p>
@@ -963,13 +1012,13 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
             </>
           )}
           <p>
-            Existing values are kept. The operator installs custom definitions and updates existing
-            entries.
+            Existing values are kept. To add a field of your own, see docs/EXTENSIONS.md in the
+            AgentExpense folder.
           </p>
           <p>
             {d.fuelReady
               ? "Fuel tracking is ready."
-              : "Check what the operator needs to set up before recording fuel."}
+              : "Fuel tracking isn’t set up yet. Preview what it needs."}
           </p>
           <FuelSetup />
         </>
@@ -1007,7 +1056,7 @@ function Fields({ data: d, area }: { data: LedgerSettings; area: string }) {
                     ? " · matches the latest ledger revision"
                     : " · newer changes pending")
                 : "No local snapshot recorded."
-              : "Ask the operator to configure a snapshot folder."}
+              : "No snapshot folder is set up. Add one under snapshots in local.json."}
           </p>
           <p>A local snapshot cannot confirm that an external backup finished.</p>
         </>

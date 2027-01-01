@@ -88,6 +88,17 @@ export async function runRetention({
   await expect(page.locator(".retention-notice")).toHaveCount(0);
   await expect(page.locator(".trash-row[data-selected=true]")).toContainText("Willow lunch");
   await snap("retention-trash");
+  // Nothing has failed, so no empty message rows hold the list away from the heading.
+  {
+    const [heading, list] = await Promise.all([
+      page.locator(".page-header").boundingBox(),
+      page.locator(".trash-list").boundingBox(),
+    ]);
+    assert.ok(
+      list.y - heading.y - heading.height <= 40,
+      `Trash starts under its heading: ${JSON.stringify({ heading, list })}`,
+    );
+  }
   await page.locator(".trash-row").getByRole("button", { name: "Restore", exact: true }).click();
   await expect(page.locator(".trash-row")).toHaveCount(0, { timeout: 180000 });
   await go("explorer/?month=2026-11&entry=" + seed.plain);
@@ -278,8 +289,8 @@ export async function runRetention({
   );
   assert.equal((await get("drafts/" + queue.editing)).state, "editing");
   for (const [state, text] of [
-    ["working", "The agent is reading it"],
-    ["queued", "In the queue"],
+    ["working", "The agent is reading this item"],
+    ["queued", "This item is waiting for the agent to start"],
   ]) {
     await go("queue/?draft=" + queue[state]);
     await expect(detail).toContainText(text);

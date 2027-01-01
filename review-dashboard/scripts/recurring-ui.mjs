@@ -247,7 +247,7 @@ export function matchRules(rules, text, accounts, today, currency, locale = "en"
   for (const r of current) {
     const names = [...ruleNames(r, accounts)].filter((w) => !paymentWords.has(w));
     let distinctive = names.filter((w) => named.get(w) <= 2 && !common.has(w));
-    // A rule named only by shared words (two or more) is found by its whole name, which counts as one word.
+    // A rule named only by shared words (two or more) is proposed when its whole name is typed.
     const whole = !distinctive.length && names.length > 1 && names.every((w) => words.has(w));
     if (whole) distinctive = names;
     const matched_words = distinctive.filter((w) => words.has(w)).sort();
@@ -277,7 +277,7 @@ export function matchRules(rules, text, accounts, today, currency, locale = "en"
       }
     score += Math.max(0, 1 - Math.abs(Date.parse(r.date) - Date.parse(today)) / 86400000 / 40);
     // One distinctive word alone is a quiet suggestion; a proposal needs two, or one with the rule's amount. The paying account only ranks.
-    ((matched_words.length > 1 && !whole) || matched_amounts.length ? matches : suggestions).push({
+    (matched_words.length > 1 || matched_amounts.length ? matches : suggestions).push({
       id: r.id,
       description: r.description,
       score,
@@ -310,6 +310,9 @@ export function occurrenceDate(from, months, anchorDay) {
   return target.toISOString().slice(0, 10);
 }
 const scheduleStep = (schedule) => (schedule.interval || 1) * (schedule.every === "year" ? 12 : 1);
+/** The due date after the rule's current one. */
+export const nextOccurrence = (rule) =>
+  occurrenceDate(rule.date, scheduleStep(rule.schedule), rule.schedule["anchor-day"]);
 export function periodFor(rule, day) {
   const { from, "anchor-day": anchor } = rule.schedule;
   const [year, month] = day.split("-").map(Number),
@@ -519,7 +522,7 @@ export const statusLabel = (status) =>
     "bill-received": "Bill received",
     due: "Due",
     overdue: "Overdue",
-    stale: "Stale",
+    stale: "Already paid",
     paused: "Paused",
     ended: "Ended",
     removed: "Removed",
@@ -554,10 +557,11 @@ export function nextDueForPayment(rule, day, reanchor = false) {
   const { from, "anchor-day": anchor } = rule.schedule;
   const step = scheduleStep(rule.schedule),
     selected = reanchor ? Number(day.slice(8)) : (anchor ?? Number(from.slice(8)));
-  const next =
+  let next =
     through < rule.date || day < latest
       ? occurrenceDate(rule.date, 0, selected)
       : occurrenceDate(bucket, step, selected);
+  while (rule.skips?.includes(next)) next = occurrenceDate(next, step, selected);
   return reanchor && next <= day ? occurrenceDate(next, step, selected) : next;
 }
 

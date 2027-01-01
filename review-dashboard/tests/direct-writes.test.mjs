@@ -6,6 +6,7 @@ function fixture(stored = new Map()) {
     "../app/live/direct-writes.ts",
     {},
     {
+      Date,
       Error,
       location: { pathname: "/expenses/add/", search: "" },
       sessionStorage: storageOf(stored),
@@ -109,8 +110,10 @@ test("Reload preserves the request without sending; an explicit Retry uses the o
   hold.resolve({});
   await first.h.settle();
 });
-test("Reload drops a kept request whose body is damaged and keeps the others", () => {
-  const kept = { method: "POST", path: "settings/name", state: "failed", createdAt: Date.now() };
+test("Reload drops a kept request whose body is damaged and keeps the others", (t) => {
+  const now = Date.parse("2026-12-31T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const kept = { method: "POST", path: "settings/name", state: "failed", createdAt: now };
   const { api } = fixture(
     new Map([
       [
@@ -193,6 +196,7 @@ test("Every direct-action family uses the same pending pattern; structured refus
     "drafts/id/receipt-choice",
     "settings/name",
     "settings/default-currency",
+    "settings/time-zone",
     "accounts/currency",
   ])
     assert.ok(api.writeDescription(path, "POST", "{}"), path);
@@ -512,6 +516,43 @@ test("Retry after a lost bill acceptance reuses the draft and exact request byte
   assert.equal(api.writeSnapshot()[0].state, "saved");
   assert.deepEqual(posts, [posts[0], posts[0]]);
   h.close();
+});
+
+test("Retry after midnight checks the day, unless the server already has the payment", async () => {
+  for (const [state, date, posts, saved] of [
+    ["editing", "2026-11-02", 1, "failed"],
+    // Another day was chosen, so midnight changes nothing.
+    ["editing", "2026-11-01", 2, "saved"],
+    ["queued", "2026-11-02", 2, "saved"],
+  ]) {
+    const { api } = fixture(),
+      sent = [];
+    const h = hookHarness(
+      "../app/live/api.ts",
+      { "../date-time": { localDate: () => "2026-11-03" }, "./direct-writes": api },
+      {
+        Date,
+        Error,
+        fetch: async (_url, init) => {
+          if (!init.method) return Response.json({ state });
+          sent.push(init.body);
+          if (sent.length === 1) throw new TypeError("Connection lost");
+          return Response.json({ state: "added", result: {} });
+        },
+      },
+    );
+    const body = { date, client_time: "2026-11-02T23:59:40+05:30" };
+    await assert.rejects(h.exports.request("drafts/same/usual", options(body)));
+    api.retryWrite(api.writeSnapshot()[0].id);
+    await h.settle();
+    const [write] = api.writeSnapshot();
+    assert.deepEqual([sent.length, write.state], [posts, saved], `${state} ${date}`);
+    if (saved === "failed") {
+      assert.match(write.reason, /The day has changed/);
+      assert.equal(write.retryable, false);
+    }
+    h.close();
+  }
 });
 
 test("New account declarations and decisions keep unrelated failed requests available for exact Retry", async () => {

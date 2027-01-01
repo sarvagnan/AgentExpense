@@ -88,12 +88,15 @@ test("Add shows the inherited display category while retaining the suggested pos
     "Expenses:Market:Dining": { category: "Meals" },
     [account]: {},
   };
-  const patterns = await patternsOf({
-    accounts,
-    entries: [payment("2026-01-02", "Corner Store meal", account, 20)],
-  });
+  const patterns = {
+    ...(await patternsOf({
+      accounts,
+      entries: [payment("2026-01-02", "Corner Store meal", account, 20)],
+    })),
+    payments: accounts,
+  };
   const built = buildSentence("Corner Store dinner 20", patterns, {}, false, "2026-01-02");
-  assert.equal(patterns.merchants["corner store"].category, "Meals");
+  assert.equal(patterns.history[0].account, account);
   assert.equal(built.fields.category.shown, "Meals");
   assert.equal(built.fields.category.value, account);
   assert.equal(draftPieces(built).fields.category.value, account);
@@ -160,7 +163,7 @@ test("empty Add suggestions keep the compatibility key and expose no accounts li
     patterns: {},
     people: [],
     payments: {},
-    merchants: {},
+    history: [],
     rules: [],
   });
 });
@@ -405,9 +408,27 @@ test("each draft state renders its content and permitted actions", async () => {
   assert.equal((proposal.match(/>Continue editing<\/button>/g) || []).length, 1);
   assert.doesNotMatch(proposal, />Edit entry<\/button>|>Discard<\/button>/);
 
-  assert.match(render({}), /The agent is reading it/);
+  assert.match(render({}), /The agent is reading this item/);
   assert.doesNotMatch(render({}), /Discard/);
-  assert.match(render({ state: "queued" }), /In the queue/);
+  assert.match(render({}), />Stop<\/button>/);
+  assert.match(render({ stop_requested: true }), />Stopping…<\/button>/);
+  assert.match(
+    render({ ledger_fix: { state: "working", title: "Fix" }, correction: info }),
+    />Stop</,
+  );
+  assert.match(
+    render({ proposal: { entry: null } }),
+    /aria-disabled="true"[^>]*>Stop<.*Too late to stop/,
+  );
+  // A Stop is remembered with the state it belongs to: an answer later leaves no trace of it.
+  for (const state of ["queued", "question"])
+    assert.doesNotMatch(render({ state, stopped: true, stop_requested: true }), /[Ss]top/);
+  const stopped = render({ state: "failed", stopped: true });
+  assert.match(stopped, /You stopped the agent/);
+  assert.doesNotMatch(stopped, /couldn’t|>Stop</);
+  for (const name of ["Discard", "Finish it yourself", "Retry"])
+    assert.match(stopped, new RegExp(`>${name}</button>`));
+  assert.match(render({ state: "queued" }), /waiting for the agent to start/);
   assert.match(render({ waiting: "Waiting for a clean ledger" }), /Waiting for a clean ledger/);
   assert.match(
     render({ state: "question", questions: [{ question: "Which bank?", answer: null }] }),
@@ -613,10 +634,12 @@ test("metadata labels, history names and ambiguity determine composer suggestion
   });
   assert.equal(result.pattern, "fuel");
   assert.equal(result.fields.outlet.value, "Fern Station");
-  assert.equal(history.merchants.rewards, undefined);
+  // Cashback is money that came in, so it says nothing about a payment.
+  assert.equal(buildSentence("Rewards card 10", history).fields.category.value, "Income:Cashback");
+  assert.equal(buildSentence("Fern Station 100", history).fields.category.value, "Expenses:Fuel");
 });
 
-test("merchant defaults use latest actual entry, forecast fallback and no pattern-wide account", async () => {
+test("earlier entries suggest before a rule does, and few entries suggest no account for a kind", async () => {
   const expense = "Expenses:Subscriptions:Paper Lantern",
     other = "Expenses:Subscriptions:Cloud Nest";
   const fuelAccount = "Expenses:Transport:Fuel";
@@ -634,7 +657,8 @@ test("merchant defaults use latest actual entry, forecast fallback and no patter
   });
   const latest = buildSentence("Paper Lantern renewed", built, {}, false, "2026-11-02");
   assert.equal(latest.fields.pay.value, card);
-  assert.equal(latest.fields.amount.value, "12");
+  // 10 and then 12: neither is the usual amount.
+  assert.equal(latest.fields.amount.value, "");
   assert.equal(latest.fields.currency.value, metadata[card].currency);
   assert.equal(latest.fields.category.value, expense);
   const fallback = buildSentence("Cloud Nest subscription", built, {}, false, "2026-11-02");
@@ -668,7 +692,7 @@ test("merchant defaults use latest actual entry, forecast fallback and no patter
     ).fields.pay.value,
     bank,
   );
-  for (const phrase of ["payment from", "repayment", "paid me", "my share"])
+  for (const phrase of ["payment from", "repayment", "paid me"])
     assert.equal(
       buildSentence(`${phrase} Casey coffee 20`, built, {}, false, "2026-11-02").pattern,
       "payback",

@@ -1024,6 +1024,12 @@ class RefusalParityTests(unittest.TestCase):
                     r"ledger\.json\.locale",
                 ),
                 (
+                    "time zone name",
+                    "timeZone",
+                    set_field(["timeZone"], "../etc/localtime"),
+                    r"ledger\.json\.timeZone",
+                ),
+                (
                     "calendar start date",
                     "startDate",
                     set_field(["startDate"], "2025-02-29"),

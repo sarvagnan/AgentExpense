@@ -18,7 +18,9 @@ export function editSaveReason(draft: Draft, items: DirectWrite[] = writeSnapsho
 }
 
 export const editRecoveryNames = (id: string) =>
-  ["form", "sources", "reason", "version"].map((field) => `hand-${id}-${field}`);
+  ["form", "sources", "reason", "version", "created-accounts"].map(
+    (field) => `hand-${id}-${field}`,
+  );
 export function clearEditRecovery(id: string, snapshot: Record<string, string | null>) {
   if (Object.entries(snapshot).every(([key, value]) => sessionStorage.getItem(key) === value))
     clearRetained(editRecoveryNames(id));

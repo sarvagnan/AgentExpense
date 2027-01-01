@@ -1,7 +1,8 @@
 import "../styles/live.css";
 import { useActionGuard } from "./interaction";
 import { ActionFeedback } from "./pending-actions";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { dismissWrite, subscribeWrites, writeSnapshot } from "./direct-writes";
 import { ErrorText, Icon, PageHeader, PanelHeader, Dialog, copyAndAnnounce, money } from "../ui";
 import { api, type Attachment } from "./api";
 import { FilePreview } from "./file-preview";
@@ -10,6 +11,7 @@ import { formatCalendarDate, localDate, formatTimestamp } from "../date-time";
 import type { LiveDrafts } from "./use-drafts";
 import { useComposer, type Composer } from "./composer";
 import { AddUnderstood } from "./add-understood";
+import type { UsualBar } from "./rule-guess";
 import { AddResults, useAddResults, draftStatus, statementStatus } from "./add-results";
 import { BalanceNotice } from "./balance-refusal";
 import type { Draft } from "./api";
@@ -75,6 +77,14 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
     files.some((f) => f.kind === "ambiguous" || f.locked || f.mismatch) || wordsOnlyStatement;
   const previewPending = c.previewText !== form.text;
   const refused = live.drafts.find((d) => d.state === "failed" && d.refusal);
+  const writes = useSyncExternalStore(subscribeWrites, writeSnapshot, writeSnapshot);
+  // The refused item's notice says why and what to do, so its failed save doesn't say it again.
+  useEffect(() => {
+    if (!refused) return;
+    for (const write of writes)
+      if (write.state === "failed" && write.path.startsWith(`drafts/${refused.id}/`))
+        dismissWrite(write.id);
+  }, [refused, writes]);
   const [refusalError, setRefusalError] = useState(""),
     [refusalBusy, setRefusalBusy] = useState<"" | "edit" | "keep" | "discard">("");
   // Discard is a verified Trash commit that can take seconds. Release the input first: the
@@ -107,8 +117,17 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
         : statementStatus(latest.value as StatementQueueItem)
       : "";
   const empty = !form.text && !draft?.files.length && !pending.length;
+  // With a usual-payment card, the bar holds its main action. A fixed card shows Continue meanwhile.
+  // A varying card has none: its words may be a payment or a bill, so Not this comes first.
+  const usualFirst = !!c.usualCard;
+  const [usualSlot, setUsualSlot] = useState<HTMLElement | null>(null),
+    [usual, setUsual] = useState<Parameters<UsualBar["report"]>[0]>();
+  const usualText = usualFirst ? usual?.text : undefined;
+  // A usual payment needs no agent, only the connection.
   const blockedSave =
-    !empty && (!builtin || live.online === false) ? blockedSaveText(live.agent, live.online) : null;
+    !empty && ((!builtin && !usualFirst) || live.online === false)
+      ? blockedSaveText(live.agent, live.online)
+      : null;
   // A typed new account or another chosen account is being checked: say so, not the mismatch it resolves.
   const mismatch = files.find((f) => f.mismatch),
     mismatchChoice = mismatch ? form.fileChoices?.[mismatch.id] : undefined;
@@ -122,34 +141,39 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
   // Every other reason Continue is disabled is said in the bar, never "Ready to continue".
   const waitingSave: [string, string] | null = empty
     ? null
-    : pending.some((p) => !!p.error)
-      ? ["An upload didn’t finish", "Retry or remove it above to continue."]
-      : files.some((f) => f.locked)
-        ? ["Type the file’s password", "It stays in memory only and opens the file."]
-        : files.some((f) => f.kind === "ambiguous")
-          ? ["Choose statement or receipt", "Pick one above to continue."]
-          : mismatch && !resolvingMismatch
-            ? [
-                `Choose an account in ${mismatch.currency}`,
-                "The file and the account must use the same currency.",
-              ]
-            : wordsOnlyStatement
+    : usualText && usual?.ready
+      ? usualText
+      : pending.some((p) => !!p.error)
+        ? ["An upload didn’t finish", "Retry or remove it above to continue."]
+        : files.some((f) => f.locked)
+          ? ["Type the file’s password", "It stays in memory only and opens the file."]
+          : files.some((f) => f.kind === "ambiguous")
+            ? ["Choose statement or receipt", "Pick one above to continue."]
+            : mismatch && !resolvingMismatch
               ? [
-                  "Attach the statement file",
-                  "Its printed figures are checked before anything is applied.",
+                  `Choose an account in ${mismatch.currency}`,
+                  "The file and the account must use the same currency.",
                 ]
-              : c.ruleDecisionNeeded
-                ? ["Choose an action above", "Or choose Not this to send your words to the agent."]
+              : wordsOnlyStatement
+                ? [
+                    "Attach the statement file",
+                    "Its printed figures are checked before anything is applied.",
+                  ]
                 : intake.checking
                   ? ["Checking the file…", "Continue opens when the check finishes."]
-                  : c.usualCard === "fixed"
-                    ? [
-                        "Add as usual above, or send it to the agent",
-                        "The usual payment is added at once. The agent reads your words instead.",
-                      ]
-                    : null;
-  // With a fixed usual-payment card, Add as usual is the one primary action; Continue steps back.
-  const usualFirst = c.usualCard === "fixed";
+                  : usualText || null;
+  // What a usual payment still needs can be behind the bar, so its text leads there.
+  const neededControl =
+    usualText && waitingSave === usualText && !blockedSave && !saving && !busyFiles
+      ? usual?.control
+      : undefined;
+  function showNeeded() {
+    const part = page.current?.querySelector<HTMLElement>(`[data-need="${neededControl}"]`),
+      control = part?.matches("textarea") ? part : part?.querySelector<HTMLElement>("input,select");
+    part?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    // The ring shows which control it is, also after a tap and when nothing had to scroll.
+    control?.focus({ preventScroll: true, focusVisible: true } as FocusOptions);
+  }
   // A shorter background result must not clamp scrollY and move the composer
   // under the pointer. Keep the measured page height until the person returns
   // to the top; scroll events must never manufacture more trailing space.
@@ -212,6 +236,63 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
     requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
   }
   const examples = showExamples ? addExamples() : [];
+  const continueButton = (
+    <button
+      type="button"
+      className={usualFirst ? "button" : "button primary"}
+      disabled={
+        previewPending ||
+        live.online !== true ||
+        (blockedAgent && !builtin) ||
+        saving ||
+        recovering ||
+        busyFiles ||
+        c.interpretation.busy ||
+        intake.checking ||
+        (!!draft?.files.length && !!c.interpretation.error) ||
+        blockedFiles ||
+        pending.some((p) => !!p.error) ||
+        (!form.text.trim() && !draft?.files.length)
+      }
+      onClick={() => void save()}
+    >
+      {usualFirst ? "Send to the agent instead" : "Continue"}
+    </button>
+  );
+  const barText = (
+    <>
+      <strong>
+        {saving
+          ? `Accepted. ${c.savingStage || "Saving…"}`
+          : busyFiles
+            ? cancellingFile
+              ? "Cancelling…"
+              : "Uploading…"
+            : blockedSave
+              ? blockedSave[0]
+              : empty && barResult
+                ? barResult
+                : empty
+                  ? "Ready when you are"
+                  : waitingSave
+                    ? waitingSave[0]
+                    : statementIntake
+                      ? "Continue to read the statement"
+                      : "Ready to continue"}
+      </strong>
+      <span className="live-hint">
+        {blockedSave && !saving && !busyFiles
+          ? blockedSave[1]
+          : empty && latest
+            ? "The input is ready for your next entry."
+            : waitingSave && !saving && !busyFiles
+              ? waitingSave[1]
+              : statementIntake
+                ? "Checks come before applying any rows."
+                : "Words or a file are enough to start."}
+      </span>
+    </>
+  );
   return (
     <section
       ref={page}
@@ -281,22 +362,6 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
           </div>
         </aside>
       )}
-      {live.online === false && (
-        <aside className="live-notice add-blocking-notice" role="status">
-          <Icon name="alert" />
-          <div>
-            <strong>You’re offline</strong>
-            <p>Your words and files stay here. Reconnect to continue.</p>
-            <button className="button" onClick={() => void live.refresh()}>
-              Check connection
-            </button>
-          </div>
-        </aside>
-      )}
-      {live.online !== false && (
-        <AgentNotice status={live.agent} place="add" className="add-blocking-notice" />
-      )}
-      {live.online && <FallbackNotice status={live.agent} />}
       <div className="add-layout">
         <section className="panel composer-panel">
           <PanelHeader title="What happened?" />
@@ -307,6 +372,7 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
             <textarea
               ref={input}
               id="expense-words"
+              data-need="words"
               className="expense-words"
               rows={3}
               value={form.text}
@@ -451,66 +517,54 @@ function AddPage({ live, composer: c }: { live: LiveDrafts; composer: Composer }
           </div>
         </section>
         <div className="add-interpretation">
-          <AddUnderstood composer={{ ...c, save }} online={live.online} intake={intake} />
+          <AddUnderstood
+            composer={{ ...c, save }}
+            online={live.online}
+            intake={intake}
+            usualBar={{
+              slot: usualSlot,
+              report: setUsual,
+              instead: c.usualCard === "fixed" && continueButton,
+            }}
+          />
         </div>
       </div>
       <section className="add-savebar" aria-label="Save entry">
         <div>
-          <strong>
-            {saving
-              ? `Accepted. ${c.savingStage || "Saving…"}`
-              : busyFiles
-                ? cancellingFile
-                  ? "Cancelling…"
-                  : "Uploading…"
-                : blockedSave
-                  ? blockedSave[0]
-                  : empty && barResult
-                    ? barResult
-                    : empty
-                      ? "Ready when you are"
-                      : waitingSave
-                        ? waitingSave[0]
-                        : statementIntake
-                          ? "Continue to read the statement"
-                          : "Ready to continue"}
-          </strong>
-          <p className="live-hint">
-            {blockedSave && !saving && !busyFiles
-              ? blockedSave[1]
-              : empty && latest
-                ? "The input is ready for your next entry."
-                : waitingSave && !saving && !busyFiles
-                  ? waitingSave[1]
-                  : statementIntake
-                    ? "Checks come before applying any rows."
-                    : "Words or a file are enough to start."}
-          </p>
+          {neededControl ? (
+            <button type="button" className="needed-control" onClick={showNeeded}>
+              {barText}
+            </button>
+          ) : (
+            barText
+          )}
           <ErrorText className="live-error">{error}</ErrorText>
+          {c.notice && (
+            <p className="live-hint" role="status">
+              {c.notice}
+            </p>
+          )}
         </div>
-        <button
-          type="button"
-          className={usualFirst ? "button" : "button primary"}
-          disabled={
-            previewPending ||
-            c.ruleDecisionNeeded ||
-            live.online !== true ||
-            (blockedAgent && !builtin) ||
-            saving ||
-            recovering ||
-            busyFiles ||
-            c.interpretation.busy ||
-            intake.checking ||
-            (!!draft?.files.length && !!c.interpretation.error) ||
-            blockedFiles ||
-            pending.some((p) => !!p.error) ||
-            (!form.text.trim() && !draft?.files.length)
-          }
-          onClick={() => void save()}
-        >
-          {usualFirst ? "Send to the agent instead" : "Continue"}
-        </button>
+        {usualFirst ? <span className="usual-action" ref={setUsualSlot} /> : continueButton}
       </section>
+      {/* Below the words and the bar: a notice that arrives late never moves what is being typed.
+          The bar says why Continue waits. */}
+      {live.online === false && (
+        <aside className="live-notice add-blocking-notice" role="status">
+          <Icon name="alert" />
+          <div>
+            <strong>You’re offline</strong>
+            <p>Your words and files stay here. Reconnect to continue.</p>
+            <button className="button" onClick={() => void live.refresh()}>
+              Check connection
+            </button>
+          </div>
+        </aside>
+      )}
+      {live.online !== false && (
+        <AgentNotice status={live.agent} place="add" className="add-blocking-notice" />
+      )}
+      {live.online && <FallbackNotice status={live.agent} />}
       {refused?.refusal && (
         <BalanceNotice refusal={refused.refusal}>
           <p>{refused.text}</p>

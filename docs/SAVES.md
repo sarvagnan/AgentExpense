@@ -71,7 +71,8 @@ and a build publishes only while its revision is still wanted).
   A no-op catch-up or backfill keeps its receipt in `drafts/rules/` without a new
   ledger revision. A queued bill uses its draft ID, stages its compressed evidence,
   and completes from the saved receipt on restart.
-- **Statements.** Reading and checklists use a pinned export; the checklist pin is the
+- **Statements.** Reading uses a pinned export, and rebuilding a checklist reads one
+  committed revision; the checklist pin is the
   incarnation and the accounts, entries, rules and statements change numbers, so audit-only
   saves and price updates do not ask for the upload again. Apply replays by session ID and
   generation; the receipt is checked before the ledger-check and stale refusals. The card
@@ -131,10 +132,13 @@ and a build publishes only while its revision is still wanted).
   `replay_plan` path, pinned to the base revision, with the key sha256(base revision + diff).
   The plan carries the `change` audit line (actor from `by=`, required for `data/`
   and `Bills/` changes). A file that changes in the folder during the checks
-  refuses the commit; one that changes after the write keeps the folder (no longer open) and is
-  named. Otherwise the folder is renamed and removed; a commit stopped before that finds its
-  receipt and only removes the folder. Publication follows the server's tick. Any save in between,
-  even the price job's, refuses as stale, naming the files saved since, and keeps the folder.
+  refuses the commit; one that changes after the write keeps the folder (no longer open, its
+  `base.json` renamed to `base.json.committed`) and is named: carry over what the ledger does not
+  have in a new hand edit, then delete the kept folder. Files that editors leave (swap files, `~`
+  backups, `.DS_Store`) are ignored. Otherwise the folder is renamed and removed; a commit
+  stopped before that finds its receipt and only removes the folder. Publication follows the
+  server's tick. Any save in between, even the price job's, refuses as stale, naming the files
+  saved since, and keeps the folder.
   `make hand-edit ARGS=--rebase` copies those files into the folder and moves its base to the
   current revision, refusing with the files both sides changed (per file, not per entry).
 
@@ -157,6 +161,14 @@ Statement Apply prepares the full change before filing evidence. It links only n
 created entries to rules and never creates rules; saved bills use their explicit
 occurrence, exact amount, currency and payee, and an ambiguous payment leaves the rule
 alone without failing Apply. Bill-paid events retain the statement file and doubts.
+
+**Not this payment** and **Undo** use the payment-match FIFO and the existing
+payment-match endpoint. The request identifies the rule and payment and supplies
+the version shown with the offer or returned by the dismissal. The writer
+checks the current pair and latest decision under the ledger lock. The audit
+event and receipt commit together without changing a payment or rule document.
+Identical retries replay the receipt. Linking the payment clears the dismissal
+in the same save.
 
 ## Dashboard publication
 
@@ -297,7 +309,9 @@ queued or retried hand save keeps its claim for that write. Kept correction form
 retain their original entry version. An outdated server draft opens the current
 entry and retains the old edits in Queue. A browser recovery copy from an older
 version remains available for copying, with saving refused. Discard kept edits
-explicitly starts from the current saved entry. A late Add restore or save cannot
+explicitly starts from the current saved entry. A rule edit refused because the rule
+changed reads it again and lists what changed; Keep my edits puts the typing on the
+current rule, and nothing is saved until Save rule. A late Add restore or save cannot
 clear newer words. An autosave rechecks draft ownership when a held draft read returns: a usual-payment retry or newer composer prevents that old read from writing next-expense words onto the earlier payment. An ordinary Add save returns focus to the input only while
 its initiating interaction is still current; a newer chosen focus stays put.
 A late Settings or rule save cannot close a form that now holds
@@ -350,7 +364,7 @@ assignment runs only in the same mounted import with the same file version and
 account choice. A newer choice stays in place; after leaving, choose the created
 account for the file when returning.
 
-Rules cache the serialized list by local date and store revision, and the typing index
+Rules cache the serialized list by the ledger's home date and store revision, and the typing index
 by revision. Both read the small documents directly from SQLite. A contended or
 rebuilding index supplies the prior hint, if available, with `fresh: false` and Add as
 usual disabled. Words-only interpretation may use prior or empty typing context without
@@ -416,10 +430,14 @@ copy, never a transient found state. Hint reads return a blank hint during rollb
 read/parse errors; locked save validation is unchanged.
 
 A pending statement checklist is rebuilt from its stored rows at startup, when
-it is opened or listed, and before Apply, whenever it was made under an earlier
-matching rule or over a ledger that has changed since (including after an Apply
-refused as stale), under the ledger lock. A list skips a rebuild while a save holds
-the lock. Saved row choices the current ledger still offers are kept and stay
+it is opened, before a row decision and before Apply, whenever it was made under an
+earlier matching rule or over a ledger that has changed since (including after an
+Apply refused as stale). The rebuild plans from one committed revision without the
+ledger lock or the statements mutex, so a save, the list and other requests never
+wait for it; a choice or a ledger change made meanwhile starts it again. The list
+never rebuilds: it marks an out-of-date checklist with `checklist_stale`, and the
+page then reads that statement by itself if it is open. Until then its state in the
+list and in Queue is the stored one. Saved row choices the current ledger still offers are kept and stay
 reserved; a match whose entry is no longer a candidate, an account no longer
 declared, or a choice for a row that now settles by itself is reset with a
 `ledger changed` history line, and the statement says how many rows to decide
@@ -429,7 +447,7 @@ statements) a ledger change leaves the checklist to setup's own re-read at
 import, and a checklist that only a fresh reading can plan is kept as it is; both
 are retried only after the ledger changes again. Apply refuses once when its rebuild changed
 the checklist, so the owner sees it first. An accepted Apply keeps its checklist;
-only a session without stored rows asks for a fresh upload.
+only a checklist that cannot be rebuilt from its stored rows asks for a fresh upload.
 
 Setup import consumes the same committed-session event for ordinary saves, local
 Retry, shelf Retry and recovery. It merges the real applied sessions before

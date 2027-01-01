@@ -28,7 +28,7 @@ Today they require write access to the ledger or its personal instructions.
 | 3. Choose a statement reader and printed identifier | Setup accepts `--reader` and `--identifier`. [Statements](../review-dashboard/app/live/statement-account.tsx) can assign a file to an account and [Apply can save reader details](../review-dashboard/server/bank_statements.py). There is no independent editor. | **Account details → Statements**. Choose a compatible installed reader, display a masked identifier and check a sample file. |
 | 4. Inspect, change or forget a saved column mapping | [Apply can remember a mapping](../review-dashboard/app/live/statement-detail.tsx). Changing saved [generic reader options](READERS.md) independently requires account metadata access. | **Account details → Statements**. Preview dates, amounts and columns before saving. Offer reset for future imports. |
 | 5. Exclude categories from automatic recurring rules | [Recurring preferences](RULES.md) use `never-automatic` in `data/recurring-settings.json`. Pausing an individual rule has a different scope. | **Rules → Preferences**. Select categories, explain which subcategories match and leave existing rules alone. |
-| 6. Choose shared number and date formatting | [Ledger creation](../SETUP.md) accepts `LOCALE`. Later changes require the ledger's `locale` field. | **Settings → Display**. Preview a number and date, or return to browser defaults. Keep time zones automatic. |
+| 6. Choose shared number and date formatting | [Ledger creation](../SETUP.md) accepts `LOCALE`. Later changes require the ledger's `locale` field. | **Settings → Display**. Preview a number and date, or return to browser defaults. |
 
 ## Other owner workflows
 

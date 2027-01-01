@@ -18,7 +18,13 @@ from currency_settings import SettingsRecords
 from store import load, entries, points_codes
 from ledger_manifest import activated
 from read_cache import committed_inputs, revision_signature
-from review_checks import fact_version, observations, possible_duplicates
+from review_checks import (
+    REPAYMENT,
+    credits_person,
+    fact_version,
+    observations,
+    possible_duplicates,
+)
 from audit import records, event
 
 REASONS = {
@@ -30,6 +36,8 @@ REASONS = {
 }
 DOUBT_WINDOW = timedelta(days=7)
 PENDING_ACTIONS = ("keep-pending", "confirm-pending")
+# "undo-separate" is only in audit lines from before the first release.
+PAIR_ACTIONS = ("separate", "check-again", "undo-separate", "merge")
 PLACEHOLDER_CATEGORIES = {
     "uncategorized",
     "uncategorised",
@@ -68,6 +76,33 @@ def unlink_pair(actual, one, two):
     ]
 
 
+def linked(actual, one, two):
+    owner, target = sorted((one, two))
+    return any(
+        link["id"] == target for link in actual[owner].get("possible-duplicate-of", [])
+    )
+
+
+def separations(lines):
+    """The latest decision about each pair, where it was "These are separate"."""
+    latest = {}
+    for line in lines:
+        if line["kind"] == "review-action" and line["action"] in PAIR_ACTIONS:
+            for change in line["changes"]:
+                pair = frozenset((change["entry_id"], change["other_id"]))
+                latest[pair] = line, change
+    return {
+        line["id"]: change
+        for line, change in latest.values()
+        if line["action"] == "separate"
+    }
+
+
+def still_separate(change, actual):
+    one, two = change["entry_id"], change["other_id"]
+    return one in actual and two in actual and not linked(actual, one, two)
+
+
 def decision_state(lines):
     decisions, touched = {}, {}
     for line in lines:
@@ -86,16 +121,20 @@ def version(entry, touched):
     return digest([entry, touched.get(entry["id"])])
 
 
-def pending_versions(lines, actual, touched):
-    """Carry a keep decision across filing the cited export only.
-    Compare the entire entry with its original evidence restored. A later
-    financial edit, note, replacement file or decision still invalidates it.
+def kept_as_is(lines, actual):
+    """The Keep as is answers, each as the version it was given for and its audit line.
+
+    An answer about the entry replaces it. One about its pair does not. Filing the cited
+    export carries it: compare the entire entry with its original evidence restored.
     """
     kept = {}
     for line in lines:
-        if line["kind"] == "review-action" and line["action"] == "keep-pending":
+        if line["kind"] == "review-action":
             for change in line["changes"]:
-                kept[change["entry_id"]] = change["after_version"]
+                if line["action"] == "keep-pending":
+                    kept[change["entry_id"]] = change["after_version"], line["id"]
+                elif change.get("decision"):
+                    kept.pop(change["entry_id"], None)
         elif line["kind"] == "change" and line.get("note") == "Filed historical export":
             for edit in line["entries"]:
                 key = edit["id"]
@@ -104,13 +143,19 @@ def pending_versions(lines, actual, touched):
                 if key not in kept or not entry or set(fields) != {"evidence"}:
                     continue
                 evidence = fields["evidence"]
-                if (
-                    entry["evidence"] == evidence["after"]
-                    and version(dict(entry, evidence=evidence["before"]), touched)
-                    == kept[key]
+                if entry["evidence"] == evidence["after"] and still_kept(
+                    dict(entry, evidence=evidence["before"]), kept
                 ):
-                    kept[key] = version(entry, touched)
+                    kept[key] = digest([entry, kept[key][1]]), kept[key][1]
     return kept
+
+
+def still_kept(entry, kept):
+    """Until the entry changes. A later decision about its pair leaves it as it was."""
+    if entry["id"] not in kept:
+        return False
+    after, line_id = kept[entry["id"]]
+    return digest([entry, line_id]) == after
 
 
 def review_postings(entry, points):
@@ -426,27 +471,31 @@ def recent_doubts(lines, identities, at):
     }
 
 
-def waiting_item(entry, entry_summary, accounts, doubts, paired, kept_pending):
+def waiting_item(entry, entry_summary, accounts, doubts, paired, kept):
     identity = entry["id"]
     pending = entry["status"] == "pending"
     if identity in paired or not (pending or identity in doubts):
         return None
     public = entry_summary(identity)
-    if (
-        pending
-        and identity in kept_pending
-        and kept_pending[identity] == public["version"]
-    ):
+    if pending and still_kept(entry, kept):
         return None
     details = pending_details(entry, public, accounts) if pending else {}
     if identity in doubts:
         line = doubts[identity]
+        remaining = saved_doubts(line)
+        if REPAYMENT in remaining and not credits_person(entry, accounts):
+            remaining = [doubt for doubt in remaining if doubt != REPAYMENT]
+        if not remaining and not pending:
+            return None
+    else:
+        remaining = []
+    if remaining:
         return dict(
             id=identity,
             kind="doubt",
             important=True,
             reason="Added this week — the agent wasn’t sure",
-            doubts=saved_doubts(line),
+            doubts=remaining,
             added_at=line["time"],
             entries=[public],
             **details,
@@ -478,7 +527,7 @@ def snapshot(
     accounts = documents[root / "data/accounts.json"]["accounts"]
     points = points_codes(accounts)
     by_id = {e["id"]: e for e in actual}
-    kept_pending = pending_versions(lines, by_id, touched)
+    kept = kept_as_is(lines, by_id)
     bank_members = statement_members(documents, root)
     public = {}
 
@@ -519,9 +568,7 @@ def snapshot(
                 )
             )
     for entry in actual:
-        if item := waiting_item(
-            entry, entry_summary, accounts, doubts, paired, kept_pending
-        ):
+        if item := waiting_item(entry, entry_summary, accounts, doubts, paired, kept):
             items.append(item)
     for statement in statements:
         for row in statement.get("members", []):
@@ -544,10 +591,21 @@ def snapshot(
     automatic = observations(
         items, actual, accounts, paired, lines, at, pending=waiting_purchase
     )
+    automatic.extend(
+        dict(time=row["time"], entry="Possible payment", detail=row["note"])
+        for row in lines
+        if row["kind"] == "rule"
+        and row["rule_action"] in ("match-dismissed", "match-undone")
+    )
     show_person_offsets(items, actual, accounts, paired)
     items.sort(key=lambda item: not item["important"])
+    separated = separations(lines)
     history = [
-        {**line, "canUndo": False} for line in lines if line["kind"] == "review-action"
+        {**line, "check_again": True}
+        if line["id"] in separated and still_separate(separated[line["id"]], by_id)
+        else line
+        for line in lines
+        if line["kind"] == "review-action"
     ]
     weekly_history = []
     if base:
@@ -625,7 +683,7 @@ def snapshot(
 def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
     """Build only the entry summaries and waiting items needed for ``target_ids``."""
     _, touched = decision_state(lines)
-    kept_pending = pending_versions(lines, actual, touched)
+    kept = kept_as_is(lines, actual)
     accounts = documents[root / "data/accounts.json"]["accounts"]
     points = points_codes(accounts)
     bank_members = statement_members(documents, root)
@@ -648,7 +706,7 @@ def _target_state(root, documents, actual, lines, target_ids, *, clock=None):
     items = []
     for identity in selected_ids:
         if item := waiting_item(
-            actual[identity], public.__getitem__, accounts, doubts, paired, kept_pending
+            actual[identity], public.__getitem__, accounts, doubts, paired, kept
         ):
             items.append(item)
     return dict(entries=public, items=items), touched
@@ -970,11 +1028,42 @@ def apply(settings, body, *, clock=None):
             target_ids = raw_selected if isinstance(raw_selected, list) else ()
         elif action in ("separate", "merge"):
             target_ids = (body.get("entry_id"), body.get("other_id"))
+        elif action == "check-again":
+            separated = next(
+                (
+                    line["changes"][0]
+                    for line in lines
+                    if line["id"] == body.get("undoes")
+                    and line.get("action") == "separate"
+                ),
+                None,
+            )
+            if not separated:
+                raise ValueError("This decision could not be found. Reload Review.")
+            target_ids = (separated["entry_id"], separated["other_id"])
         else:
             target_ids = (body.get("entry_id"),)
         state, touched = _target_state(
             root, documents, actual, lines, target_ids, clock=clock
         )
+        if action == "acknowledge" and "correction_id" in body:
+            entry_id = body.get("entry_id")
+            for index, line in enumerate(lines):
+                if (
+                    line["id"] == body["correction_id"]
+                    and line["kind"] == "correction"
+                    and line["entry_id"] == entry_id
+                ):
+                    _, at_save = decision_state(lines[:index])
+                    if expected.get(entry_id) == version(line["before"], at_save):
+                        expected[entry_id] = version(line["after"], at_save)
+                    else:
+                        raise ValueError(
+                            "This question changed before the edit was saved"
+                        )
+                    break
+            else:
+                raise ValueError("The saved edit could not be found")
 
         match = None
         details = (
@@ -1340,6 +1429,35 @@ def apply(settings, body, *, clock=None):
                     decide(item["entry_id"], decision)
             if not changes:
                 raise ValueError("No valid decisions to apply")
+        elif action == "check-again":
+            # This decides nothing about either entry, so an edit since the page loaded
+            # is no reason to refuse.
+            one, two = separated["entry_id"], separated["other_id"]
+            if one not in actual or two not in actual:
+                raise ValueError(
+                    "One of these entries was deleted or merged, "
+                    "so there is nothing left to compare."
+                )
+            if linked(actual, one, two):
+                raise ValueError("These entries are already back in Review.")
+            if body["undoes"] not in separations(lines):
+                raise ValueError(
+                    "There is a newer decision about these entries. Reload Review."
+                )
+            mutable_entry(min(one, two))
+            link_pair(actual, one, two, separated["reason"])
+            changes.append(
+                dict(
+                    entry_id=one,
+                    other_id=two,
+                    before_version=digest(
+                        [state["entries"][i]["version"] for i in (one, two)]
+                    ),
+                    after_version="",
+                    reason=separated["reason"],
+                    undoes=body["undoes"],
+                )
+            )
         elif action in ("separate", "merge"):
             one, two = body.get("entry_id"), body.get("other_id")
             first, second = require(one), require(two)

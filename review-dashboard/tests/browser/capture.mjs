@@ -173,14 +173,16 @@ export async function runViewCaptures({
   await expect(inspector).toBeHidden();
   const search = page.locator("#explorer-search");
   await search.fill("zzzz-no-match");
-  await expect(page.getByText("No matching entries", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Show All", exact: true })).toHaveCount(1);
+  await expect(
+    page.getByText("Nothing matches “zzzz-no-match” in any month", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Clear Search", exact: true })).toHaveCount(1);
   await expect(page.locator(".matching-total")).toHaveCount(0);
   await park();
   await snap("explorer-no-match");
   await search.fill("");
   record(
-    "Explorer month, twelve-month chart at its own width ending at the last complete month, inspector by row and keyboard, one Show All with no match",
+    "Explorer month, twelve-month chart at its own width ending at the last complete month, inspector by row and keyboard, one Clear Search with no match",
   );
 
   // Atlas and Journal for the same month; Journal's inspector from a row.

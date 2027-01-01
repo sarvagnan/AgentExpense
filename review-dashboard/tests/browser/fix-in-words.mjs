@@ -1,3 +1,4 @@
+import { chooseAccount } from "./account-picker.mjs";
 import assert from "node:assert/strict";
 import { openPanel } from "./settings.mjs";
 import { expectInjectedHttp } from "./expected-errors.mjs";
@@ -127,6 +128,21 @@ export async function runFixInWords({
     assert.ok(!queue.some?.((draft) => draft.words));
     record("fix-in-words: question, preview and one save");
 
+    await control("agent-steps", { steps: [{ kind: "held" }, answer("question", "Which one?")] });
+    await page.getByRole("button", { name: "Fix in words" }).click();
+    await field.fill("Move the novel");
+    await dialog.getByRole("button", { name: "Ask the agent" }).click();
+    await detail.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(state).toContainText("You stopped the agent");
+    await expect(messages).toContainText("Move the novel");
+    await expect(page.locator(".draft-queue")).toContainText("Stopped");
+    await snap("words-stopped");
+    await detail.getByRole("button", { name: "Try again" }).click();
+    await expect(state).toContainText("The agent has a question", { timeout: 60000 });
+    await detail.getByRole("button", { name: "Discard", exact: true }).click();
+    await expect(page.getByText("Item moved to Trash.").first()).toBeVisible();
+    record("fix-in-words: Stop keeps the words, and Try again asks the agent once more");
+
     await control("agent-steps", {
       steps: [answer("cannot", "Add new accounts in Settings, under Accounts & categories.")],
     });
@@ -212,19 +228,19 @@ export async function runOwnerTools({ page, base, persona, expect, go, overflow,
   await settings.getByRole("button", { name: /^Back to/ }).click();
   await openPanel(page, "account");
   await task("Starting balances").click();
-  const account = editor.locator('select[name="account"]'),
+  const account = editor.getByRole("combobox", { name: "Account", exact: true }),
     amount = editor.getByLabel(/^Opening balance in/);
   await expect(account).toBeVisible();
-  let saved = "";
-  for (const name of await account.locator("option").allTextContents()) {
-    await account.selectOption(name);
-    saved = await amount.inputValue();
-    if (saved) break;
-  }
-  if (!saved) {
+  const detail = await (
+    await page.request.post(base + "api/settings/owner", { data: { action: "view" } })
+  ).json();
+  const name = Object.keys(detail.openings)[0];
+  if (!name) {
     assert.equal(persona, "empty", "Only the empty ledger has no starting balance to correct");
     return;
   }
+  await chooseAccount(account, name);
+  const saved = await amount.inputValue();
   await amount.fill(saved + "x");
   await editor.getByRole("button", { name: "Preview" }).click();
   await expect(editor.getByRole("alert")).toContainText("Enter a number");

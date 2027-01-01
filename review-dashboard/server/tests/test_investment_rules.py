@@ -166,6 +166,22 @@ class InvestmentRules(Fixture):
     def test_statement_pays_saved_bill_late(self):
         self.assert_statement_pays_bill("2026-12-02")
 
+    def test_statement_payment_steps_past_a_skipped_date(self):
+        r = self.seed()
+        for change in (
+            dict(action="skipped"),
+            dict(action="edited", rule=dict(date="2026-09-15")),
+        ):
+            body = dict(rule_id=r["id"], **change)
+            operate(self.settings, secrets.token_hex(16), body)
+        sessions, identity = self.bank_statement(
+            [("2026-09-15", "SIP contribution", "5000.00")], start="2026-09-01"
+        )
+        self.apply_statement(sessions, identity)
+        (link,) = [e["rule"] for e in entries(self.load()) if e["rule"]]
+        self.assertEqual(link, dict(id=r["id"], occurrence="2026-09-15"))
+        self.assertEqual(self.stored("data/forecast.json")[0]["date"], "2026-11-15")
+
     def test_statement_preserves_preexisting_rule_link_and_absence(self):
         r = self.seed()
         existing = [

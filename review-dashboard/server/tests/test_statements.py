@@ -1,5 +1,6 @@
 """Synthetic checked statement applications; no model or source writes."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from decimal import Decimal
 import io
@@ -659,21 +660,117 @@ class StatementTests(Fixture):
             recovered = client.get(endpoint).json()["recoverable"][0]
             self.assertEqual(recovered["plan"], session["plan"])
 
-    def test_statement_queue_retries_blocked_replan_with_unchanged_caption(self):
-        self.pending_after_choices()
-        queue = "/api/statements?view=queue-v1"
+    def change_ledger(self, documents, year, entry, identity="d" * 16):
+        """An unrelated payment: every open checklist is now out of date."""
+        documents[year].append(
+            {
+                **entry,
+                "id": identity,
+                "date": "2026-01-20",
+                "description": "Unrelated",
+                "postings": [
+                    posting("Expenses:Food", "5.00"),
+                    posting("Assets:Cash", "-5.00"),
+                ],
+            }
+        )
+        dump(year, documents[year])
+        self.checkpoint("Change the fictional ledger under the checklist")
+
+    def test_a_save_and_the_list_never_wait_for_a_stale_checklist(self):
+        sessions, s, documents, year, entry, statement = self.pending_after_choices()
+        self.set_answers({**ready(new=False), "attachment-names": []})
+        endpoint = "/api/statements"
+        planning, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def held(*args, **kwargs):
+            planning.set()
+            self.assertTrue(release.wait(20))
+            return plan(*args, **kwargs)
+
+        with (
+            self.client() as client,
+            patch("statements.plan", side_effect=held) as planned,
+            ThreadPoolExecutor(1) as pool,
+        ):
+
+            def save():
+                identity = self.create(client, upload=False)
+                saved = client.post(f"/api/drafts/{identity}/save")
+                self.assertEqual(saved.status_code, 200, saved.text)
+                done = self.wait_condition(
+                    client, identity, lambda d: d["state"] not in ("queued", "working")
+                )
+                self.assertEqual(done["state"], "added", done)
+
+            save()
+            for _ in range(2):
+                (listed,) = client.get(endpoint).json()["sessions"]
+                self.assertTrue(listed["checklist_stale"])
+                queue = client.get(endpoint + "?view=queue-v1").json()
+                self.assertEqual([x["id"] for x in queue["sessions"]], [s["id"]])
+            planned.assert_not_called()
+
+            opened = pool.submit(client.get, f"{endpoint}/{s['id']}")
+            self.assertTrue(planning.wait(20))
+            # A choice, the list and another save all finish while the rebuild runs.
+            serial = statement["rows"][1]["serial"]
+            client.app.state.statements.decide(s["id"], serial, dict(action="pending"))
+            self.assertTrue(
+                client.get(endpoint).json()["sessions"][0]["checklist_stale"]
+            )
+            save()
+            self.assertFalse(opened.done())
+            release.set()
+            fresh = opened.result(20).json()
+            self.assertEqual(fresh["fingerprint"], fingerprint(self.ledger))
+            self.assertEqual(
+                [i["decision"]["action"] for i in fresh["plan"]["items"]],
+                ["match", "pending"],
+            )
+            (listed,) = client.get(endpoint).json()["sessions"]
+            self.assertEqual(listed, fresh)
+
+    def test_a_stale_refusal_says_what_works(self):
+        sessions, s, documents, year, entry, _ = self.pending_after_choices()
+        sessions.queue_apply(s["id"])
+        self.change_ledger(documents, year, entry)
+        sessions.work(threading.Event())
+        failed = sessions.get(s["id"])
+        self.assertEqual(failed["failure_reason"], "stale_checklist")
+        self.assertIn("Open this statement again", failed["error"])
+        # A checklist that cannot be rebuilt from its rows needs the file again.
+        with patch("statements.plan", side_effect=ValueError("Needs a new reading")):
+            kept = sessions.replan_pending(failed)
+        self.assertEqual(kept["failure_reason"], "stale_checklist")
+        with self.assertRaisesRegex(ValueError, "Upload this statement again"):
+            sessions.queue_apply(s["id"])
+        kept.update(state="review", failure_reason=None)
+        kept.pop("replan_kept")
+        kept["plan"]["match_rule_version"] = 0
+        sessions.put(kept)
+        with self.assertRaisesRegex(ValueError, "Open the statement"):
+            sessions.queue_apply(s["id"])
+        with patch("statements.plan", side_effect=ValueError("Needs a new reading")):
+            sessions.replan_pending(kept)
+        with self.assertRaisesRegex(ValueError, "Upload this statement again"):
+            sessions.queue_apply(s["id"])
+
+    def test_opening_rebuilds_a_checklist_refused_without_a_checklist_change(self):
+        """An audit or price change can refuse a save and leave the checklist's pin as it is."""
+        sessions, s, *_ = self.pending_after_choices()
+        saved = sessions.get(s["id"])
+        saved.update(state="failed", failure_reason="stale_checklist", error="Changed")
+        sessions.put(saved)
         with self.client(worker=False) as client:
-            current = client.get(queue)
-            headers = {"If-None-Match": current.headers["etag"]}
-            statements = client.app.state.statements
-            with (
-                patch.object(statements, "needs_replan", return_value=True),
-                patch.object(statements, "replan_pending", side_effect=BlockingIOError),
-            ):
-                blocked = client.get(queue, headers=headers)
-                self.assertEqual(blocked.json(), dict(current.json(), fresh=False))
-                self.assertNotIn("etag", blocked.headers)
-            self.assertEqual(client.get(queue, headers=headers).status_code, 304)
+            opened = client.get("/api/statements/" + s["id"]).json()
+            self.assertEqual((opened["state"], opened["error"]), ("review", None))
+            queued = client.post(
+                f"/api/statements/{s['id']}/apply",
+                json={"checklist_revision": opened["checklist_revision"]},
+            )
+            self.assertEqual(queued.status_code, 202, queued.text)
 
     def test_pending_checklist_replans_against_a_changed_ledger_keeping_choices_that_still_fit(
         self,
@@ -684,8 +781,7 @@ class StatementTests(Fixture):
         dump(year, documents[year])
         self.checkpoint("Change the fictional ledger under the checklist")
         with self.client(worker=False) as client:
-            listed = client.get("/api/statements").json()["sessions"]
-            updated = next(x for x in listed if x["id"] == s["id"])
+            updated = client.get("/api/statements/" + s["id"]).json()
         items = {i["row"]["serial"]: i for i in updated["plan"]["items"]}
         self.assertEqual(updated["state"], "review")
         self.assertEqual(updated["fingerprint"], fingerprint(self.ledger))
@@ -716,23 +812,10 @@ class StatementTests(Fixture):
         saved.update(
             state="failed",
             failure_reason="stale_checklist",
-            error="The ledger changed. Upload this statement again to rebuild the checklist.",
+            error="The ledger changed. Open this statement again to rebuild its checklist.",
         )
         sessions.put(saved)
-        documents[year].append(
-            {
-                **entry,
-                "id": "d" * 16,
-                "date": "2026-01-20",
-                "description": "Unrelated",
-                "postings": [
-                    posting("Expenses:Food", "5.00"),
-                    posting("Assets:Cash", "-5.00"),
-                ],
-            }
-        )
-        dump(year, documents[year])
-        self.checkpoint("Change the fictional ledger under the checklist")
+        self.change_ledger(documents, year, entry)
         with self.client(worker=False) as client:
             updated = client.get("/api/statements/" + s["id"]).json()
         self.assertEqual(
@@ -789,8 +872,9 @@ class StatementTests(Fixture):
             ) as planned,
             self.client(worker=False) as client,
         ):
-            self.assertEqual(client.get("/api/statements").status_code, 200)
-            self.assertEqual(client.get("/api/statements/" + s["id"]).status_code, 200)
+            for _ in range(2):
+                opened = client.get("/api/statements/" + s["id"])
+                self.assertEqual(opened.status_code, 200)
             self.assertEqual(planned.call_count, 1)
         kept = sessions.get(s["id"])
         self.assertEqual(
@@ -1071,6 +1155,17 @@ class StatementTests(Fixture):
         )
         sessions.queue_apply(identity)
         return identity
+
+    def test_a_failure_after_the_save_keeps_the_statement_applied(self):
+        self.setup_card()
+        sessions = Statements(self.settings)
+        identity = self.queue_card(sessions)
+        with patch.object(sessions, "file_others", side_effect=OSError("Disk error")):
+            sessions.work(threading.Event())
+        saved = sessions.get(identity)
+        self.assertEqual(saved["state"], "applied", saved.get("error"))
+        self.assertTrue(saved["result"]["commit_id"])
+        self.assertIsNone(saved["error"])
 
     def apply_pending_card(self, documents, year, text, *, choices=None):
         dump(year, documents[year])
@@ -1501,7 +1596,7 @@ class StatementTests(Fixture):
             path = f"/api/statements/{s['id']}/unlock"
             wrong = client.post(path, json=dict(password="incorrect"))
             self.assertEqual(wrong.status_code, 422)
-            self.assertIn("didn't open", wrong.json()["detail"])
+            self.assertIn("didn’t open", wrong.json()["detail"])
             for target in (
                 "statements.write_unlocked_pdf",
                 "statements.Statements.put",

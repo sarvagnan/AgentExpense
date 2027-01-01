@@ -93,6 +93,8 @@ missing or unreadable evidence. Leave reconciliation to the final reviewer.
   This is valid in a forecast. A note is not the calculation. If the calculated
   amount is right, flag only consequential errors. Never propose an amount
   that saving would overwrite or switch to fixed to bypass recalculation.
+  A skipped rule line is the owner's answer that this due date was not paid, and
+  unskipped takes it back. Do not report a missing payment for a skipped date.
   Give the source line its own verdict and explain each required rule verdict.
 - For corrections and retention, check before and after values, retained ID,
   locks and statement coverage, evidence moves, rule consequences, owner choice,

@@ -28,7 +28,7 @@ CARD_TEXT = card_text(
     START, END, [("2027-01-02", "W3-1", "Juniper Supply", "10.00", "Debit")]
 )
 WRONG_TOTAL = CARD_TEXT.replace("Purchases: 10.00", "Purchases: 11.00")
-STALE = "The ledger changed. Upload this statement again to rebuild the checklist."
+STALE = "The ledger changed. Open this statement again to rebuild its checklist."
 
 PERSONA_SENSITIVE = True
 
@@ -225,8 +225,6 @@ class StatementApply(WriteCase):
                 posting("Equity:Opening Balances", "0.00", self.currency),
             ],
         )
-        (self.ledger / "Bills" / END).mkdir(parents=True)
-        (self.ledger / "Bills" / END / "Filed.pdf").write_bytes(b"Previous copy")
 
         def assigned(session, item):
             item.update(rule="exact", needs_user=False, decision=None, entry_id=KNOWN)
@@ -254,12 +252,6 @@ class StatementApply(WriteCase):
                 ),
             ),
             (
-                "filed",
-                "A PDF with this name is already filed. Check the existing evidence first.",
-                None,
-                lambda s, _: s.update(original_name="Filed.pdf"),
-            ),
-            (
                 "unsafe",
                 "Evidence directory escapes Bills",
                 None,
@@ -278,6 +270,147 @@ class StatementApply(WriteCase):
             self.assert_apply_refused(
                 "There are undecided statement rows", lambda *_: None, decide=False
             )
+
+    def upload(self):
+        """The file `read` uploads, and its name."""
+        if self.account == BANK:
+            return CSV, "Juniper.csv"
+        return statement_pdf(CARD_TEXT), f"Juniper-{END}.pdf"
+
+    def apply_twice(self, settings):
+        """Apply, with another reading of the statement open; then upload it once more."""
+        sessions, other = self.read(settings)
+        result = self.apply(settings)
+        self.assertEqual(sessions.get(other["id"])["state"], "already_filed")
+        _, again = self.read(settings)
+        self.assertEqual(again["state"], "already_filed", again.get("error"))
+        return result
+
+    def bills(self, observed):
+        return {
+            path: data
+            for path, data in observed["files"].items()
+            if path.startswith(f"Bills/{END}/")
+        }
+
+    def test_a_statement_filed_by_hand_is_used_and_never_copied_or_applied_twice(self):
+        for family in ("card", "bank"):
+            with self.subTest(family=family):
+                self.case(family)
+                data, name = self.upload()
+                # A different file has the statement's name; the owner filed it under another.
+                named, filed = f"Bills/{END}/{name}", f"Bills/{END}/By hand.pdf"
+                for path, body in ((named, b"Another file"), (filed, data)):
+                    (self.ledger / path).parent.mkdir(parents=True, exist_ok=True)
+                    (self.ledger / path).write_bytes(body)
+                entry = empty_entry(
+                    self.ledger,
+                    id=KNOWN,
+                    date=START,
+                    description="Juniper papers",
+                    postings=[
+                        posting(EXPENSE, "1.00", self.currency),
+                        posting("Equity:Opening Balances", "-1.00", self.currency),
+                    ],
+                )
+                entry["evidence"] = [named, filed]
+                dump(self.ledger / "data/expenses/2027.json", [entry])
+                applied = self.write(self.apply_twice)
+                self.assertEqual(applied["result"]["source"], filed)
+                self.assertEqual(
+                    self.bills(applied), {named: b"Another file", filed: data}
+                )
+                self.assertEqual(len(applied["messages"]), 1)
+
+    def test_another_file_with_the_statement_name_leaves_it_a_free_name(self):
+        for family in ("card", "bank"):
+            with self.subTest(family=family):
+                self.case(family)
+                _, name = self.upload()
+                named = f"Bills/{END}/{name}"
+                stem, suffix = name.rsplit(".", 1)
+                (self.ledger / named).parent.mkdir(parents=True)
+                (self.ledger / named).write_bytes(b"Another file")
+                self.seed_entry(
+                    START,
+                    "Juniper papers",
+                    [
+                        posting(EXPENSE, "1.00", self.currency),
+                        posting("Equity:Opening Balances", "-1.00", self.currency),
+                    ],
+                )
+                path = self.ledger / "data/expenses/2027.json"
+                rows = json.loads(path.read_text())
+                rows[0]["evidence"] = [named]
+                dump(path, rows)
+                applied = self.write(self.apply_twice)
+                self.assertEqual(
+                    applied["result"]["source"], f"Bills/{END}/{stem}-2.{suffix}"
+                )
+                self.assertEqual(self.bills(applied)[named], b"Another file")
+                self.assertEqual(len(self.bills(applied)), 2)
+
+    def test_a_file_put_in_bills_while_the_owner_decides_does_not_stop_apply(self):
+        """No entry cites the file, so only the ledger folder has it."""
+        for family in ("card", "bank"):
+            for same in (True, False):
+                with self.subTest(family=family, same=same):
+                    self.case(family)
+                    data, name = self.upload()
+                    stem, suffix = name.rsplit(".", 1)
+                    body = data if same else b"Another file"
+                    queue = Statements.queue_apply
+
+                    def put(
+                        sessions, *args, name=name, body=body, queue=queue, **kwargs
+                    ):
+                        path = sessions.settings.ledger / "Bills" / END / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(body)
+                        return queue(sessions, *args, **kwargs)
+
+                    with patch.object(Statements, "queue_apply", put):
+                        applied = self.write(self.apply)
+                    expected = name if same else f"{stem}-2.{suffix}"
+                    self.assertEqual(
+                        applied["result"]["source"], f"Bills/{END}/{expected}"
+                    )
+                    folder = self.base / f"written-{self.copies}/Bills/{END}"
+                    self.assertEqual((folder / name).read_bytes(), body)
+                    self.assertEqual(
+                        sorted(path.name for path in folder.iterdir()),
+                        sorted({name, expected}),
+                    )
+                    self.assertEqual(
+                        list(self.bills(applied)), [f"Bills/{END}/{expected}"]
+                    )
+
+    def test_an_identical_file_a_statement_cannot_name_is_left_alone(self):
+        for family, others in (
+            ("card", ["By hand.PDF"]),
+            ("bank", ["export.csv~", "Acct. 1234 export"]),
+        ):
+            for other in others:
+                with self.subTest(other=other):
+                    self.case(family)
+                    data, name = self.upload()
+                    path = self.ledger / f"Bills/{END}/{other}"
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(data)
+                    applied = self.write(self.apply)
+                    self.assertEqual(applied["result"]["source"], f"Bills/{END}/{name}")
+
+    def test_a_pdf_statement_with_a_capital_extension_is_filed(self):
+        self.case("card")
+        _, name = self.upload()
+        create = Statements.create
+
+        def capital(sessions, data, name):
+            return create(sessions, data, name.removesuffix(".pdf") + ".PDF")
+
+        with patch.object(Statements, "create", capital):
+            applied = self.write(self.apply)
+        self.assertEqual(applied["result"]["source"], f"Bills/{END}/{name}")
 
     def test_card_apply_refuses_an_existing_reconciliation(self):
         self.case("card")
@@ -364,7 +497,7 @@ class StatementApply(WriteCase):
                             self.assertEqual(session["state"], "couldnt_read")
                             self.assertTrue(
                                 session["error"].startswith(
-                                    "The printed totals don't add up, so nothing was saved. "
+                                    "The printed totals don’t add up, so nothing was saved. "
                                 ),
                                 session["error"],
                             )

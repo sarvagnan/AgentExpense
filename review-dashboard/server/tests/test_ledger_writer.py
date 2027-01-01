@@ -757,6 +757,24 @@ with sqlite3.connect(sys.argv[1]) as db:
                     if outcome.endswith("retry"):
                         self.assertEqual(refresh.satisfied_force, refresh.force_version)
 
+    def test_a_panic_while_preparing_ends_the_wait_with_an_error(self):
+        class Panic(BaseException):
+            """What PyO3 raises for a panic in the Rust core."""
+
+        with self.client(worker=False) as client:
+            refresh = client.app.state.data_refresh
+            self.assertTrue(refresh.wait_idle())
+            with patch.object(refresh, "snapshot", side_effect=Panic("fictional")):
+                refresh.prepare_current(force=True)
+                self.assertTrue(refresh.wait_idle(10))
+            status = refresh.status()
+            self.assertEqual(
+                (status["updating"], status["refresh_error"]), (False, "fictional")
+            )
+            refresh.prepare_current(force=True)
+            self.assertTrue(refresh.wait_idle())
+            self.assertFalse(refresh.status()["data_stale"])
+
     def test_teardown_right_after_a_save_stops_the_preparer_and_builder(self):
         """What close() guarantees; unused folders stay for the 10-minute prune."""
         with self.client(worker=False) as client:

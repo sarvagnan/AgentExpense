@@ -105,14 +105,14 @@ test("merchant suggestions classify expense account segments and mixed settlemen
     ],
   });
   for (const [index, [account, pattern]] of cases.entries()) {
-    const merchant = patterns.merchants[`merchant ${index}`];
-    assert.equal(merchant.expense, account);
-    assert.equal(merchant.pattern, pattern);
+    const past = patterns.history.find((row) => row.name === `Merchant ${index}`);
+    assert.equal(past.account, account);
+    assert.equal(past.pattern, pattern);
   }
   for (const [name, pattern] of settlements) {
-    const merchant = patterns.merchants[name.toLowerCase()];
-    assert.equal(merchant.expense, fee);
-    assert.equal(merchant.pattern, pattern, name);
+    const past = patterns.history.find((row) => row.name === name);
+    assert.equal(past.account, fee);
+    assert.equal(past.pattern, pattern, name);
   }
 });
 test("Add suggestions list declared payers and people without payment history", async () => {

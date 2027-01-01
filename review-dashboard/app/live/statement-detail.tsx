@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { LiveDraftsContext } from "./context";
+import { entryHref } from "../entry-links";
 import { LEDGER_CHECK_HREF, ledgerCheckBlock } from "./ledger-check";
 import {
   Dialog,
@@ -26,8 +27,10 @@ import {
 } from "../ui";
 import { dashboard, reloadData } from "../data";
 import { api, ApiError, isRemoved } from "./api";
+import { StopAgent } from "./stop-agent";
 import { StatementAccount } from "./statement-account";
 import {
+  isStoppedReading,
   statementsApi as apiS,
   statementHref,
   filedHref,
@@ -657,6 +660,36 @@ function StoredStatement({ filed, account, row }: { filed: string; account: stri
     </section>
   );
 }
+/** The file is fine: the ledger has another balance on the day the statement starts. */
+export function OpeningGap({ gap }: { gap: NonNullable<StatementSession["opening_gap"]> }) {
+  const { entry } = gap,
+    shown = (value: string) => money(Number(value), gap.currency);
+  return (
+    <div className="live-notice failure">
+      <Icon name="alert" />
+      <div>
+        <strong>The balances differ by {shown(gap.difference)}</strong>
+        <p>
+          The statement opens at {shown(gap.statement)} on {when(gap.start)}. Your ledger has{" "}
+          {shown(gap.ledger)} before that day. Nothing was saved.
+        </p>
+        {entry ? (
+          <p>
+            <a href={entryHref(entry.id)}>{entry.description}</a> ({shown(entry.amount)},{" "}
+            {when(entry.date)}) makes up the difference. The bank counts it{" "}
+            {entry.move_to < entry.date ? "before" : "in"} this statement. Change its date to{" "}
+            {when(entry.move_to)}, then choose <strong>Retry reading</strong>.
+          </p>
+        ) : (
+          <p>
+            Add or correct what is missing before {when(gap.start)}, then choose{" "}
+            <strong>Retry reading</strong>.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 export default function StatementDetail({
   initialId = "",
   onChange,
@@ -672,6 +705,7 @@ export default function StatementDetail({
   const [data, setData] = useState<StatementList>({ sessions: [], filed: [], accounts: [] }),
     [current, setCurrent] = useState<StatementSession | null>(null),
     [loaded, setLoaded] = useState(false),
+    [errorAt, setErrorAt] = useState<"heading" | "step">("step"),
     [error, setError] = useCommittedError(
       (write) =>
         !!selectedId.current &&
@@ -732,7 +766,11 @@ export default function StatementDetail({
         const d = await apiS.list(c.signal);
         const target = selectedId.current;
         let selected = d.sessions.find((s) => s.id === target) || null;
-        if (target && !selected && !d.recoverable?.some((s) => s.id === target)) {
+        // Reading one statement rebuilds its checklist when the ledger has changed.
+        if (
+          target &&
+          (selected?.checklist_stale || (!selected && !d.recoverable?.some((s) => s.id === target)))
+        ) {
           try {
             selected = await apiS.get(target, c.signal);
           } catch (e) {
@@ -740,7 +778,9 @@ export default function StatementDetail({
           }
         }
         if (!active.current || c.signal.aborted) return;
-        d.sessions = d.sessions.filter((s) => !s.trashed_at && !isRemoved(s.id));
+        d.sessions = d.sessions
+          .filter((s) => !s.trashed_at && !isRemoved(s.id))
+          .map((s) => (s.id === selected?.id ? selected : s));
         if (selected?.trashed_at || (selected && isRemoved(selected.id))) selected = null;
         setData(d);
         if (selectedId.current === target)
@@ -939,8 +979,13 @@ export default function StatementDetail({
       announce("Apply cancelled. Your checklist is kept.");
     }
   }
-  async function act(task: () => Promise<unknown>, target = selectedId.current, kind?: "cancel") {
+  async function act(
+    task: () => Promise<unknown>,
+    target = selectedId.current,
+    kind?: "cancel" | "heading",
+  ) {
     setBusy(true, target);
+    setErrorAt(kind ? "heading" : "step");
     if (selectedId.current === target) setError("");
     try {
       await task();
@@ -1024,7 +1069,9 @@ export default function StatementDetail({
       onSaved={saved}
       onBusy={setBusy}
       onError={(message) => {
-        if (active.current && selectedId.current === selected.id) setError(message);
+        if (!active.current || selectedId.current !== selected.id) return;
+        setErrorAt("step");
+        setError(message);
       }}
     />
   );
@@ -1047,32 +1094,29 @@ export default function StatementDetail({
       Review apply
     </button>
   );
+  const stopped = !!selected && isStoppedReading(selected),
+    openingGap =
+      selected?.state === "couldnt_read" && selected.failure_reason === "opening_differs"
+        ? selected.opening_gap
+        : undefined,
+    // The step with a button of its own shows its error under that button.
+    stepShown =
+      !!selected &&
+      (["locked", "found"].includes(selected.state) ||
+        (!!selected.plan && ["review", "failed", "applying"].includes(selected.state))),
+    errorNote = error && (
+      <p className="live-error" role="alert">
+        {error}{" "}
+        <button className="button" onClick={() => void refresh()}>
+          Refresh statements
+        </button>
+      </p>
+    ),
+    stepError = errorAt === "step" && errorNote;
   const ledgerBusy = connectionError instanceof ApiError && connectionError.status === 503;
   return (
     <section className="statements-page" aria-label="Statement details">
-      <div className="action-error-slot">
-        {error && (
-          <p className="live-error" role="alert">
-            {error}{" "}
-            <button className="button" onClick={() => void refresh()}>
-              Refresh statements
-            </button>
-          </p>
-        )}
-        {connectionError &&
-          (ledgerBusy ? (
-            <p className="live-notice" role="status">
-              {connectionError.message}
-            </p>
-          ) : (
-            <p className="live-error" role="alert">
-              {connectionError.message}{" "}
-              <button className="button" onClick={() => void refresh()}>
-                Retry connection
-              </button>
-            </p>
-          ))}
-      </div>
+      {!selected && errorNote}
       {!loaded && !connectionError && <p role="status">Loading statements…</p>}
       {!loaded && connectionError && !ledgerBusy && (
         <p>Statement items need the live server. Your other ledger views remain available.</p>
@@ -1098,38 +1142,49 @@ export default function StatementDetail({
               </h2>
               <p className="statement-filename">{selected.original_name}</p>
               <p className="live-hint" role="status">
-                {status[selected.state]} · Started{" "}
-                {time(selected.client_time || selected.created_at)}
+                {stopped ? "Stopped" : openingGap ? "Balances differ" : status[selected.state]} ·
+                Started {time(selected.client_time || selected.created_at)}
               </p>
             </div>
-            <ActionFeedback
-              scope={["statement", "retention"]}
-              match={(item) =>
-                item.path === `statements/${selected.id}/apply` ||
-                item.path === `statements/${selected.id}`
-              }
-            />
+            <div className="statement-messages">
+              {(errorAt === "heading" || !stepShown) && errorNote}
+              <ActionFeedback
+                scope={["statement", "retention"]}
+                match={(item) =>
+                  item.path === `statements/${selected.id}/apply` ||
+                  item.path === `statements/${selected.id}`
+                }
+              />
+            </div>
             <div className="statement-actions">
               {!frozen && (
                 <button
                   className="button destructive"
                   disabled={busy}
-                  onClick={() => void act(() => apiS.discard(selected.id))}
+                  onClick={() => void act(() => apiS.discard(selected.id), selected.id, "heading")}
                 >
-                  {selected.state === "reading" ? "Cancel reading" : "Discard"}
+                  Discard
                 </button>
               )}
-              {selected.state === "saved" && (
+              {["saved", "couldnt_read"].includes(selected.state) && (
                 <button
                   className="button primary"
                   disabled={busy}
                   onClick={() =>
-                    void act(async () => {
-                      saved(await apiS.retry(selected.id));
-                    })
+                    void act(
+                      async () => {
+                        saved(await apiS.retry(selected.id));
+                      },
+                      selected.id,
+                      "heading",
+                    )
                   }
                 >
-                  Send to the agent
+                  {stopped
+                    ? "Retry"
+                    : selected.state === "saved"
+                      ? "Send to the agent"
+                      : "Retry reading"}
                 </button>
               )}
               {selected.state === "applying" && !selected.apply_started && (
@@ -1202,6 +1257,7 @@ export default function StatementDetail({
                 <button className="button primary" disabled={!password || busy}>
                   Open PDF
                 </button>
+                {stepError}
               </div>
             </form>
           )}
@@ -1244,47 +1300,71 @@ export default function StatementDetail({
                   Checking the printed totals and matching the rows. You can leave this page; the
                   session is kept on the server.
                 </p>
-              </div>
-            </div>
-          )}
-          {["wrong_file", "couldnt_read", "failed"].includes(selected.state) && (
-            <div className="live-notice failure">
-              <Icon name="alert" />
-              <div>
-                <strong>
-                  {selected.state === "wrong_file"
-                    ? "Choose a statement"
-                    : selected.state === "couldnt_read"
-                      ? "The statement couldn’t be read"
-                      : "The statement wasn’t applied"}
-                </strong>
-                <p>
-                  {stale
-                    ? "The ledger changed. Upload this statement again to rebuild the checklist."
-                    : selected.state === "failed"
-                      ? "Your checklist is kept. Check the details, then retry Apply."
-                      : "Upload a readable statement for a configured account."}
-                </p>
-                {stale && (
-                  <>
-                    <button
-                      className="button primary"
-                      onClick={() => {
-                        window.location.href = import.meta.env.BASE_URL + "add/";
-                      }}
-                    >
-                      Upload statement again
-                    </button>
-                    <p>The old choices remain below for comparison.</p>
-                  </>
+                {selected.reading_run && (
+                  <StopAgent
+                    attempt={selected.queued_at || ""}
+                    requested={selected.stop_requested}
+                    effect="Ends the reading. Your file is kept."
+                    stop={async (attempt) => {
+                      const session = await apiS.stop(selected.id, attempt);
+                      saved(session);
+                      return session;
+                    }}
+                    onAction={refresh}
+                  />
                 )}
-                <details>
-                  <summary>Details</summary>
-                  <p className="live-error">{selected.error}</p>
-                </details>
               </div>
             </div>
           )}
+          {stopped && (
+            <div className="live-notice">
+              <div>
+                <strong>You stopped the agent</strong>
+                <p>Your file is kept. Retry to read it again.</p>
+              </div>
+            </div>
+          )}
+          {openingGap && <OpeningGap gap={openingGap} />}
+          {!stopped &&
+            !openingGap &&
+            ["wrong_file", "couldnt_read", "failed"].includes(selected.state) && (
+              <div className="live-notice failure">
+                <Icon name="alert" />
+                <div>
+                  <strong>
+                    {selected.state === "wrong_file"
+                      ? "Choose a statement"
+                      : selected.state === "couldnt_read"
+                        ? "The statement couldn’t be read"
+                        : "The statement wasn’t applied"}
+                  </strong>
+                  <p>
+                    {stale
+                      ? "The ledger changed. Upload this statement again to rebuild the checklist."
+                      : selected.state === "failed"
+                        ? "Your checklist is kept. Check the details, then retry Apply."
+                        : "Upload a readable statement for a configured account."}
+                  </p>
+                  {stale && (
+                    <>
+                      <button
+                        className="button primary"
+                        onClick={() => {
+                          window.location.href = import.meta.env.BASE_URL + "add/";
+                        }}
+                      >
+                        Upload statement again
+                      </button>
+                      <p>The old choices remain below for comparison.</p>
+                    </>
+                  )}
+                  <details>
+                    <summary>Details</summary>
+                    <p className="live-error">{selected.error}</p>
+                  </details>
+                </div>
+              </div>
+            )}
           {selected.state === "already_filed" && (
             <div className="live-notice live-success">
               <Icon name="check" />
@@ -1341,6 +1421,7 @@ export default function StatementDetail({
                 >
                   Review checklist
                 </button>
+                {stepError}
               </div>
             </section>
           )}
@@ -1485,6 +1566,7 @@ export default function StatementDetail({
                           "Applying and checking the statement… You can leave this page."}
                       </p>
                     ) : null}
+                    {stepError}
                   </div>
                 </div>
               </aside>
@@ -1561,6 +1643,20 @@ export default function StatementDetail({
           )}
         </section>
       )}
+      {/* A lost connection says so after the statement, so the checklist never shifts under the pointer. */}
+      {connectionError &&
+        (ledgerBusy ? (
+          <p className="live-notice" role="status">
+            {connectionError.message}
+          </p>
+        ) : (
+          <p className="live-error" role="alert">
+            {connectionError.message}{" "}
+            <button className="button" onClick={() => void refresh()}>
+              Retry connection
+            </button>
+          </p>
+        ))}
       {filed && <StoredStatement filed={filed} account={filedAccount} row={statementRow} />}
       {loaded && (
         <details className="statement-history">
@@ -1603,11 +1699,13 @@ export default function StatementDetail({
                     <span>
                       <strong>{identity(s)}</strong>
                       <span className="statement-session-meta">
-                        {status[s.state]} ·{" "}
-                        {s.plan
-                          ? s.plan.items.filter((i) => i.needs_user && !i.decision).length +
-                            " to decide · "
-                          : ""}
+                        {isStoppedReading(s) ? "Stopped" : status[s.state]} ·{" "}
+                        {s.checklist_stale
+                          ? "Rows checked again when you open it · "
+                          : s.plan
+                            ? s.plan.items.filter((i) => i.needs_user && !i.decision).length +
+                              " to decide · "
+                            : ""}
                         Started {time(s.client_time || s.created_at)}
                         {id === s.id ? " · Current" : ""}
                       </span>
@@ -1640,30 +1738,32 @@ export default function StatementDetail({
               {amount(selected.statement!.totalDue, selected.statement!.account)} ·{" "}
               {plural(selected.statement!.rows.length, "row")}.
             </p>
-            <p>
-              {selected.opening && (
-                <>
-                  The account starts with an opening balance of{" "}
-                  {amount(selected.opening.postings[0].amount, selected.statement!.account)} on{" "}
-                  {when(selected.opening.date)}.{" "}
-                </>
-              )}
-              The statement and summary will be filed together with these changes after all ledger
-              checks pass.
-            </p>
-            <ActionFeedback
-              scope="statement"
-              path={`statements/${selected.id}/apply`}
-              onRetry={(item) =>
-                void act(async () => {
-                  const result = await retryWrite(item.id);
-                  if (writeSnapshot().find((value) => value.id === item.id)?.state !== "saved")
-                    return;
-                  saved(result as StatementSession);
-                  if (active.current && selectedId.current === selected!.id) setConfirm(false);
-                })
-              }
-            />
+            <div className="statement-apply-message">
+              <p>
+                {selected.opening && (
+                  <>
+                    The account starts with an opening balance of{" "}
+                    {amount(selected.opening.postings[0].amount, selected.statement!.account)} on{" "}
+                    {when(selected.opening.date)}.{" "}
+                  </>
+                )}
+                The statement and summary will be filed together with these changes after all ledger
+                checks pass.
+              </p>
+              <ActionFeedback
+                scope="statement"
+                path={`statements/${selected.id}/apply`}
+                onRetry={(item) =>
+                  void act(async () => {
+                    const result = await retryWrite(item.id);
+                    if (writeSnapshot().find((value) => value.id === item.id)?.state !== "saved")
+                      return;
+                    saved(result as StatementSession);
+                    if (active.current && selectedId.current === selected!.id) setConfirm(false);
+                  })
+                }
+              />
+            </div>
             <div className="statement-actions">
               <button className="button" onClick={() => setConfirm(false)}>
                 Back to checklist

@@ -43,6 +43,7 @@ test("Discard suppresses later result GETs and stale list rows", async () => {
       "react/jsx-runtime": {},
       "./api": {
         isRemoved: () => removed,
+        isStopped: () => false,
         api: {
           get: async () => {
             fetched++;

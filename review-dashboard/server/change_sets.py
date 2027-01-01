@@ -17,13 +17,20 @@ from confirmed_balances import BalanceRefusal, correction_locks, enforce_togethe
 from corrections import wire_entry
 from format3_server import after_commit
 from ledger_writer import LedgerWriter
-from replacements import check_documents, entry_hash, move_evidence, safe_evidence
+from replacements import (
+    check_documents,
+    citations,
+    entry_hash,
+    move_evidence,
+    safe_evidence,
+)
 from review import has_category, review_postings
 from rules_service import (
     CHANGE_SET,
     EDIT_FIELDS,
     digest,
     ignored_entries,
+    not_counted,
     policy,
     prepare_edit,
     snapshot_inputs,
@@ -64,6 +71,15 @@ def plan(settings, documents, lines, changes, *, check_source=safe_evidence, mov
         raise ValueError("List each record once.")
     original, _ = rows_by_id(before, root)
     changed = []
+
+    def due(change):
+        link = original.get(change["target"], {}).get("rule")
+        return link["occurrence"] if link else "9999"
+
+    # Payments without a link first, so they stop counting for a rule. Then the newest due
+    # date first, so each payment that leaves its rule takes the rule back past the ones
+    # that left with it, whatever order they were picked in.
+    changes = sorted(changes, key=lambda c: (due(c), c["target"]), reverse=True)
     # Rules first: a payment that changes with its rule still matches it and stays linked.
     for change in sorted(changes, key=lambda c: c["kind"] != "rule"):
         if change["kind"] == "rule":
@@ -78,6 +94,7 @@ def plan(settings, documents, lines, changes, *, check_source=safe_evidence, mov
                 change["form"],
                 [e for e in original.values() if e["id"] not in ignored],
                 documents[root / "data/accounts.json"]["accounts"],
+                not_counted(root, documents, list(original.values()), lines),
             )
             continue
         entry = original.get(change["target"])
@@ -118,9 +135,10 @@ def plan(settings, documents, lines, changes, *, check_source=safe_evidence, mov
         ) from None
     check_card_statements(documents, root)
     moves, used = [], set()
-    if move:
+    if move and any(old["date"] != after["date"] for old, after in changed):
+        cites = citations(documents)
         for old, after in changed:
-            moves += move_evidence(documents, root, old, after, used)
+            moves += move_evidence(documents, root, old, after, used, cites)
     return documents, moves
 
 

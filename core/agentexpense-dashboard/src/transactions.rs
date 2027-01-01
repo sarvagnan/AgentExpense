@@ -306,6 +306,25 @@ impl<'a> Transaction<'a> {
             .map_or_else(String::new, |text| compact(&text).into_owned())
     }
 
+    /// The payment or bank reference and the order numbers printed on the evidence.
+    pub fn references(&self) -> Vec<&'a str> {
+        let references = self.entry.and_then(|entry| entry.references.as_ref());
+        references.map_or_else(Vec::new, |found| {
+            found
+                .reference
+                .iter()
+                .chain(&found.order_id.0)
+                .map(|line| &**line)
+                .collect()
+        })
+    }
+
+    pub fn notes(&self) -> Vec<&'a str> {
+        self.entry.map_or_else(Vec::new, |entry| {
+            entry.notes.iter().map(|note| &**note).collect()
+        })
+    }
+
     pub fn classification(&self) -> Cow<'a, str> {
         compact(
             self.entry

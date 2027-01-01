@@ -24,7 +24,7 @@ Keep experiments in ignored `tmp/`; maintained code belongs in `scripts/`, `revi
 
 Before committing run the personal-data scan: `make scan LIST=/path/to/private-identifiers.tsv`.
 
-`make lint` runs the offline Ruff, ty, Oxlint and formatter checks with the locked development dependencies. For baseline updates and CI, see [docs/RELEASING.md](docs/RELEASING.md#continuous-integration).
+`make lint` runs the offline Ruff, ty, Oxlint, script type, unused-code (knip) and formatter checks with the locked development dependencies. `make score-suggestions` reports how often the guesses are right on fictional texts; it is a report, not a test. For baseline updates and CI, see [docs/RELEASING.md](docs/RELEASING.md#continuous-integration).
 
 ## Queue, locking and agent isolation
 
@@ -115,7 +115,8 @@ addition time and cannot be deleted, even when an import retained audit lines.
 Delete moves the entry and exclusively cited evidence into ledger-local Trash.
 Restore retains its ID, postings and original evidence paths, and marks a linked
 rule paid again if it still exists. If a rule was deleted, Restore clears that
-link and records the rule ID in the saved message. Refuse Restore when a
+link and records the rule ID in the saved message. It does the same when another
+payment covers the linked due date by then. Refuse Restore when a
 statement filed since removal covers the payment date without the entry. The audit records deletions, restores, refusals,
 permanent removals and changes to the shared time limits. Edit again to reverse
 an edit. A saved bill remains unpaid until a payment is recorded.

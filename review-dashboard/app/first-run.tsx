@@ -43,13 +43,14 @@ import { statementsApi, type StatementSession } from "./live/statements-api";
 import { statementNeedsAttention } from "./live/use-drafts";
 import { ledgerCheckApi, ledgerCheckBlock, useLedgerCheckStatus } from "./live/ledger-check";
 import { today } from "./date-time";
+import { deviceHomeZone, zoneLabel } from "./home-zone";
 import { fullAmount, parseAmount } from "./amount-input";
 
 /** The first-run screens of a ledger with no accounts: About you → How to start →
  * opening balances or past statements → Add. Every save is one locked, verified
  * commit on the server; nothing here writes the ledger directly. */
 type Kind = "bank" | "card" | "cash" | "wallet" | "loan" | "investment" | "person";
-type AboutValues = { name: string; currency: string };
+type AboutValues = { name: string; currency: string; timeZone?: string };
 export type AccountRow = {
   key: string;
   kind: Kind;
@@ -270,16 +271,21 @@ function About({
     setBusy(true);
     setError("");
     try {
-      if (name.trim() !== saved.name || currency !== saved.currency) {
+      if (
+        name.trim() !== saved.name ||
+        currency !== saved.currency ||
+        !(saved.timeZone ?? dashboard.meta.ledger.timeZone)
+      ) {
+        const timeZone = deviceHomeZone();
         await request(
           "setup/about",
           {
-            ...json("POST", { name: name.trim(), currency }),
+            ...json("POST", { name: name.trim(), currency, timeZone }),
             clearRetained: retainedSnapshot(["setup-name", "setup-currency"]),
           },
           120000,
         );
-        onSaved({ name: name.trim(), currency });
+        onSaved({ name: name.trim(), currency, timeZone });
         await reloadData().catch(() => undefined);
       }
       setBusy(false);
@@ -324,6 +330,11 @@ function About({
               New accounts start in this currency. Any account can have its own.
             </span>
           </label>
+          <p className="setup-help" id="setup-zone">
+            Home time zone:{" "}
+            {zoneLabel(saved.timeZone ?? dashboard.meta.ledger.timeZone ?? deviceHomeZone())}. It
+            decides when a new day starts.
+          </p>
         </div>
       </section>
       <div className="action-error-slot">
@@ -348,7 +359,7 @@ function About({
         }
       />
       <Footer>
-        <span className="setup-footer-note">You can change both later.</span>
+        <span className="setup-footer-note">You can change these later.</span>
         <div className="setup-footer-end">
           <button type="submit" className="button primary" disabled={busy || !name.trim()}>
             <PendingLabel pending={busy}>Continue</PendingLabel>

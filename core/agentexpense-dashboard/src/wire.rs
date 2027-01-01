@@ -112,11 +112,13 @@ fn write_extras(writer: &mut Writer, page: &Page<'_>, record: &Record<'_>) {
         ("rg", group.to_owned()),
         ("rl", label.to_owned()),
     ];
+    let lists = [("n", transaction.notes()), ("rf", transaction.references())];
     if transaction.store_id.is_none()
         && !transaction.pending()
         && sources.is_empty()
         && kind.is_none()
         && texts.iter().all(|(_, text)| text.is_empty())
+        && lists.iter().all(|(_, list)| list.is_empty())
         && provenance.is_none()
         && !filled
     {
@@ -140,6 +142,9 @@ fn write_extras(writer: &mut Writer, page: &Page<'_>, record: &Record<'_>) {
         }
         for (key, text) in texts.iter().filter(|(_, text)| !text.is_empty()) {
             writer.field(key, text);
+        }
+        for (key, list) in lists.iter().filter(|(_, list)| !list.is_empty()) {
+            writer.field(key, list);
         }
         if let Some(provenance) = provenance {
             writer.field("pr", provenance);

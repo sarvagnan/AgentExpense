@@ -244,7 +244,7 @@ class EarlyCardRows(Fixture):
         )
         self.assertRegex(
             refused["error"],
-            r"^A row's date doesn't fit this statement.*2025-11-30.*more than 31 days.*page 1, line \d+$",
+            r"^A row’s date doesn’t fit this statement.*2025-11-30.*more than 31 days.*page 1, line \d+$",
         )
         self.assertEqual(self.load()[self.ledger / "data/card-statements.json"], [])
 

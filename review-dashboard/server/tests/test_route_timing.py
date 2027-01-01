@@ -17,6 +17,7 @@ from support import (
     Fixture,
     entry,
     external_locks,
+    hook_route_reads,
     metadata,
     posting,
 )
@@ -29,7 +30,7 @@ from audit import event, stamp, append, records
 from compression import zstd
 from currency_settings import account_details, account_details_index
 from format3_review import unattributed
-from format3_store import connect, generation_lock, pinned_export
+from format3_store import RevisionMoved, connect, generation_lock, pinned_export
 from ledger_lock import ledger_lock
 from ledger_manifest import read_manifest
 from retention_service import Retention, limits, AdditionTimes
@@ -419,6 +420,32 @@ class CommittedReadTests(Fixture):
                 self.assertEqual(result.content, JSONResponse(expected).body)
                 lease.assert_any_call(generation, fcntl.LOCK_SH)
 
+    def test_delete_status_survives_several_saves_in_one_request(self):
+        payment = entry(
+            "a" * 16,
+            "2026-10-29",
+            "Willow lunch",
+            [posting("Assets:Cash", "-20.00"), posting("Expenses:Food", "20.00")],
+            evidence=["Bills/willow.txt"],
+        )
+        (self.ledger / "Bills/willow.txt").write_text("Fictional receipt\n")
+        dump(self.ledger / "data/expenses/2026.json", [payment])
+        self.activate_format3()
+        saves = [RevisionMoved("revision_unavailable")] * 3
+
+        def overtaken(*args, **kwargs):
+            if saves:
+                raise saves.pop()
+            return pinned_export(*args, **kwargs)
+
+        with (
+            self.client(worker=False) as client,
+            patch("format3_store.pinned_export", side_effect=overtaken),
+        ):
+            result = client.get(f"/api/entries/{payment['id']}/retention")
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(saves, [])
+
     def test_settings_keep_the_captured_revision_when_a_save_overtakes_the_read(self):
         url = "/api/settings?account=Assets:Cash"
         with self.client(worker=False) as client:
@@ -435,10 +462,7 @@ class CommittedReadTests(Fixture):
                 )
                 return captured
 
-            with patch(
-                "agentexpense_core.format3_committed_read",
-                side_effect=commit_after_capture,
-            ):
+            with hook_route_reads(commit_after_capture):
                 self.assertEqual(client.get(url).json(), before)
             self.assertNotEqual(self.head(), before["commit_id"])
             self.assertEqual(
@@ -492,10 +516,7 @@ class CommittedReadTests(Fixture):
 
         with TestClient(app) as client:
             before = client.get(queue).json()["review"]["revision"]
-            with patch(
-                "agentexpense_core.format3_committed_read",
-                side_effect=commit_after_capture,
-            ):
+            with hook_route_reads(commit_after_capture):
                 assert_pair(client.get(review), "Before")
             assert_pair(client.get(review), "After")
             self.assertNotEqual(before, self.head())

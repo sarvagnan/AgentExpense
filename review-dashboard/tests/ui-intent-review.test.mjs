@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hookHarness, jsx, nodes, storageOf, stubImports } from "./hook-harness.mjs";
+import { deferred, hookHarness, jsx, nodes, storageOf, stubImports } from "./hook-harness.mjs";
 import * as navigation from "../scripts/edit-navigation.mjs";
+import { accountFieldLabel } from "../app/account-labels.ts";
 function editRecoveryHarness(api, stored) {
   return hookHarness(
     "../app/live/edit-recovery.ts",
@@ -205,11 +206,14 @@ test("Queue only offers a person payer already used by the entry", () => {
       },
     },
     "../ui": { Icon: "icon" },
+    "../account-labels": { accountFieldLabel },
     "../date-time": { formatTimestamp: (value) => value },
     "./answers": { useAnswer: () => ({ text: "" }) },
     "./write-completion": { useCommittedError: () => ["", () => {}] },
     "./direct-writes": { subscribeWrites: () => () => {} },
     "./edit-recovery": { editSaveReason: () => "" },
+    "./api": { request: async () => ({ trash_days: 30 }) },
+    "../review/effect-action": { EffectAction: "button" },
   });
   const draft = {
     id: "d".repeat(32),
@@ -347,9 +351,10 @@ test("Resolved notice Discard still keeps browser edits in Trash", async () => {
   }
 });
 
-function reviewCardHarness() {
+function reviewCardHarness({ status = "confirmed", card = {}, reply = () => ({}) } = {}) {
   const file = "../app/review/page.tsx";
-  const decisions = [];
+  const decisions = [],
+    kept = {};
   const h = hookHarness(
     file,
     {
@@ -365,19 +370,21 @@ function reviewCardHarness() {
       },
       "../../scripts/ledger-modules.mjs": { hasExtension: () => false },
       "./api": { requestId: () => "request" },
+      "./effect-action": { EffectAction: "button" },
+      "../account-picker": { unsettledAccount: () => false },
       "./weekly-api": {
         reviewPost: async (path, action) => {
           decisions.push({ path, action });
-          return {};
+          return reply(action);
         },
       },
     },
     {
-      location: { pathname: "/expenses/review/", search: "" },
+      location: { pathname: "/expenses/review/", search: "", hash: "" },
       localStorage: {
         getItem: () => null,
-        setItem() {},
-        removeItem() {},
+        setItem: (key, value) => (kept[key] = JSON.parse(value)),
+        removeItem: (key) => delete kept[key],
       },
     },
   );
@@ -386,28 +393,30 @@ function reviewCardHarness() {
     version: "v1",
     account: "Assets:Bank:Willow",
     date: "2026-10-25",
-    status: "confirmed",
+    status,
+    postings: [],
     notes: [],
     sources: [],
   };
-  h.render(({ EntryReview }) =>
-    EntryReview({
-      live: {
-        data: {
-          items: [{ id: entry.id, kind: "doubt", important: true, entries: [entry], matches: [] }],
-          entries: { [entry.id]: entry },
-          decisions: {},
-          history: [],
-        },
-        issued: { current: 1 },
-        receipts: { read: () => ({}), keep() {} },
-      },
-    }),
-  );
+  const live = {
+    data: {
+      items: [
+        { id: entry.id, kind: "doubt", important: true, entries: [entry], matches: [], ...card },
+      ],
+      entries: { [entry.id]: entry },
+      decisions: {},
+      history: [],
+    },
+    readTicket: 1,
+    issued: { current: 1 },
+    receipts: { read: () => ({}), keep() {} },
+  };
+  h.render(({ EntryReview }) => EntryReview({ live }));
   const find = (filter) => nodes(h.current).find(filter);
   return {
     h,
     decisions,
+    kept,
     find,
     button: (text) => find((n) => n.type === "button" && n.props.children === text),
   };
@@ -448,6 +457,84 @@ test("reviewing repayment details shows the saved notice with a check icon", asy
     const notice = find((node) => node.props?.className?.includes("review-notice"));
     assert.match(notice.props.className, /live-success/);
     assert.ok(nodes(notice).some((node) => node.type === "icon" && node.props.name === "check"));
+  } finally {
+    h.close();
+  }
+});
+
+test("an entry reopened before Review reads again goes on from the follow-up just saved", async () => {
+  const { h, decisions, kept, find } = reviewCardHarness({
+    status: "pending",
+    card: {
+      kind: "pending",
+      pendingReason: "No category yet",
+      canConfirm: false,
+      reviewAccount: "Expenses:Food",
+    },
+    reply: ({ entry_id, versions }) => ({
+      changes: [{ entry_id, before_version: versions[entry_id], after_version: "v2" }],
+    }),
+  });
+  const press = (text) => {
+    const button = find(
+      (n) => n.type === "button" && [n.props.children].flat().some((child) => child === text),
+    );
+    assert.ok(button, text);
+    button.props.onClick?.({ currentTarget: {} });
+    h.render();
+  };
+  const notes = () => find((n) => n.props?.["aria-label"] === "Notes (optional)");
+  const type = (value) => {
+    notes().props.onChange({ target: { value } });
+    h.render();
+  };
+  const sent = () => decisions.at(-1).action.versions["fictional-repayment"];
+  try {
+    press("Choose a category");
+    type("Which shop was this?");
+    press("Ask the weekly reviewer");
+    await h.settle();
+    assert.equal(sent(), "v1");
+    assert.ok(!notes(), "The dialog closes on its own save");
+    // Review still shows the row it read before that save.
+    press("Choose a category");
+    type("It was the corner shop.");
+    assert.equal(kept.drafts["fictional-repayment"].version, "v2");
+    press("Ask the weekly reviewer");
+    await h.settle();
+    assert.equal(sent(), "v2");
+  } finally {
+    h.close();
+  }
+});
+
+test("words typed while a follow-up saves are kept and go on from it", async () => {
+  const saving = deferred();
+  const { h, kept, find, button } = reviewCardHarness({
+    status: "pending",
+    card: {
+      kind: "pending",
+      pendingReason: "No category yet",
+      canConfirm: false,
+      reviewAccount: "Expenses:Food",
+    },
+    reply: () => saving.promise,
+  });
+  const notes = () => find((n) => n.props?.["aria-label"] === "Notes (optional)");
+  try {
+    button("Choose a category").props.onClick();
+    h.render();
+    notes().props.onChange({ target: { value: "Which shop?" } });
+    h.render();
+    button("Ask the weekly reviewer").props.onClick({ currentTarget: {} });
+    h.render();
+    notes().props.onChange({ target: { value: "Which shop? And which day?" } });
+    saving.resolve({
+      changes: [{ entry_id: "fictional-repayment", before_version: "v1", after_version: "v2" }],
+    });
+    await h.settle();
+    const draft = kept.drafts["fictional-repayment"];
+    assert.deepEqual([draft.notes, draft.version], ["Which shop? And which day?", "v2"]);
   } finally {
     h.close();
   }

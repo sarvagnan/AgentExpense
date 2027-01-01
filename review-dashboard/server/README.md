@@ -10,8 +10,9 @@ and turn on the update notice (`{"updates": {"notice": true, "remote": "origin"}
 notice on, the worker lists the remote's tags with `git ls-remote` at most once a day, keeping
 the time in `<state>/update-check.json`; see [releasing](../../docs/RELEASING.md).
 On the server host, `make service` fills the tracked `expense-dashboard.service` with this
-installation's path, the selected `LEDGER_DIR` and `uv`, installs it when changed, reloads
-systemd and restarts it. It stops with an explanation on hosts without a user systemd session
+installation's path, the selected `LEDGER_DIR` and `uv`, installs it under the unit name in
+`local.json` when changed, reloads systemd and restarts it. Without a name it uses
+`expense-dashboard.service`, and refuses when that unit runs from another folder. It stops with an explanation on hosts without a user systemd session
 or without a selected ledger. Keep access settings in a systemd drop-in, never in the tracked
 unit; see [running the dashboard](../../docs/deploy/README.md) for systemd, launchd, reverse
 proxy and tailnet examples. The unit sets `EXPENSES_STATE_DIR=%S/agentexpense`, using
@@ -80,6 +81,7 @@ ledger locations are refused.
 | POST `api/drafts/{id}/save` | JSON `{client_time, client_zone}`; save time and FIFO queue |
 | POST `api/drafts/{id}/answer` | `{answer: "…"}` from question state; queue again |
 | POST `api/drafts/{id}/retry` | Failed draft or receipt reading; reset timeout/check-repair counts and requeue; resolved fixes refuse Retry |
+| POST `api/drafts/{id}/stop` | `{attempt}`, the item’s `queued_at`; [stop the agent](#stopping-the-agent) on a working item or its receipt reading |
 | POST `api/drafts/{id}/receipt-dismiss` | End a failed receipt reading; keep its saved payment/evidence and queue a record-only dismissal audit |
 | DELETE `api/drafts/{id}` | Move an unfinished item to Trash (204) |
 
@@ -157,6 +159,12 @@ waiting statements; the idle deadline also covers pause and claim expiry.
 [Verified saves](../../docs/SAVES.md) describes indexes, source invalidation,
 crash repair, lock order and publication.
 
+When another program holds the ledger lock at startup, the page is served at once. Until
+recovery has finished, data comes from the last published files, `api/data-status` and
+`api/save-progress` answer, and every other `api/` request, `api/health` included, answers
+that the ledger is busy: 503 for reads, 409 for changes. A recovery that fails stops the
+server, as before, so the service manager starts it again.
+
 `not_expense` is a successful terminal result (`state=added`,
 `result.outcome=not_expense`) with an explanation and a record-only audit commit. All
 completed results leave the active list immediately; records last 24 hours and
@@ -226,6 +234,25 @@ audit record is committed; if the ledger itself is invalid, that ordinary record
 stays pending until a correction lets verification pass. Connection, authentication and usage-limit failures
 retain the shared provider pause.
 
+### Stopping the agent
+
+The owner’s Stop works on every item the agent is working on: an addition, Fix in
+words, a ledger-check fix, a statement and a background receipt. The item then shows
+Stopped, with its words, files, answers and earlier runs, and the actions of a failed
+one. The run’s outcome is `stopped`. It is no failure: nothing pauses, no timeout
+counts and no `failed` audit line is written.
+
+`agent_stop.py` decides who wins, under the mutex of the drafts or the statements. A
+Stop that comes before the worker accepts the agent’s answer ends the run, and the
+answer is dropped. After that the Stop answers 409, “Too late to stop. It is being
+saved.”, and the save finishes. The request names the attempt by its `queued_at`, so a
+late Stop never ends the run that Retry started. The route waits up to three seconds
+for the agent’s processes to end, then returns the item. `stop_requested` is stored, so
+a restart in between leaves the item Stopped instead of running it again.
+
+Stopped is stored as `state: "failed"` with `stopped: true` (also in
+`receipt_reading`), and for a statement as `state: "couldnt_read"` with
+`failure_reason: "stopped"`. Read each flag together with its state.
 
 The gate runs offline checks, then one fictional live probe for a new fingerprint
 (adapter/interface/program/version, flags, model, effort, allow-lists and policy source).
@@ -365,7 +392,7 @@ source citations, signed bank summaries, overlap and start-date rules.
 
 | Method/path | Purpose |
 | --- | --- |
-| GET `api/statements` | Sessions, filed summaries, declared accounts and reader descriptions |
+| GET `api/statements` | Sessions (`checklist_stale` when the ledger changed since the checklist was made), filed summaries, declared accounts and reader descriptions |
 | GET `api/statements?view=queue-v1` | Active session IDs, status, filename, creation time, error, duplicate and Trash markers, and statement captions for Queue and Add |
 | POST `api/statements` | Multipart `file` (configured PDF/CSV/XLSX/XLS or personal format, at most 25 MiB), `client_time`, `client_zone` |
 | GET `api/statements/filed/{end}` | Stored summary and reconciliation rows |
@@ -376,6 +403,7 @@ source citations, signed bank summaries, overlap and start-date rules.
 | POST `api/statements/{id}/review` | Found statement → checklist |
 | PATCH `api/statements/{id}/rows/{serial}` | `{action:"match",entry_id}`, `{action:"account",account}`, `{action:"pending"}` or `{action:"reset"}` |
 | POST `api/statements/{id}/apply` | Queue checked apply, 202; all needs-you rows must be decided |
+| POST `api/statements/{id}/stop` | `{attempt}`, the session’s `queued_at`; [stop the agent](#stopping-the-agent) reading this file |
 | DELETE `api/statements/{id}` | Move the session to Trash and cancel reading, 204 |
 | POST `api/statements/{id}/restore` | Restore a discarded session |
 | POST `api/drafts/{id}/statements` | Hand recognised evidence over; soft discard draft |
@@ -415,13 +443,15 @@ records cancellation before or after arrival; the same token cannot create a lat
 session. Upload ownership stays in the app across route changes. A full browser
 departure during transmission warns about the unfinished upload.
 
+`POST statements/{id}/stop` ends the agent’s reading and keeps the file, for Retry.
 `DELETE statements/{id}` also cancels reading without waiting for extraction;
 late reader results cannot resurrect a discarded or restored generation.
 `POST statements/{id}/cancel` cancels queued Apply until `apply_started` is true.
 The worker rechecks that state under the ledger lock immediately before mutation.
 Once the checked transaction starts it finishes or rolls back, preserving the
 existing transaction guarantees. Stale fingerprints return `failure_reason:
-stale_checklist`, keep the old choices, and refuse another Apply on that checklist.
+stale_checklist`, keep the old choices, and refuse another Apply on that checklist
+until opening the statement has rebuilt it.
 Stored rows include entry links and conversion notes only where actual membership
 and recorded notes establish them; no historical matching rule is inferred.
 
@@ -530,7 +560,11 @@ offline tests and defaults to UTC now; amounts never affect importance.
 account's matching postings, confirms the entry, uses a nonblank label as its
 description and appends notes as lines. Followup changes only the audit log and
 leaves the entry waiting. Acknowledge settles a doubt without changing postings.
-Separate removes a canonical pair. Historical reversal records remain readable.
+Separate removes a canonical pair. Check-again takes `undoes` (the audit line of that
+decision) and no `versions`; it puts the link back with its first reason, so the pair waits
+in Review again. History offers it (`check_again`) while both entries exist and the pair is
+still separate; after a deletion, a merge or a newer decision it is refused in plain words.
+A merge cannot be undone. Reversal records from before the first release remain readable.
 Merge keeps statement membership first, then the earliest committed/audited
 addition (ID breaks a same-commit tie), unions sources and notes in retained-first
 order and retargets other unresolved links. Both-statement pairs are refused until
@@ -570,6 +604,7 @@ claim. Release/expiry retain the form and FIFO position and revoke consent.
 | POST `api/drafts/{id}/approve-accounts` | `proposal_hash`; approve exact retained agent proposal and queue without an agent call |
 
 Uploads use the existing files endpoint and checks with multipart `claim_token`.
+Upload and remove answer 409 while the form's correction is being saved.
 Removal accepts that token as a query parameter. A hand proposal uses the form shape
 (`Form` in `scripts/ledger/store_models.py`: the agent's answer plus every listed
 extension's fields), with `account-metadata` for new balance-sheet accounts;
@@ -621,6 +656,8 @@ the model request.
   summary runs after the final batch in its own idle turn. The active run then
   shows `stage: "summary"` and can return `retry_action: "retry-summary"`
   after a failure. Retry resumes summary work from the committed verdicts.
+- `POST /api/settings/time-zone` accepts `timeZone`, an IANA name or null for the
+  server's zone, and stores the current name for an older one.
 - `POST /api/settings/weekly-review` accepts `enabled`, `day` and a 32-hex
   `request_id`. The schedule uses server-local dates. Disabling it keeps the
   weekday, allows manual starts and leaves active work running.
@@ -738,6 +775,11 @@ Use the receipt / Keep the entry (`POST /api/drafts/{id}/receipt-choice`, `choic
 conversions require the correction form; statement locks also apply. Unreadable
 receipts change nothing. Pending readings/questions bypass the completed-draft
 24-hour expiry. Restart retains extraction results and operation identity.
+A queued reading reads only the files attached with the payment, by their contents, so
+it follows a changed date. A paid bill's files, statements and files attached later are
+left out; a payment without files of its own has no reading, and one whose files were
+removed ends. The worker compares a waiting question again after every save: it shows
+the entry as it is now, or saves the details without asking once they agree.
 
 Add uses one editing draft for words and attachments. `POST /api/add/interpret`
 recognises statement words; `POST /api/drafts/{id}/interpret` uses the reader
@@ -755,7 +797,9 @@ it queues the expense draft (queued at Continue time) and opens statement sessio
 without waiting for the worker. Only a staged new statement account takes a FIFO
 turn, because it commits; a page that sends `X-Save-Attempt` hears "Waiting for the
 earlier action." after 100 ms of waiting. Each statement file gets its own existing statement session. Receipts and
-expense words stay together in the expense draft. The response supplies both sets
+expense words stay together in the expense draft. With only statement files attached,
+words are an expense only when they have an amount besides account names, dates and
+periods (`words_have_amount`); otherwise they describe the statement. The response supplies both sets
 of IDs. A failed reading leaves its file available while other sessions continue;
 `POST /api/statements/{id}/retry` retries a failed reading. Ambiguous PDFs require
 Statement / Receipt; currency mismatches require a matching account or a staged
@@ -1006,7 +1050,8 @@ come from `scripts/ledger/setup_ledger.py` (the same code as `make add-account` 
 statement.
 
 - `GET /api/setup` returns `fresh` and the declared balance-sheet accounts.
-- `POST /api/setup/about` saves `name` and the main `currency`.
+- `POST /api/setup/about` saves `name`, the main `currency` and the browser's
+  `timeZone` as the ledger's home zone, unless the ledger already has one.
 - `POST /api/setup/opening` takes `start` (the browser's date) and `accounts`
   (`kind`, `label`, `currency`, `balance` as typed: owed for cards and loans), declares
   them and records each opening balance as a balance assertion on `start`, which

@@ -122,9 +122,13 @@ impl<'a> Store<'a> {
         })
     }
 
-    pub fn history(&self, ignored: &HashSet<&str>) -> History<'_> {
+    pub fn history<'s>(
+        &'s self,
+        ignored: &HashSet<&str>,
+        dismissed: HashSet<(&'s str, &'s str)>,
+    ) -> History<'s> {
         if self.rules.iter().any(Recurring::varies) {
-            History::new(&self.transactions, &self.book, ignored)
+            History::new(&self.transactions, &self.book, ignored, dismissed)
         } else {
             History::default()
         }

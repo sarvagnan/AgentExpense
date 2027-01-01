@@ -126,7 +126,7 @@ def new_documents(
         dict(versions={}, documents=templates),
         dict(time="", actor="user", operation_id="", audit_id=""),
     )
-    if refusal:
+    if planned is None:
         raise SetupError(refusal["message"])
     plan = planned.inspect()
     documents = {**templates, **plan["documents"]}
