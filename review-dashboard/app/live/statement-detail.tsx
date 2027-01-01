@@ -1142,8 +1142,8 @@ export default function StatementDetail({
               </h2>
               <p className="statement-filename">{selected.original_name}</p>
               <p className="live-hint" role="status">
-                {stopped ? "Stopped" : status[selected.state]} · Started{" "}
-                {time(selected.client_time || selected.created_at)}
+                {stopped ? "Stopped" : openingGap ? "Balances differ" : status[selected.state]} ·
+                Started {time(selected.client_time || selected.created_at)}
               </p>
             </div>
             <div className="statement-messages">
