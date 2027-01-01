@@ -17,6 +17,7 @@ from support import (
     Fixture,
     entry,
     external_locks,
+    hook_route_reads,
     metadata,
     posting,
 )
@@ -461,10 +462,7 @@ class CommittedReadTests(Fixture):
                 )
                 return captured
 
-            with patch(
-                "agentexpense_core.format3_committed_read",
-                side_effect=commit_after_capture,
-            ):
+            with hook_route_reads(commit_after_capture):
                 self.assertEqual(client.get(url).json(), before)
             self.assertNotEqual(self.head(), before["commit_id"])
             self.assertEqual(
@@ -518,10 +516,7 @@ class CommittedReadTests(Fixture):
 
         with TestClient(app) as client:
             before = client.get(queue).json()["review"]["revision"]
-            with patch(
-                "agentexpense_core.format3_committed_read",
-                side_effect=commit_after_capture,
-            ):
+            with hook_route_reads(commit_after_capture):
                 assert_pair(client.get(review), "Before")
             assert_pair(client.get(review), "After")
             self.assertNotEqual(before, self.head())

@@ -40,6 +40,18 @@ sys.path.insert(0, str(APPLICATION / "scripts/fixtures"))
 from sqlite_ledger import build, ledger_files, save
 
 
+def hook_route_reads(hook):
+    """Send the routes' own ledger reads through `hook`. The page's monitor and the agent
+    check read the ledger in the background at any moment, and must not trigger it."""
+    from agentexpense_core import format3_committed_read
+
+    def read(*args):
+        on_route = threading.current_thread().name.startswith("AnyIO worker")
+        return (hook if on_route else format3_committed_read)(*args)
+
+    return patch("agentexpense_core.format3_committed_read", side_effect=read)
+
+
 @contextmanager
 def external_locks(*paths):
     command = 'import fcntl, sys; files = [open(p, "ab") for p in sys.argv[1:]]; [fcntl.flock(f, fcntl.LOCK_EX) for f in files]; print("ready", flush=True); sys.stdin.read()'

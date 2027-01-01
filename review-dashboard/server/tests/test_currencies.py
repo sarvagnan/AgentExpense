@@ -2,9 +2,10 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import threading
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from support import (
     Fixture,
+    hook_route_reads,
     ready,
     entry as store_entry,
     posting,
@@ -679,13 +680,11 @@ class CommittedSettingsTests(Fixture):
                     dict(account="Assets:Cash", account_currency="INR"),
                 ),
             ):
+                read = Mock(wraps=format3_committed_read)
                 with (
                     self.subTest(query=query),
                     patch("format3_server.pinned_export", side_effect=AssertionError),
-                    patch(
-                        "agentexpense_core.format3_committed_read",
-                        wraps=format3_committed_read,
-                    ) as read,
+                    hook_route_reads(read),
                 ):
                     response = client.get("/api/settings" + query)
                     self.assertEqual(response.status_code, 200, response.text)
