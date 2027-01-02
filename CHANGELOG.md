@@ -20,6 +20,10 @@ that fails and keep its output.
 
 - With a file attached, **Add** no longer guesses a usual amount from earlier entries. It shows "amount from your upload" until the agent has read the file. The account and category guesses stay.
 
+### Security
+
+- The PDF library pypdf is now 7.4.2 and the picture library Pillow 13.1.0. The older versions have published flaws (CVE-2026-150312 and CVE-2026-137940). AgentExpense was not found to use the affected parts.
+
 ### Upgrade notes
 
 No application or ledger changes are required.
