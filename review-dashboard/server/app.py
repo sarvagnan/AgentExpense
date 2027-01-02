@@ -56,8 +56,10 @@ import pypdfium2 as pdfium
 import route_timing
 
 from agent import now
+import agent_text
 from draft_time import client_context
 from agent_gate import get_gate
+from browser_policy import BrowserPolicyMiddleware
 from drafts import Drafts
 from run_events import read_events
 from settings import Settings, UPLOAD_FILE_BYTES
@@ -214,6 +216,7 @@ class Answer(BaseModel):
     model_config = ConfigDict(extra="forbid")
     answer: str = Field(default="", max_length=100_000)
     rule_choice: str | None = None
+    file_warning: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     prepared_choice: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
 
 
@@ -2957,7 +2960,7 @@ def create_app(
             if body.prepared_choice is not None:
                 from proposal_consent import proposal_hash
 
-                if body.answer or body.rule_choice is not None:
+                if body.answer or body.rule_choice or body.file_warning:
                     raise HTTPException(422, "Choose one action.")
                 if draft.get("selected_choice") == body.prepared_choice:
                     return public(draft)
@@ -3018,9 +3021,26 @@ def create_app(
                 question.update(answer=body.answer, answered_at=now())
                 draft.pop("unsent_answer", None)
                 return queue(draft, draft["proposal"])
+            warning = draft.get("file_warning")
+            if body.file_warning is not None:
+                if not warning or warning["id"] != body.file_warning:
+                    raise HTTPException(
+                        409, "The files changed. Check this item again."
+                    )
+                if body.answer != agent_text.ALLOW:
+                    raise HTTPException(422, f"Choose {agent_text.ALLOW}.")
+                question = draft["questions"][warning["index"]]
+                if question["answer"] == body.answer:
+                    return public(draft)
+                require(draft, "question")
+                question.update(answer=body.answer, answered_at=now())
+                draft.pop("unsent_answer", None)
+                return queue(draft)
             require(draft, "question")
             if rule_question and rule_question["index"] == len(draft["questions"]) - 1:
                 raise HTTPException(409, "Choose an answer on the rule question.")
+            if warning and warning["index"] == len(draft["questions"]) - 1:
+                raise HTTPException(409, "Choose what to do with the file first.")
             draft.pop("account_question", None)
             draft.pop("account_proposal", None)
             draft.pop("account_consent", None)
@@ -4151,6 +4171,11 @@ def create_app(
         )
 
     route_timing.install(app, settings.base_path)
+    app.add_middleware(
+        BrowserPolicyMiddleware,
+        index=settings.application / "review-dashboard/dist/index.html",
+        base_path=settings.base_path,
+    )
     return app
 
 

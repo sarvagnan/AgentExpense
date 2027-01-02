@@ -744,7 +744,9 @@ export function DraftDetail({
                           ? "The entry is ready to add once you approve its new accounts."
                           : d.rule_question?.index === d.questions.length - 1
                             ? "The payment differs from your usual rule. Choose how to record it."
-                            : "The agent needs your answer before it can add this entry."
+                            : d.file_warning?.index === d.questions.length - 1
+                              ? "The agent hasn’t read this item. Check the file first."
+                              : "The agent needs your answer before it can add this entry."
                         : d.state === "failed"
                           ? d.stopped
                             ? "You stopped the agent. Retry or finish it yourself."
@@ -921,6 +923,41 @@ export function DraftDetail({
                     </EffectAction>
                   ))}
                 </span>
+              </div>
+            </div>
+          ) : d.state === "question" && d.file_warning?.index === d.questions.length - 1 ? (
+            <div className="draft-question">
+              <h3>This file has text written to an AI agent</h3>
+              <p>
+                Receipts don’t normally have this. Someone may be trying to change what gets
+                recorded. If you don’t recognise the file, discard the item.
+              </p>
+              {d.file_warning.files.map((file) => (
+                <div className="inset" key={file.name + file.quote}>
+                  <strong>{file.name}</strong>
+                  <p>“{file.quote}”</p>
+                </div>
+              ))}
+              <div className="detail-footer">
+                {discard}
+                <EffectAction
+                  effect="Lets the agent read the file. It is told not to follow this text."
+                  className="button"
+                  disabled={busy || blocked}
+                  onClick={() =>
+                    void act(() => api.allowFile(d.id, d.file_warning!.id), "Sent to the agent.")
+                  }
+                >
+                  Read it anyway
+                </EffectAction>
+                <EffectAction
+                  effect={finishEffect}
+                  className="button primary"
+                  disabled={busy}
+                  onClick={() => setHand(true)}
+                >
+                  Finish it yourself
+                </EffectAction>
               </div>
             </div>
           ) : d.state === "question" ? (

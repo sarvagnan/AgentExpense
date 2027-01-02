@@ -39,6 +39,12 @@ process as well to proxy only `/api/` to the local server. See `../README.md`.
 | `EXPENSES_AGENT_TIMEOUT` | `600` seconds (ten minutes per attempt so tasks have a fixed end) |
 | `EXPENSES_OLD_LEDGER` | deprecated fallback; use `modules.history.oldLedger` in `ledger.json` |
 
+`browser_policy.py` adds the security headers to every response, refusals included. The page
+may run its own files and the inline scripts of the built `index.html`, by hash; a new inline
+script needs a rebuild, and a script, style, font, picture or connection from another site is
+refused. API answers and ledger files run nothing (`sandbox`). PDFs and pictures go without
+`sandbox`, because Chromium doesn't show a sandboxed PDF.
+
 127.0.0.1, localhost and testserver are always allowed hosts. Writes require an
 allowed `Tailscale-User-Login`, except in dev mode. A supplied Origin must use an
 allowed host. Only use identity headers behind the trusted local Tailscale proxy;
@@ -124,6 +130,12 @@ Files are recognised from contents, saved with generated names, and limited to
 Add sends at most three file requests at a time: waiting files do not start their
 two-minute request timeout until a slot is free. Supported: JPEG, PNG, WebP, PDF. Original names stay
 in metadata. Multi-file requests validate the whole batch before writing files.
+Before an agent reads an Add, `agent_text.py` looks for text written to an AI agent in the
+printed text of its PDFs and in the file names. A match puts the item in `question` with
+`file_warning` (an id for exactly these files, and the quotes). `POST answer` with that id as
+`file_warning` and the answer `Read it anyway` continues; a typed answer gets 409. The agent is
+then told not to follow the text, and never sees this question. Photos have no text to check,
+and receipt readings, statements and the weekly review don't run it.
 State conflicts return 409, missing resources 404, upload limits 413, unsupported
 contents 415. Typed text and answers are limited to 100,000 characters; pieces is
 an optional JSON object. Blank answers are refused.

@@ -54,6 +54,10 @@ application's ignored `local.json` (see [ADAPTERS.md](../ADAPTERS.md) and
 - `EXPENSES_DEV=1` trusts every process and person that can reach the port. Use it
   only when the server is reached from this computer alone (the local examples).
   With a proxy or a tailnet, leave it off and list allowed sign-in names instead.
+- Every response tells the browser to run only the page's own scripts, to connect only to
+  this server and not to show the page inside another site. Filed receipts open with
+  scripts blocked. A proxy must pass these headers on (`Content-Security-Policy` and
+  others, `review-dashboard/server/browser_policy.py`).
 - Host names are checked on every request (`Host` header); add the names your
   proxy or tailnet uses to `EXPENSES_ALLOWED_HOSTS`.
 - The server runs the in-app agent in its own home under `EXPENSES_STATE_DIR`, signed

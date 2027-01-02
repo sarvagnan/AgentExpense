@@ -14,7 +14,7 @@ that fails and keep its output.
 
 ### Added
 
-- Documentation: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows with diagrams how the parts fit together and how an expense is saved. The roadmap, settings guide, web client inventory and version rules match 0.4.9.
+- Documentation: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows with diagrams how the parts fit together, how an expense is saved, how a statement is read and filed, and how the weekly review works. The roadmap, settings guide, web client inventory and version rules match 0.4.9.
 
 ### Changed
 
@@ -22,6 +22,9 @@ that fails and keep its output.
 
 ### Security
 
+- **Add** holds a PDF that has text written to an AI agent, such as "ignore your instructions", before the agent reads it. **Queue** shows the text, and you discard the item, finish it yourself or let the agent read it. The check knows common English phrasings. It can't see text in a photo.
+- Codex runs with its usage reporting to OpenAI turned off. What the agent reads still goes to the model provider.
+- The browser runs only the page's own scripts, connects only to your server, and doesn't show the page inside another site. Filed receipts open with scripts blocked.
 - The PDF library pypdf is now 7.4.2 and the picture library Pillow 13.1.0. The older versions have published flaws (CVE-2026-150312 and CVE-2026-137940). AgentExpense was not found to use the affected parts.
 
 ### Upgrade notes
