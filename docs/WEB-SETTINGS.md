@@ -14,7 +14,8 @@ them.
 - **Data & system** includes Time limits, Backups & export and Installation
   & updates.
 
-Appearance applies to this browser. Ledger changes are shared. Anyone with
+Appearance and **Use the [ and ] keys to change the month** apply to this browser.
+Ledger changes are shared. Anyone with
 dashboard write access can use these controls. Save ledger details, the
 weekly schedule or time limits directly to return to the dashboard. Where
 **Preview** appears, check the details, use **Edit** to revise them or
@@ -123,6 +124,11 @@ until the retry time.
 - **Whole rules file** edits all of the ledger's `AGENTS.md` and shows the changed
   lines before saving. It must keep one `## Rules for entries` heading, and that
   section stays within 12,000 characters. The app keeps no older version of this file.
+- **Home time zone**, in **Ledger & display**, decides when a new day starts for due
+  and overdue rules. A new ledger takes it from the browser at first run. Without one,
+  the server's zone is used. Each save still carries the device's own time. Version
+  0.4.8 and older can't open a ledger that has one; choose **Same as the server**
+  before going back.
 - **Numbers and dates** previews a shared language tag. Clear it for browser
   defaults. Times still use each viewer's local time.
 - **Older records** controls future agent access to the journal the operator

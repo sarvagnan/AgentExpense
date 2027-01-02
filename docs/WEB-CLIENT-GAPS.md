@@ -1,10 +1,10 @@
 # Web client inventory
 
-The tables preserve the original gaps and proposed locations from the 0.3
-development tree. **Items 1–23 and agent selection are available locally**
-under [Settings](WEB-SETTINGS.md). The guide lists
-the actual controls and the work an operator still needs to do. A release
-has yet to be assigned. **Items 24–30 remain in the investigation backlog.**
+**Items 1–23 and agent selection have been in the page since 0.3.11.** The
+[settings guide](WEB-SETTINGS.md) describes the actual controls and the work an
+operator still needs to do. The tables keep the gaps as they were before that
+release, with the places proposed for them. **Items 24–30 remain in the
+investigation backlog**; 0.4.1 covered parts of 26 and 28.
 
 An **owner** makes bookkeeping decisions. An **operator** manages the computer
 running the app. One person can do both. Today the server checks who may
@@ -19,7 +19,7 @@ configuration live outside the store.
 ## First priority for owners
 
 These are recurring decisions people can make without managing the server.
-Today they require write access to the ledger or its personal instructions.
+Before 0.3.11 they required write access to the ledger or its personal instructions.
 
 | Task | Current route and gap | Proposed control |
 | --- | --- | --- |
@@ -51,8 +51,7 @@ For changes affecting several records, show the proposed changes before saving.
 ## Tasks shared with the operator
 
 The owner needs visibility or a decision here. The operator must first provide
-a trusted source, destination or service. These controls would require new web
-support even where a command already exists.
+a trusted source, destination or service.
 
 | Task | Current access | Proposed boundary |
 | --- | --- | --- |
@@ -67,7 +66,7 @@ support even where a command already exists.
 ## Backlog for investigation
 
 These tasks currently require the operator. They affect the host, execute
-code or can replace history. The [roadmap](ROADMAP.md#backlog) lists the
+code or can replace history. The [roadmap](ROADMAP.md#operator-tasks-to-investigate) lists the
 questions to investigate before deciding how much of each task belongs in
 the web client, installer or terminal.
 

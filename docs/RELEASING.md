@@ -8,8 +8,9 @@ agree. Installations update between release tags with `make update`.
 
 1. Start from a green `main`: CI passes (offline suites for every persona, the update
    test, the browser suites and the scans).
-2. Choose the number: patch for fixes, minor for features, a ledger format change
-   or a raised runtime requirement before 1.0, and major for removals (see [VERSIONS.md](VERSIONS.md)).
+2. Choose the number: patch for fixes and smaller features, minor for larger features, a
+   ledger format change or a raised runtime requirement before 1.0, and major for removals
+   (see [VERSIONS.md](VERSIONS.md)).
 3. Put the number in `VERSION`, `review-dashboard/package.json`,
    `review-dashboard/package-lock.json` (both `version` fields at the top),
    `review-dashboard/server/pyproject.toml` and the `expense-dashboard-server` entry in

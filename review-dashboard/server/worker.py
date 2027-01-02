@@ -13,6 +13,7 @@ import time
 from starlette.exceptions import HTTPException
 
 import agent
+import agent_text
 import agent_timeouts
 from daily_refresh import DailyRefresh
 from outcomes import queue_outcome, OutcomeTransaction
@@ -1089,6 +1090,8 @@ class Worker:
                     self.agent_wake.set()
                     return
             if answer is None:
+                if agent_text.hold(self.drafts, draft, now()):
+                    return
                 from_agent = True
                 for attempt in range(2):
                     selected = self.pause.select()

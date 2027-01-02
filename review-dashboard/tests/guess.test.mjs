@@ -84,6 +84,16 @@ test("an amount is usual only when it repeats, in the currency of the price", ()
   assert.equal(guess("Cloud Nest 950").fields.currency.value, "INR");
 });
 
+test("a file's amount is read from the file, and the other guesses stay", () => {
+  const rent = guess("Fernville flat rent", true);
+  assert.equal(rent.amount, "");
+  assert.equal(rent.fields.amount.source, "agent");
+  assert.equal(rent.fields.amount.shown, "amount from your upload");
+  assert.equal(rent.pay, BANK);
+  assert.equal(rent.category, "Expenses:Housing:Rent:Fernville");
+  assert.equal(guess("Fernville flat rent 21000", true).amount, "21000");
+});
+
 test("a place name alone names no payee", () => {
   assert.equal(guess("Fernville museum ticket 60").category, "");
   assert.equal(guess("Fernville electricity 1100").category, history[3].account);

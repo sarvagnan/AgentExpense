@@ -163,6 +163,7 @@ class AgentIsolationTests(unittest.TestCase):
                 "tools.experimental_request_user_input.enabled=false",
                 "agents.max_threads=1",
                 'web_search="disabled"',
+                "analytics.enabled=false",
                 'model_reasoning_effort="xhigh"',
                 'mcp_servers.ledger.command="python3"',
                 "mcp_servers.ledger.startup_timeout_sec=20",

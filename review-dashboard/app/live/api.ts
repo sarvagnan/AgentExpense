@@ -117,6 +117,7 @@ export type Draft = {
     postings: Proposal["entry"]["postings"];
   };
   rule_question?: { id: string; index: number };
+  file_warning?: { id: string; index: number; files: { name: string; quote: string }[] };
   ledger_fix?: {
     entry_id?: string;
     state: "queued" | "working" | "ready" | "question" | "failed" | "resolved";
@@ -903,6 +904,8 @@ export const api = {
     request<Draft>(`drafts/${id}/save`, json("POST", { page, ...clientTime() })),
   answer: (id: string, answer: string, rule_choice?: string) =>
     request<Draft>(`drafts/${id}/answer`, json("POST", { answer, rule_choice })),
+  allowFile: (id: string, file_warning: string) =>
+    request<Draft>(`drafts/${id}/answer`, json("POST", { answer: "Read it anyway", file_warning })),
   chooseAdd: (id: string, key: string) =>
     request<Draft>(`drafts/${id}/answer`, json("POST", { prepared_choice: key })),
   currency: (id: string, body: { amount?: string; rate?: string; estimate: boolean }) =>
