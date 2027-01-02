@@ -11,9 +11,11 @@ stay separate from the application code. To use an existing installation,
 open its dashboard URL in a browser. Only the computer running the server
 needs the software below.
 
-Direct actions show their pending result in place. Retry replays the saved request;
-its committed result clears that action’s earlier refusal and keeps newer words.
-The pending shelf makes the same recovery available after navigation or reload.
+Each change shows its progress where you made it. If it can't be saved, the page says
+why and offers **Retry**, also after a reload.
+
+[How it fits together](docs/ARCHITECTURE.md) has diagrams of the parts and of how an
+expense is saved.
 
 ## Quick start
 
@@ -62,6 +64,7 @@ before this version serves it.
 - [SETUP.md](SETUP.md): the setup conversation, step by step, for a coding agent.
 - [policy/BOOKKEEPING.md](policy/BOOKKEEPING.md): the general bookkeeping policy every
   ledger follows; a ledger's own `AGENTS.md` holds only personal rules.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the parts fit together, with diagrams.
 - [docs/](docs/README.md): accounts and currencies, modules, statement readers, agent
   adapters, recurring rules, running the dashboard, versions and releases.
 - [AGENTS.md](AGENTS.md): instructions for agents working on the application itself.

@@ -25,9 +25,10 @@ Start with [SETUP.md](../SETUP.md) to set up a ledger with a coding agent, and t
 
 | Document | Covers |
 | --- | --- |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The parts, how an expense is saved and where the code is, with diagrams |
 | [AGENTS.md](../AGENTS.md) | Instructions for agents changing the application |
-| [ROADMAP.md](ROADMAP.md) | Phases and their status |
-| [Tasks outside the web client](WEB-CLIENT-GAPS.md) | What still needs a command or file edit, who needs access and where web controls could go |
+| [ROADMAP.md](ROADMAP.md) | Phases and their status, releases and what comes next |
+| [Tasks outside the web client](WEB-CLIENT-GAPS.md) | What the page took over from commands and file edits in 0.3.11, and what still needs the operator |
 | [Ledger upgrades](../migrations/README.md) | Database schema steps, and converting an older ledger of JSON files |
 | [Dashboard](../review-dashboard/README.md) and [server](../review-dashboard/server/README.md) | Data builds, routes, the API, queue and adapters |
 | [Weekly review](../review-dashboard/server/WEEKLY-REVIEW.md) | Schedule and run reviews, read reports and act on findings |

@@ -31,9 +31,11 @@ describes it and how a release is cut.
 
 What a release number promises:
 
-- **Patch** (`0.1.0` → `0.1.1`): fixes only. Same ledger format, interfaces and
-  settings. Updating needs no ledger step.
-- **Minor** (`0.1.x` → `0.2.0`): new features. It may raise the database schema (the
+- **Patch** (`0.1.0` → `0.1.1`): fixes, and while the version is below 1.0 also new
+  features. Same ledger format, database schema and interfaces. Updating needs no
+  ledger step. A new optional setting can keep an older version from opening the
+  ledger once you use it; the Upgrade notes say so.
+- **Minor** (`0.1.x` → `0.2.0`): larger new features. It may raise the database schema (the
   update brings the ledger to it for you) or add optional settings, audit fields and
   interface features. Anything that worked keeps working, except where the Upgrade
   notes say otherwise while the version is below 1.0.

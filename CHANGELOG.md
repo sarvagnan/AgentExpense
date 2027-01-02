@@ -12,6 +12,10 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Added
+
+- Documentation: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows with diagrams how the parts fit together and how an expense is saved. The roadmap, settings guide, web client inventory and version rules match 0.4.9.
+
 ### Changed
 
 - With a file attached, **Add** no longer guesses a usual amount from earlier entries. It shows "amount from your upload" until the agent has read the file. The account and category guesses stay.
