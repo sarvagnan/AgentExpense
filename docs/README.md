@@ -25,7 +25,7 @@ Start with [SETUP.md](../SETUP.md) to set up a ledger with a coding agent, and t
 
 | Document | Covers |
 | --- | --- |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | The parts, how an expense is saved and where the code is, with diagrams |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | With diagrams: the parts, what an agent can reach, how an expense, a statement, a recurring rule, the weekly review and an update work, and where the code is |
 | [AGENTS.md](../AGENTS.md) | Instructions for agents changing the application |
 | [ROADMAP.md](ROADMAP.md) | Phases and their status, releases and what comes next |
 | [Tasks outside the web client](WEB-CLIENT-GAPS.md) | What the page took over from commands and file edits in 0.3.11, and what still needs the operator |

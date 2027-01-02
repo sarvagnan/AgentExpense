@@ -30,12 +30,14 @@ flowchart TB
 
     page <-->|"changes, page data"| server
     server <-->|"prompts and files,<br/>proposals and findings"| agents
-    agents <--> provider
+    add <--> provider
+    review <--> provider
     server <--> drafts
     server <--> core
     core --> store
     core --> bills
     agents -.->|"read-only lookups"| store
+    review -.->|"opens the files<br/>it was given"| bills
     store --> check
     store --> snapshot
     bills --> snapshot
@@ -71,6 +73,41 @@ flowchart TB
   (`AGENTS.md`), statement readers and checks live here too. See [STORE.md](STORE.md).
 - **Snapshots.** Back up a snapshot, not the live folder. See
   [snapshots](deploy/snapshots.md).
+
+## What an agent can reach
+
+```mermaid
+flowchart TB
+    server["<b>Server</b>"]
+    subgraph program["Agent program, in an empty folder with its own sign-in"]
+        model["<b>Model session</b><br/>no shell, files, web<br/>or other apps"]
+    end
+    lookups["<b>Lookup program</b><br/>fixed questions, read only"]
+    ledger[("Ledger")]
+    provider["Model provider"]
+    checks["<b>Checks</b><br/>format, balance,<br/>accounts, evidence"]
+    you["You"]
+
+    server -->|"prompt and this item's files"| model
+    model -->|"asks"| lookups
+    lookups -->|"reads"| ledger
+    model <-->|"everything it reads"| provider
+    model -->|"answer"| checks
+    checks -->|"refused: one more try"| model
+    checks -->|"saves"| ledger
+    checks -->|"question, new account<br/>or suggested fix"| you
+```
+
+- **Before a run**, the server checks that the program offers the model only the lookups and
+  a few harmless built-in tools. A new program version must pass the same check.
+- **The answer** must fit a schema generated from the ledger's own models. The server checks it
+  again and then checks the bookkeeping. The agent can't save anything itself.
+- **A file with text written to an AI agent** waits in Queue until you decide.
+- **What isn't limited:** the program runs as the server's user, and the application doesn't
+  limit its network or what it can read on the computer. What the model reads goes to its provider.
+
+See [ADAPTERS.md](ADAPTERS.md) for each program's limits and the
+[security notes](deploy/README.md#security-notes) for who can reach the app.
 
 ## One expense, from Add to saved
 
@@ -162,6 +199,28 @@ again, and no row is applied from the old one. [READERS.md](READERS.md) describe
 reading, and the [card statement pipeline](../scripts/statements/README.md#pipeline-and-checks)
 the matching rules.
 
+## A recurring rule, from due date to paid
+
+```mermaid
+flowchart TB
+    made["You make a rule, or two<br/>regular payments start one"] --> rule["<b>Rule</b><br/>payee, accounts, amount,<br/>next due date"]
+    rule --> forecast["<b>Forecast</b><br/>coming dates and amounts"]
+    bill["A bill arrives"] -->|"amount and pay-by date"| rule
+    rule --> due{"Due date"}
+    due -->|"Add as usual"| payment["<b>Payment saved</b>"]
+    due -->|"Add, or a statement row"| payment
+    due -->|"already recorded"| match["Link the saved payment"]
+    due -->|"not paid this time"| skip["Skip this due date"]
+    payment -->|"clears a saved bill"| next["The rule moves<br/>to its next date"]
+    match --> next
+    skip -->|"nothing recorded as paid"| next
+    next --> rule
+```
+
+A rule is a plan and never counts as spending. Neither does a saved bill until you pay it. A
+rule whose amount varies uses the median of its last three payments. If you delete a linked
+payment, its due date is usually due again. [RULES.md](RULES.md) has the details.
+
 ## The weekly review
 
 ```mermaid
@@ -206,6 +265,41 @@ several passes, and a run that stops continues from the last saved batch or pass
 [WEEKLY-REVIEW.md](../review-dashboard/server/WEEKLY-REVIEW.md) describes the schedule, the
 findings and what you can do with each one.
 
+## An update, and the way back
+
+```mermaid
+flowchart TB
+    start["Settings or <code>make update</code>"] --> release["Find the newest release<br/>and show what changed"]
+    release --> stop["Stop the server and seal<br/>a copy of the ledger"]
+    stop --> switch
+    subgraph steps["The update"]
+        switch["Switch to the release and<br/>install its checked parts"]
+        switch --> upgrade["Upgrade the database<br/>if the release needs it"]
+        upgrade --> verify["Check the versions,<br/>page and ledger"]
+        verify --> restart["Restart and wait<br/>for an answer"]
+    end
+    restart --> done["Updated"]
+    steps -.->|"any step fails"| back["<b>Roll back</b><br/>old release, page<br/>and ledger copy"]
+```
+
+The ledger copy goes back only if nothing was saved after it was made. A release is a Git tag,
+with its Rust core and page attached on GitHub. [RELEASING.md](RELEASING.md) covers updates,
+releases and the automatic tests.
+
+## Also in the app
+
+| Part | In short | Guide |
+| --- | --- | --- |
+| First setup | A coding agent or the page makes the ledger, accounts and starting balances | [SETUP.md](../SETUP.md) |
+| Agent sign-in | Once for each program, on the page or in a terminal. The app never copies another sign-in | [ADAPTERS.md](ADAPTERS.md#gate-and-owner-login) |
+| Access | Allowed hosts and sign-ins for changes; the page runs only its own scripts | [deploy](deploy/README.md#access-settings) |
+| Receipt details | After a save, the agent can read a receipt's payment time and references in the background | [server guide](../review-dashboard/server/README.md) |
+| Duplicates and repayments | **Review** lists likely duplicates; a repayment can be matched to what it pays back | [WEEKLY-REVIEW.md](../review-dashboard/server/WEEKLY-REVIEW.md) |
+| Trash | A deleted entry and its own files stay there for a limited time, and can be restored | [server guide](../review-dashboard/server/README.md) |
+| Currencies | Each account keeps its currency, and totals stay separate | [CURRENCIES.md](CURRENCIES.md) |
+| Investments, fuel and your own fields | Optional parts, chosen in the ledger | [MODULES.md](MODULES.md), [EXTENSIONS.md](EXTENSIONS.md) |
+| Tests | Fictional ledgers, an offline fake agent and headless browsers | [browser tests](../review-dashboard/tests/browser/README.md) |
+
 ## Where things are
 
 | Folder | Holds |
@@ -218,3 +312,7 @@ findings and what you can do with each one.
 | `policy/` | What the agents are told |
 | `schema/`, `migrations/` | Document schemas and database upgrades |
 | `templates/`, `fixtures/` | The files of a new ledger, and fictional ledgers for tests |
+| `review-dashboard/tests/`, `review-dashboard/scripts/` | The page's tests, and its build and data helpers |
+| `tools/` | Development tools: browser test containers, PDF unlocking, lint settings |
+| `docs/` | The guides; [docs/README.md](README.md) lists them |
+| `.github/` | The automatic tests, releases and dependency updates |
