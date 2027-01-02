@@ -12,6 +12,14 @@ that fails and keep its output.
 
 ## [Unreleased]
 
+### Changed
+
+- With a file attached, **Add** no longer guesses a usual amount from earlier entries. It shows "amount from your upload" until the agent has read the file. The account and category guesses stay.
+
+### Upgrade notes
+
+No application or ledger changes are required.
+
 ## [0.4.9] - 2027-01-01
 
 ### Added

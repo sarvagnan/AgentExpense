@@ -683,7 +683,14 @@ export function buildSentence(
     // What a repayment settled is not known from the person's name.
     else if (key === "category" && guess?.account && !(repays && !keyed))
       set(key, guess.account, "usual");
-    else if (key === "amount" && guess?.amount && !points && typed.amount === undefined)
+    // A file holds the real amount, and a usual one beside it is mostly wrong.
+    else if (
+      key === "amount" &&
+      guess?.amount &&
+      !hasFiles &&
+      !points &&
+      typed.amount === undefined
+    )
       set(key, guess.amount, "usual");
     else if (key === "category") set(key, "", "agent", "the agent works it out");
     else if (key === "outlet" || key === "place") vary(key, known || rest);
