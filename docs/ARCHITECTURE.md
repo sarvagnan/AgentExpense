@@ -100,8 +100,8 @@ flowchart TB
 
 - **Before a run**, the server checks that the program offers the model only the lookups and
   a few harmless built-in tools. A new program version must pass the same check.
-- **The answer** must fit a schema generated from the ledger's own models. The server checks it
-  again and then checks the bookkeeping. The agent can't save anything itself.
+- **The answer** is only a proposal. It must pass the [format and bookkeeping
+  checks](#how-an-answer-is-checked), and the agent can't save anything itself.
 - **A file with text written to an AI agent** waits in Queue until you decide.
 - **What isn't limited:** the program runs as the server's user, and the application doesn't
   limit its network or what it can read on the computer. What the model reads goes to its provider.
@@ -123,17 +123,18 @@ sequenceDiagram
     Page->>Server: save as a Queue item
     Server-->>Page: queued, Add is free again
     Note over Server: A PDF with text written to an AI agent waits for you first.
-    Server->>Agent: policy, your rules, words, files
+    Server->>Agent: policy, your rules, words, files and the answer form
     Agent->>Ledger: look up accounts and past entries (read only)
-    Agent-->>Server: proposed entry, or a question
+    Agent-->>Server: the filled form: an entry or a question
+    Server->>Server: check the format
     opt A question, or a new account to approve
         Server-->>Page: shown in Queue
         You->>Page: answer
         Page->>Server: answer
         Server->>Agent: run again with your answer, if needed
-        Agent-->>Server: proposed entry
+        Agent-->>Server: the form again, checked the same way
     end
-    Server->>Server: check the format, balances, accounts and evidence
+    Server->>Server: check the balance, accounts, currencies and whole ledger
     Note over Server,Agent: If a check fails, the agent usually gets one chance to correct it.<br/>Then the item waits in Queue as Failed.
     Server->>Ledger: one transaction: entry, evidence, audit line, save receipt
     Server-->>Page: saved
@@ -158,6 +159,53 @@ Other changes end in the same transaction but start elsewhere:
 [SAVES.md](SAVES.md) has the details of a save: staleness, replays, lock order and how the
 new data is published.
 
+## How an answer is checked
+
+```mermaid
+flowchart TB
+    form["<b>Answer form</b><br/>made from the ledger's<br/>own fields"] -->|"sent with each run"| agent["<b>Add agent</b>"]
+    agent -->|"filled form"| format{"<b>Format</b><br/>known fields, real dates,<br/>exact amounts"}
+    format -->|"a question"| you["You answer in Queue"]
+    format -->|"an entry"| books{"<b>Bookkeeping</b><br/>balance, accounts,<br/>currencies, whole ledger"}
+    books -->|"new account"| approve["You approve it"]
+    approve --> save
+    books -->|"passes"| save["<b>Save</b><br/>final check, then<br/>one transaction"]
+    format -.->|"refused"| again{"First refusal?"}
+    books -.->|"refused"| again
+    again -.->|"yes: the agent<br/>is told why"| agent
+    again -.->|"no"| failed["<b>Failed</b> in Queue,<br/>nothing saved"]
+```
+
+1. **The form.** Each run gets a JSON schema made from the ledger's own models: the status
+   (an entry, a question or not an expense), the entry's fields and its postings. Codex and
+   Claude Code are given it as the required output format. OpenCode and Pi only read it in the
+   prompt, so the next step matters most for them.
+2. **Format.** The server never relies on the program for this. It refuses an unknown or missing
+   field, an impossible date, an amount without a decimal point and hidden characters.
+3. **Bookkeeping.** The postings must balance exactly. Each account must exist, or be new with
+   your approval, and use its own currency. The server then adds the entry to a copy of the
+   ledger in memory and checks the whole.
+4. **Save.** Files, accounts and the ledger are checked again under the lock, because something
+   else may have been saved meanwhile.
+
+An answer that isn't usable at all, such as broken JSON, also gets one more try. Two refusals
+skip it: an account problem becomes a question for you, and an entry that would change a balance
+you confirmed fails at once.
+
+Every other answer has its own form and checks:
+
+| Answer | Checked besides its form | If it fails |
+| --- | --- | --- |
+| **Fix in words** | The changes fit the saved records | One more try, then Failed. You approve every change. |
+| Statement the agent read | Each value is at the place in the file that the agent named, and the totals agree | Reading stops, and nothing is matched |
+| Receipt details | The values are compared with the saved entry | The entry stays as it is, or you choose |
+| Weekly review | Every change has a verdict, the evidence was opened, and a suggested fix would pass a save | Up to three tries. A fix that fails becomes a question. |
+| Weekly review reply | The same checks on a suggested fix | One more try |
+
+These checks can't tell that a well-formed entry has the wrong facts, such as a misread date.
+The agent's questions, statement matching and the weekly review are there for that.
+[STORE.md](STORE.md#the-agents-answer) lists the form's fields.
+
 ## A statement, from file to filed
 
 ```mermaid
@@ -180,7 +228,7 @@ sequenceDiagram
     else Unknown format
         Server->>Agent: the file's text and pages
         Agent-->>Server: rows and totals, each with its place in the file
-        Server->>Server: compare every value with the file
+        Server->>Server: check the format, and every value against the file
     end
     Server->>Server: check the printed totals and the last filed balance
     Note over Server,Page: If something doesn't add up, reading<br/>stops and nothing is matched.
@@ -237,7 +285,7 @@ sequenceDiagram
         Server->>Agent: policy, your rules, this batch
         Agent->>Ledger: read entries, receipts, statements and rules (read only)
         Agent-->>Server: a verdict for each change, and findings
-        Server->>Server: check the answer
+        Server->>Server: check the format, that nothing was skipped,<br/>and any suggested fix
         Server->>Ledger: save verdicts and findings in the audit log
     end
     Server->>Agent: the verdicts and open findings

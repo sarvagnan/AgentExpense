@@ -14,7 +14,7 @@ that fails and keep its output.
 
 ### Added
 
-- Documentation: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows with diagrams how the parts fit together, how an expense is saved, how a statement is read and filed, how recurring rules, the weekly review and updates work, and what an agent can reach. The roadmap, settings guide, web client inventory and version rules match 0.4.9.
+- Documentation: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows with diagrams how the parts fit together, how an expense is saved, how a statement is read and filed, how recurring rules, the weekly review and updates work, what an agent can reach and how its answers are checked. The roadmap, settings guide, web client inventory and version rules match 0.4.9.
 
 ### Changed
 
